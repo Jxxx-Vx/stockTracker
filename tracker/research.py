@@ -12,7 +12,15 @@ from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from tracker.config import MIN_ANALYSIS_CHARS, RESEARCH_LOCK_STALE_MINUTES, Paths, Settings, load_settings, paths
+from tracker.config import (
+    MIN_ANALYSIS_CHARS,
+    RESEARCH_LOCK_STALE_MINUTES,
+    ROOT,
+    Paths,
+    Settings,
+    load_settings,
+    paths,
+)
 from tracker.events import Event, earnings_events, load_events, merge_events, parse_events_toml, upcoming
 from tracker.market import PT
 from tracker.snapshot import atomic_write_text, load_snapshot
@@ -35,11 +43,24 @@ EVENTS_FILE = "events_research.toml"
 WRITABLE_FILES = (f"data/{ANALYSIS_NEXT_FILE}", f"data/{EVENTS_NEXT_FILE}")
 # The built-in tools the run gets at all; everything else, MCP servers included, is switched off.
 BUILTIN_TOOLS = "WebSearch,WebFetch,Read,Write,Edit"
+# Reads stay inside the folder the run starts in, so it cannot open credentials or other projects.
+READABLE_FILES = "Read(./**)"
+# Loaded with --settings: switches hooks off, so nothing outside this command can approve a tool call.
+SETTINGS_FILE = ROOT / "prompts" / "research_settings.json"
+# With --restricted the CLI ignores user, project and local settings; this also keeps the user's out by name.
+SETTING_SOURCES = "project,local"
 DENIED_TOOLS = ("Bash", "PowerShell", "NotebookEdit", "Agent", "Task", "Skill")
 
 CLI_DEFAULT_MODEL = "cli-default"
 # A model the CLI rejects fails at once; a failure later than this is something else.
 MODEL_REJECTED_WITHIN_SECONDS = 60
+# How the CLI words a rejected model (seen on 2.1.257 and 2.1.328), lower case.
+MODEL_REJECTION_MARKERS = (
+    "does not support this model",
+    "unrecognized_model",
+    "issue with the selected model",
+    "invalid model",
+)
 HEADLINES_PER_TICKER = 8
 MESSAGE_MAX_CHARS = 300
 
@@ -233,7 +254,10 @@ def _upcoming_events(p: Paths, settings: Settings, meta: dict | None, today: dat
 
 
 def claude_command(model: str | None, claude_path: str) -> list[str]:
-    """The headless command. It may search and fetch the web, read files and write the two next files only."""
+    """The headless command: web search and fetch, reads inside the run's folder, writes to the two next files.
+
+    The user's own Claude Code settings, hooks, plugins and MCP servers are all kept out of the run.
+    """
     write_rules = [f"{tool}({path})" for path in WRITABLE_FILES for tool in ("Write", "Edit")]
     return [
         claude_path,
@@ -241,15 +265,20 @@ def claude_command(model: str | None, claude_path: str) -> list[str]:
         *(["--model", model] if model else []),
         "--output-format",
         "json",
+        "--restricted",
+        "--setting-sources",
+        SETTING_SOURCES,
+        "--settings",
+        str(SETTINGS_FILE),
+        "--strict-mcp-config",
         "--permission-mode",
         "dontAsk",
-        "--strict-mcp-config",
         "--tools",
         BUILTIN_TOOLS,
         "--allowedTools",
         "WebSearch",
         "WebFetch",
-        "Read",
+        READABLE_FILES,
         *write_rules,
         "--disallowedTools",
         *DENIED_TOOLS,
@@ -310,21 +339,41 @@ def _append_log(log: Path, title: str, body: str) -> None:
         f.write(f"===== {title} =====\n{body.rstrip()}\n\n")
 
 
-def _check_and_swap(p: Paths) -> list[str]:
-    """Swap the next files in if both are sound; otherwise change nothing and return the problems."""
+def _model_was_rejected(stdout: str, stderr: str) -> bool:
+    """Whether the CLI's own error text, not the rest of its JSON, says it refused the model."""
+    result = _cli_result(stdout)
+    said = str(result.get("result") or "") if result else stdout
+    return any(marker in f"{said} {stderr}".lower() for marker in MODEL_REJECTION_MARKERS)
+
+
+def _events_problems(events_next: Path) -> list[str]:
+    """What is wrong with the events file the run wrote; nothing if it wrote none."""
+    if not events_next.exists():
+        return []
+    try:
+        text = events_next.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as err:
+        return [f"{EVENTS_NEXT_FILE}: {err}"]
+    return validate_events_text(text)
+
+
+def _check_and_swap(p: Paths) -> tuple[list[str], list[str]]:
+    """Swap in what is sound; returns (analysis problems, events problems).
+
+    A bad analysis changes nothing. A good one goes in even when the events file has to be left behind.
+    """
     analysis_next = p.data / ANALYSIS_NEXT_FILE
     events_next = p.data / EVENTS_NEXT_FILE
     if not analysis_next.exists():
-        return [f"{ANALYSIS_NEXT_FILE} was not written"]
+        return [f"{ANALYSIS_NEXT_FILE} was not written"], []
     problems = validate_analysis(analysis_next.read_text(encoding="utf-8"))
-    if events_next.exists():
-        problems += validate_events_text(events_next.read_text(encoding="utf-8"))
     if problems:
-        return problems
-    if events_next.exists():
-        os.replace(events_next, p.data / EVENTS_FILE)
+        return problems, []
+    events_problems = _events_problems(events_next)
     os.replace(analysis_next, p.analysis)
-    return []
+    if events_next.exists() and not events_problems:
+        os.replace(events_next, p.data / EVENTS_FILE)
+    return [], events_problems
 
 
 def _research(
@@ -346,6 +395,8 @@ def _research(
     claude_path = claude_path or shutil.which("claude")
     if not claude_path:
         return {"state": "failed", "message": "the claude command was not found on PATH"}
+    if not SETTINGS_FILE.exists():
+        return {"state": "failed", "message": f"{SETTINGS_FILE} is missing, so the run would not be isolated"}
     for name in (ANALYSIS_NEXT_FILE, EVENTS_NEXT_FILE):
         (p.data / name).unlink(missing_ok=True)
 
@@ -357,7 +408,7 @@ def _research(
         code, stdout, stderr = runner(claude_command(model, claude_path), prompt, p.home, timeout_s)
         _append_log(log, f"claude --model {model}: exit code {code}", f"stdout:\n{stdout}\n\nstderr:\n{stderr}")
         rejected_fast = now() - attempt_started <= timedelta(seconds=MODEL_REJECTED_WITHIN_SECONDS)
-        if code != 0 and rejected_fast and "model" in (stdout + stderr).lower():
+        if code != 0 and rejected_fast and _model_was_rejected(stdout, stderr):
             fallback_note = f"; {model} was rejected, so the CLI's default model was used"
             outcome["model"] = CLI_DEFAULT_MODEL
             _append_log(log, "fallback", f"{model} was rejected; running again on the CLI's default model")
@@ -373,10 +424,11 @@ def _research(
         detail = _last_line(str(result.get("result") or ""), stderr, stdout)
         return outcome | {"state": "failed", "message": f"claude failed (exit code {code}): {detail}"}
 
-    problems = _check_and_swap(p)
+    problems, events_problems = _check_and_swap(p)
     if problems:
         return outcome | {"state": "failed", "message": "; ".join(problems)}
-    return outcome | {"state": "done", "message": f"analysis updated{fallback_note}"}
+    events_note = f"; events file kept: {'; '.join(events_problems)}"[:MESSAGE_MAX_CHARS] if events_problems else ""
+    return outcome | {"state": "done", "message": f"analysis updated{fallback_note}{events_note}"}
 
 
 def run_research(
