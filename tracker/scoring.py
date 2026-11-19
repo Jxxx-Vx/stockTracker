@@ -1,18 +1,31 @@
-"""Scores that rank the watchlist. Pure functions: no network, no clock."""
+"""Scores that rank the watchlist. Pure functions: no network, and the time is always passed in."""
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from statistics import fmean
 from typing import Literal
 
 import pandas as pd
 
 from tracker.config import (
+    ATR_DAYS,
+    DAY_GATE_ATR_FRACTION,
+    DAY_GATE_RVOL,
+    DAY_MIN_DOLLAR_VOLUME,
+    DAY_MIN_HISTORY,
+    DAY_MOVE_FULL,
+    DAY_PICKS,
+    DAY_POINTS,
+    DAY_RANGE_FULL,
+    DAY_RVOL_FULL,
+    DOLLAR_VOLUME_DAYS,
     EARNINGS_FLAG_DAYS,
     EXTENDED_ABOVE_MA50,
+    FALLBACK_RVOL_DAYS,
     RET_3M_DAYS,
     RET_6M_DAYS,
+    RVOL_LOOKBACK_SESSIONS,
     SENTIMENT_MIN_HEADLINES,
     SENTIMENT_WORD_CUTOFF,
     TREND_DISTANCE_FULL,
@@ -21,6 +34,7 @@ from tracker.config import (
     TREND_WEIGHTS,
     Ticker,
 )
+from tracker.market import AFTER_CLOSE, ET, Session, latest_session_date, session_at
 
 # --- Trend picks: holding weeks to months -------------------------------------
 
@@ -174,3 +188,177 @@ def trend_picks(results: Iterable[TrendResult]) -> list[TrendResult]:
     """The best few names that pass the gate; fewer when fewer qualify."""
     passing = [r for r in results if r.passes_gate]
     return sorted(passing, key=lambda r: r.total, reverse=True)[:TREND_PICKS]
+
+
+# --- Day-trade picks: in play today -------------------------------------------
+
+
+@dataclass
+class DayResult:
+    symbol: str
+    status: Literal["ranked", "too_new", "illiquid", "no_data"]
+    price: float | None = None
+    prev_close: float | None = None
+    move: float | None = None
+    rvol: float | None = None
+    atr_pct: float | None = None
+    score: float | None = None
+    rvol_from_yesterday: bool = False
+    catalyst: bool = False
+    passes_gate: bool = False
+    reason: str = ""
+
+
+def _clamp01(value: float) -> float:
+    return min(max(value, 0.0), 1.0)
+
+
+def _completed(daily: pd.DataFrame, session_date: date) -> pd.DataFrame:
+    """The daily bars dated before the session being scored."""
+    return daily[daily.index.date < session_date]
+
+
+def atr_pct(daily: pd.DataFrame, before: date, n: int = ATR_DAYS) -> float:
+    """Typical daily range: mean true range of the last n bars before `before`, over the last of those closes."""
+    bars = _completed(daily, before)
+    prev_close = bars["close"].shift(1)
+    true_range = pd.concat(
+        [bars["high"] - bars["low"], (bars["high"] - prev_close).abs(), (bars["low"] - prev_close).abs()], axis=1
+    ).max(axis=1)
+    return float(true_range.iloc[-n:].mean() / bars["close"].iloc[-1])
+
+
+def relative_volume(
+    intraday: pd.DataFrame, session_date: date, now: datetime, lookback: int = RVOL_LOOKBACK_SESSIONS
+) -> float | None:
+    """The session's volume so far over the average volume by the same clock time in earlier sessions.
+
+    None when the session has no volume yet or there are no earlier sessions to compare with.
+    """
+    now_et = now.astimezone(ET)
+    clock = min(now_et.time(), AFTER_CLOSE) if now_et.date() == session_date else AFTER_CLOSE
+    dates = intraday.index.date
+    earlier_sessions = sorted({d for d in dates if d < session_date})[-lookback:]
+    by_clock = intraday.index.time < clock
+    volume_by_date = intraday["volume"][by_clock].groupby(dates[by_clock]).sum()
+    so_far = float(volume_by_date.get(session_date, 0.0))
+    if not earlier_sessions or so_far <= 0:
+        return None
+    usual = fmean(float(volume_by_date.get(d, 0.0)) for d in earlier_sessions)
+    return so_far / usual if usual > 0 else None
+
+
+def fallback_rvol(daily: pd.DataFrame, session_date: date, days: int = FALLBACK_RVOL_DAYS) -> float | None:
+    """The last completed day's volume over the average of the `days` before it."""
+    volumes = _completed(daily, session_date)["volume"]
+    usual = volumes.iloc[-1 - days : -1].mean() if len(volumes) > 1 else 0.0
+    return float(volumes.iloc[-1] / usual) if usual > 0 else None
+
+
+def day_gate(move: float, rvol: float | None, atr_pct: float) -> bool:
+    """Something unusual is happening: a move of half the typical range, or clearly heavy volume."""
+    return abs(move) >= DAY_GATE_ATR_FRACTION * atr_pct or (rvol is not None and rvol >= DAY_GATE_RVOL)
+
+
+def day_score(move: float, rvol: float | None, atr_pct: float, catalyst: bool) -> float:
+    """0-100 "in play" score; direction-neutral, and unknown relative volume earns nothing."""
+    points = DAY_POINTS
+    rvol_part = 0.0 if rvol is None else _clamp01((rvol - 1) / (DAY_RVOL_FULL - 1))
+    return (
+        points["move"] * _clamp01(abs(move) / DAY_MOVE_FULL)
+        + points["rvol"] * rvol_part
+        + points["range"] * _clamp01(atr_pct / DAY_RANGE_FULL)
+        + points["catalyst"] * catalyst
+    )
+
+
+def day_reason(r: DayResult, ticker: Ticker, session: Session) -> str:
+    """The one-line plain-English explanation shown beside a day-trade score."""
+    if r.status == "no_data":
+        return "no data"
+    if r.status == "too_new":
+        return "too new to rank"
+    if r.status == "illiquid":
+        return "too thinly traded to rank"
+    parts = []
+    if ticker.kind == "leveraged" and ticker.tracks:
+        parts.append(ticker.tracks)
+    parts.append(f"{'▲' if r.move >= 0 else '▼'} {r.move:+.1%}" + (" pre-mkt" if session == "pre" else ""))
+    if r.rvol is not None:
+        parts.append(f"RVOL {r.rvol:.1f}×" + (" (yesterday)" if r.rvol_from_yesterday else ""))
+    parts.append(f"moves ~{r.atr_pct:.1%}/day")
+    if r.catalyst:
+        parts.append("news")
+    return " · ".join(parts)
+
+
+def _last_price(daily: pd.DataFrame, intraday: pd.DataFrame | None, now: datetime) -> float | None:
+    """The last intraday close at or before now, else the last daily close."""
+    if intraday is not None:
+        closes = intraday["close"][intraday.index <= now].dropna()
+        if not closes.empty:
+            return float(closes.iloc[-1])
+    closes = daily["close"].dropna()
+    return None if closes.empty else float(closes.iloc[-1])
+
+
+def _day_result(
+    ticker: Ticker,
+    daily: pd.DataFrame | None,
+    intraday: pd.DataFrame | None,
+    catalyst: bool,
+    session_date: date,
+    now: datetime,
+) -> DayResult:
+    if daily is None:
+        return DayResult(ticker.symbol, "no_data")
+    price = _last_price(daily, intraday, now)
+    completed = _completed(daily, session_date).dropna(subset=["close"])
+    if price is None or completed.empty:
+        return DayResult(ticker.symbol, "no_data", price=price)
+    prev_close = float(completed["close"].iloc[-1])
+    result = DayResult(ticker.symbol, "ranked", price=price, prev_close=prev_close, move=price / prev_close - 1)
+    if len(completed) < DAY_MIN_HISTORY:
+        result.status = "too_new"
+        return result
+    dollar_volume = (completed["close"] * completed["volume"]).iloc[-DOLLAR_VOLUME_DAYS:].mean()
+    if not dollar_volume >= DAY_MIN_DOLLAR_VOLUME:
+        result.status = "illiquid"
+        return result
+    result.rvol = None if intraday is None else relative_volume(intraday, session_date, now)
+    if result.rvol is None:
+        result.rvol = fallback_rvol(completed, session_date)
+        result.rvol_from_yesterday = result.rvol is not None
+    result.atr_pct = atr_pct(completed, session_date)
+    result.catalyst = catalyst
+    result.passes_gate = day_gate(result.move, result.rvol, result.atr_pct)
+    result.score = day_score(result.move, result.rvol, result.atr_pct, catalyst)
+    return result
+
+
+def score_day(
+    tickers: Iterable[Ticker],
+    daily: Mapping[str, pd.DataFrame],
+    intraday: Mapping[str, pd.DataFrame],
+    catalysts: Mapping[str, bool],
+    now: datetime,
+) -> list[DayResult]:
+    """Score every ticker for the latest session; ranked names come first by score, the rest keep watchlist order."""
+    session_date = latest_session_date(now)
+    session = session_at(now)
+    results = []
+    for t in tickers:
+        r = _day_result(
+            t, daily.get(t.symbol), intraday.get(t.symbol), bool(catalysts.get(t.symbol)), session_date, now
+        )
+        r.reason = day_reason(r, t, session)
+        results.append(r)
+    ranked = [r for r in results if r.status == "ranked"]
+    unranked = [r for r in results if r.status != "ranked"]
+    return sorted(ranked, key=lambda r: r.score, reverse=True) + unranked
+
+
+def day_picks(results: Iterable[DayResult]) -> list[DayResult]:
+    """The few names most in play that pass the gate; none on a quiet day."""
+    passing = [r for r in results if r.passes_gate]
+    return sorted(passing, key=lambda r: r.score, reverse=True)[:DAY_PICKS]

@@ -1,6 +1,10 @@
 """Synthetic price data for scoring tests."""
 
+from datetime import date, datetime, time
+
 import pandas as pd
+
+from tracker.market import ET
 
 
 def daily_frame(closes: list[float], start="2025-01-02", volume=1_000_000, spread=0.02) -> pd.DataFrame:
@@ -16,3 +20,23 @@ def daily_frame(closes: list[float], start="2025-01-02", volume=1_000_000, sprea
             "volume": volume,
         }
     )
+
+
+def intraday_frame(
+    days: list[date],
+    volume_per_bar: float | dict[date, float],
+    close=100.0,
+    until: dict[date, time] | None = None,
+) -> pd.DataFrame:
+    """5-minute bars from 04:00 to 20:00 ET (192 a day); `until` cuts a day off before that time."""
+    until = until or {}
+    frames = []
+    for day in days:
+        bars = pd.date_range(
+            datetime.combine(day, time(4)), datetime.combine(day, time(20)), freq="5min", inclusive="left", tz=ET
+        )
+        if day in until:
+            bars = bars[bars.time < until[day]]
+        volume = volume_per_bar[day] if isinstance(volume_per_bar, dict) else volume_per_bar
+        frames.append(pd.DataFrame({"close": float(close), "volume": float(volume)}, index=bars))
+    return pd.concat(frames)
