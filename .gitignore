@@ -1,0 +1,6 @@
+data/
+logs/
+analysis.md
+__pycache__/
+.pytest_cache/
+.superpowers/
