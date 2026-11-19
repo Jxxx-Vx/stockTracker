@@ -1,0 +1,284 @@
+"""The one data path: download prices, news and earnings, score them, save the snapshot.
+
+Both the scheduled morning job (`python -m tracker.fetch`) and the app's refresh call `refresh`.
+"""
+
+import argparse
+import logging
+import sys
+from collections.abc import Callable
+from dataclasses import asdict
+from datetime import date, datetime, timedelta, timezone
+
+import pandas as pd
+import yfinance as yf
+
+from tracker.config import SENTIMENT_WINDOW_HOURS, SLOW_REFRESH_SECONDS, Settings, Ticker, load_settings, paths
+from tracker.market import (
+    ET,
+    PT,
+    is_trading_day,
+    latest_session_date,
+    previous_close_time,
+    previous_trading_day,
+    session_at,
+)
+from tracker.news import Headline, fetch_headlines, names_ticker
+from tracker.scoring import day_picks, score_day, score_trend, trend_picks
+from tracker.snapshot import Loaded, load_snapshot, save_snapshot, write_fetch_status
+
+log = logging.getLogger(__name__)
+
+Downloader = Callable[[list[str], str, str, bool], pd.DataFrame]  # (symbols, period, interval, prepost)
+
+DAILY_COLUMNS = ["open", "high", "low", "close", "adj_close", "volume"]
+INTRADAY_COLUMNS = ["close", "volume"]
+LOG_FILE = "fetch.log"
+
+
+class FetchError(Exception):
+    """Yahoo gave no usable prices, so there is nothing to build a snapshot from."""
+
+
+# --- Yahoo ---------------------------------------------------------------------
+
+
+def yf_download(symbols: list[str], period: str, interval: str, prepost: bool) -> pd.DataFrame:
+    return yf.download(
+        symbols,
+        period=period,
+        interval=interval,
+        prepost=prepost,
+        auto_adjust=False,
+        group_by="ticker",
+        progress=False,
+        threads=True,
+    )
+
+
+def yf_earnings(symbol: str) -> list[date]:
+    """The earnings dates on Yahoo's calendar for a stock; empty when there are none or the lookup fails."""
+    try:
+        dates = yf.Ticker(symbol).calendar["Earnings Date"]
+        return [d.date() if isinstance(d, datetime) else d for d in dates]
+    except Exception:
+        log.warning("%s: earnings lookup failed", symbol, exc_info=True)
+        return []
+
+
+def _symbol_frame(raw: pd.DataFrame, symbol: str, symbols: list[str]) -> pd.DataFrame | None:
+    """One symbol's columns from a download, whichever column layout yfinance used."""
+    if isinstance(raw.columns, pd.MultiIndex):
+        for level in (0, 1):
+            if symbol in raw.columns.get_level_values(level):
+                return raw.xs(symbol, axis=1, level=level)
+        return None
+    return raw if symbols == [symbol] else None
+
+
+def _split(raw: pd.DataFrame, symbols: list[str], columns: list[str]) -> dict[str, pd.DataFrame]:
+    """Per-symbol frames holding exactly `columns`; a symbol with no rows or a column missing is left out."""
+    frames = {}
+    for symbol in symbols:
+        frame = _symbol_frame(raw, symbol, symbols)
+        if frame is None:
+            continue
+        frame = frame.rename(columns=lambda name: str(name).lower().replace(" ", "_"))
+        if not set(columns) <= set(frame.columns):
+            continue
+        frame = frame[columns].dropna(how="all")
+        if not frame.empty:
+            frames[symbol] = frame
+    return frames
+
+
+def split_daily(raw: pd.DataFrame, symbols: list[str]) -> dict[str, pd.DataFrame]:
+    """Daily bars per symbol on a tz-naive date index."""
+    frames = _split(raw, symbols, DAILY_COLUMNS)
+    for symbol, frame in frames.items():
+        if frame.index.tz is not None:
+            frames[symbol] = frame.tz_localize(None)
+    return frames
+
+
+def split_intraday(raw: pd.DataFrame, symbols: list[str]) -> dict[str, pd.DataFrame]:
+    """5-minute close and volume per symbol on an ET-aware index."""
+    frames = _split(raw, symbols, INTRADAY_COLUMNS)
+    for symbol, frame in frames.items():
+        if frame.index.tz is None:
+            frame = frame.tz_localize(timezone.utc)
+        frames[symbol] = frame.tz_convert(ET)
+    return frames
+
+
+# --- Building the snapshot -----------------------------------------------------
+
+
+def _long(frames: dict[str, pd.DataFrame], index_name: str) -> pd.DataFrame:
+    """The per-symbol frames stacked into one, with the symbol and the index as leading columns."""
+    parts = []
+    for symbol, frame in frames.items():
+        part = frame.rename_axis(index_name).reset_index()
+        part.insert(0, "symbol", symbol)
+        parts.append(part)
+    return pd.concat(parts, ignore_index=True)
+
+
+def _headline_to_json(headline: Headline) -> dict:
+    return asdict(headline) | {"published": headline.published.isoformat()}
+
+
+def _headline_from_json(raw: dict) -> Headline:
+    return Headline(**raw | {"published": datetime.fromisoformat(raw["published"])})
+
+
+def _headlines(
+    tickers: tuple[Ticker, ...], now: datetime, previous_meta: dict, force: bool, headlines_for: Callable
+) -> tuple[dict[str, list[Headline]], str]:
+    """Headlines per symbol and when they were fetched; reused while under SLOW_REFRESH_SECONDS old."""
+    headlines = {}
+    fetched_at = now.astimezone(timezone.utc).isoformat()
+    cached_at = previous_meta.get("news_fetched_at")
+    if not force and cached_at and (now - datetime.fromisoformat(cached_at)).total_seconds() < SLOW_REFRESH_SECONDS:
+        fetched_at = cached_at
+        headlines = {
+            symbol: [_headline_from_json(h) for h in cached] for symbol, cached in previous_meta["headlines"].items()
+        }
+    return {t.symbol: headlines[t.symbol] if t.symbol in headlines else headlines_for(t) for t in tickers}, fetched_at
+
+
+def _earnings(
+    tickers: tuple[Ticker, ...], today_pt: date, previous_meta: dict, earnings_for: Callable
+) -> dict[str, list[date]]:
+    """Earnings dates per stock, looked up once per PT date."""
+    earnings = {}
+    if previous_meta.get("earnings_fetched_on") == today_pt.isoformat():
+        earnings = {
+            symbol: [date.fromisoformat(d) for d in cached] for symbol, cached in previous_meta["earnings"].items()
+        }
+    return {
+        t.symbol: earnings[t.symbol] if t.symbol in earnings else earnings_for(t.symbol)
+        for t in tickers
+        if t.kind == "stock"
+    }
+
+
+def build_snapshot(
+    settings: Settings,
+    now: datetime,
+    previous: Loaded | None,
+    *,
+    force: bool = False,
+    download: Downloader = yf_download,
+    headlines_for: Callable[[Ticker], list[Headline]] = fetch_headlines,
+    earnings_for: Callable[[str], list[date]] = yf_earnings,
+) -> tuple[dict, pd.DataFrame, pd.DataFrame]:
+    """Fetch and score everything: (meta, daily long frame, intraday long frame).
+
+    Raises FetchError when Yahoo gives no prices. `force` skips the headline cache.
+    """
+    tickers = settings.tickers
+    symbols = [t.symbol for t in tickers]
+    previous_meta = previous.meta if previous else {}
+    now_utc = now.astimezone(timezone.utc).isoformat()
+    today = now.astimezone(ET).date()
+    today_pt = now.astimezone(PT).date()
+    session_date = latest_session_date(now)
+
+    try:
+        daily = split_daily(download(symbols, "2y", "1d", False), symbols)
+        intraday = split_intraday(download(symbols, "1mo", "5m", True), symbols)
+    except Exception as exc:
+        raise FetchError(f"Yahoo didn't respond: {exc}") from exc
+    if not daily or not intraday:
+        raise FetchError("Yahoo didn't respond: no prices came back")
+
+    headlines, news_fetched_at = _headlines(tickers, now, previous_meta, force, headlines_for)
+    earnings = _earnings(tickers, today_pt, previous_meta, earnings_for)
+
+    sentiment_since = now - timedelta(hours=SENTIMENT_WINDOW_HOURS)
+    compounds = {s: [h.compound for h in found if h.published >= sentiment_since] for s, found in headlines.items()}
+    catalyst_since = previous_close_time(session_date)
+    catalyst_dates = {previous_trading_day(session_date), session_date}
+    catalysts = {
+        t.symbol: any(h.published >= catalyst_since and names_ticker(h.title, t) for h in headlines[t.symbol])
+        or any(d in catalyst_dates for d in earnings.get(t.symbol, []))
+        for t in tickers
+    }
+    next_earnings = {s: min((d for d in dates if d >= today), default=None) for s, dates in earnings.items()}
+
+    trend = score_trend(tickers, daily, compounds, next_earnings, today)
+    day = score_day(tickers, daily, intraday, catalysts, now)
+    errors = [f"{s}: no daily prices from Yahoo" for s in symbols if s not in daily]
+    errors += [f"{s}: no intraday prices from Yahoo" for s in symbols if s not in intraday]
+
+    meta = {
+        "fetched_at": now_utc,
+        "daily_fetched_at": now_utc,
+        "news_fetched_at": news_fetched_at,
+        "earnings_fetched_on": today_pt.isoformat(),
+        "session": session_at(now),
+        "session_date": session_date.isoformat(),
+        "trend": [asdict(r) for r in trend],
+        "trend_picks": [r.symbol for r in trend_picks(trend)],
+        "day": [asdict(r) for r in day],
+        "day_picks": [r.symbol for r in day_picks(day)],
+        "headlines": {s: [_headline_to_json(h) for h in found] for s, found in headlines.items()},
+        "earnings": {s: [d.isoformat() for d in dates] for s, dates in earnings.items()},
+        "errors": errors,
+    }
+    return meta, _long(daily, "date"), _long(intraday, "ts")
+
+
+def refresh(settings: Settings | None = None, now: datetime | None = None, force: bool = False, **deps) -> bool:
+    """Build and save a new snapshot. On failure the old one stays and the reason goes in the fetch status.
+
+    `deps` are build_snapshot's injectable fetchers. Returns whether a new snapshot was saved.
+    """
+    settings = settings or load_settings()
+    now = now or datetime.now(timezone.utc)
+    data_dir = paths().data
+    try:
+        meta, daily, intraday = build_snapshot(settings, now, load_snapshot(data_dir), force=force, **deps)
+        save_snapshot(data_dir, meta, daily, intraday)
+    except Exception as exc:
+        message = str(exc) if isinstance(exc, FetchError) else f"Yahoo didn't respond: {exc}"
+        log.exception("refresh failed, keeping the previous snapshot")
+        write_fetch_status(data_dir, False, message, now)
+        return False
+    write_fetch_status(data_dir, True, "ok", now)
+    log.info("snapshot saved: %d tickers, errors: %s", len(settings.tickers), meta["errors"] or "none")
+    return True
+
+
+def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
+    """The scheduled job: refresh once, unless the market is closed all day (`--force` overrides)."""
+    parser = argparse.ArgumentParser(description="Fetch prices and news and save a fresh snapshot.")
+    parser.add_argument("--force", action="store_true", help="fetch even on a non-trading day, skipping the news cache")
+    args = parser.parse_args(argv)
+    now = now or datetime.now(timezone.utc)
+
+    handler = logging.FileHandler(paths().logs / LOG_FILE, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    root = logging.getLogger()
+    previous_level = root.level
+    root.addHandler(handler)
+    root.setLevel(logging.INFO)
+    try:
+        if not args.force and not is_trading_day(now.astimezone(ET).date()):
+            log.info("not a trading day, skipping the fetch")
+            return 0
+        saved = refresh(now=now, force=args.force)
+        print("Snapshot saved." if saved else "Fetch failed; see logs/fetch.log.")
+        return 0 if saved else 1
+    except Exception:
+        log.exception("fetch crashed")
+        return 1
+    finally:
+        root.removeHandler(handler)
+        root.setLevel(previous_level)
+        handler.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
