@@ -1,0 +1,10 @@
+pandas
+pyarrow
+requests
+feedparser
+streamlit>=1.37
+altair>=5
+yfinance
+vaderSentiment
+tzdata
+pytest

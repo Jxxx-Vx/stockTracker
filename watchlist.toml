@@ -1,0 +1,153 @@
+[research]
+model = "claude-opus-5-5"
+timeout_minutes = 20
+
+[[ticker]]
+symbol = "PLTR"
+name = "Palantir Technologies"
+kind = "stock"
+news_query = "Palantir"
+aliases = ["Palantir"]
+
+[[ticker]]
+symbol = "SOFI"
+name = "SoFi Technologies"
+kind = "stock"
+news_query = "SoFi"
+aliases = ["SoFi"]
+
+[[ticker]]
+symbol = "O"
+name = "Realty Income"
+kind = "stock"
+news_query = "Realty Income"
+aliases = ["Realty Income"]
+
+[[ticker]]
+symbol = "AAPL"
+name = "Apple"
+kind = "stock"
+news_query = "Apple"
+aliases = ["Apple"]
+
+[[ticker]]
+symbol = "ALAB"
+name = "Astera Labs"
+kind = "stock"
+news_query = "Astera Labs"
+aliases = ["Astera"]
+
+[[ticker]]
+symbol = "META"
+name = "Meta Platforms"
+kind = "stock"
+news_query = "Meta Platforms"
+aliases = ["Meta"]
+
+[[ticker]]
+symbol = "INTC"
+name = "Intel"
+kind = "stock"
+news_query = "Intel"
+aliases = ["Intel"]
+
+[[ticker]]
+symbol = "MU"
+name = "Micron Technology"
+kind = "stock"
+news_query = "Micron"
+aliases = ["Micron"]
+
+[[ticker]]
+symbol = "GE"
+name = "GE Aerospace"
+kind = "stock"
+news_query = "GE Aerospace"
+aliases = ["GE Aerospace"]
+
+[[ticker]]
+symbol = "ASML"
+name = "ASML Holding"
+kind = "stock"
+news_query = "ASML"
+aliases = ["ASML"]
+
+[[ticker]]
+symbol = "GLD"
+name = "SPDR Gold Trust"
+kind = "etf"
+news_query = "gold price"
+aliases = ["gold"]
+
+[[ticker]]
+symbol = "SLV"
+name = "iShares Silver Trust"
+kind = "etf"
+news_query = "silver price"
+aliases = ["silver"]
+
+[[ticker]]
+symbol = "SQQQ"
+name = "ProShares UltraPro Short QQQ"
+kind = "leveraged"
+news_query = "Nasdaq 100"
+aliases = ["Nasdaq"]
+tracks = "3× inverse Nasdaq-100"
+
+[[ticker]]
+symbol = "AGQ"
+name = "ProShares Ultra Silver"
+kind = "leveraged"
+news_query = "silver price"
+aliases = ["silver"]
+tracks = "2× silver"
+
+[[ticker]]
+symbol = "UGL"
+name = "ProShares Ultra Gold"
+kind = "leveraged"
+news_query = "gold price"
+aliases = ["gold"]
+tracks = "2× gold"
+
+[[ticker]]
+symbol = "NVDA"
+name = "NVIDIA"
+kind = "stock"
+news_query = "Nvidia"
+aliases = ["Nvidia"]
+
+[[ticker]]
+symbol = "AVGO"
+name = "Broadcom"
+kind = "stock"
+news_query = "Broadcom"
+aliases = ["Broadcom"]
+
+[[ticker]]
+symbol = "ORCL"
+name = "Oracle"
+kind = "stock"
+news_query = "Oracle"
+aliases = ["Oracle"]
+
+[[ticker]]
+symbol = "TSM"
+name = "Taiwan Semiconductor"
+kind = "stock"
+news_query = "TSMC"
+aliases = ["TSMC", "Taiwan Semiconductor"]
+
+[[ticker]]
+symbol = "GOOGL"
+name = "Alphabet"
+kind = "stock"
+news_query = "Alphabet"
+aliases = ["Alphabet", "Google"]
+
+[[ticker]]
+symbol = "ANT"
+name = "Anthropic"
+kind = "stock"
+news_query = "Anthropic"
+aliases = ["Anthropic"]

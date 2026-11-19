@@ -1,0 +1,27 @@
+[research]
+model = "test-model"
+timeout_minutes = 5
+
+[[ticker]]
+symbol = "UPCO"
+name = "Upco Industries"
+kind = "stock"
+aliases = ["Upco"]
+
+[[ticker]]
+symbol = "DOWNCO"
+name = "Downco Holdings"
+kind = "stock"
+
+[[ticker]]
+symbol = "NEWCO"
+name = "Newco Systems"
+kind = "stock"
+
+[[ticker]]
+symbol = "LEVX"
+name = "Levx Ultra Silver"
+kind = "leveraged"
+news_query = "silver price"
+aliases = ["silver"]
+tracks = "2× silver"
