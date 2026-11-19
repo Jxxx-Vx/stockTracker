@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>"Micron stock" - Google News</title>
+    <link>https://news.google.com/search?q=Micron+stock</link>
+    <description>Google News</description>
+    <item>
+      <title>Micron beats estimates on AI memory demand - Reuters</title>
+      <link>https://news.google.com/rss/articles/one</link>
+      <pubDate>Wed, 18 Nov 2026 14:30:00 GMT</pubDate>
+      <source url="https://www.reuters.com">Reuters</source>
+    </item>
+    <item>
+      <title>Micron raises guidance as chip prices climb - Reuters</title>
+      <link>https://news.google.com/rss/articles/two</link>
+      <pubDate>Tue, 17 Nov 2026 09:00:00 GMT</pubDate>
+      <source url="https://www.reuters.com">Reuters</source>
+    </item>
+    <item>
+      <title>Analysts lift Micron price targets - Reuters</title>
+      <link>https://news.google.com/rss/articles/three</link>
+      <pubDate>Mon, 16 Nov 2026 20:15:00 GMT</pubDate>
+      <source url="https://www.reuters.com">Reuters</source>
+    </item>
+  </channel>
+</rss>

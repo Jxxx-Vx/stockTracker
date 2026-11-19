@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Yahoo! Finance: MU News</title>
+    <link>https://finance.yahoo.com/quote/MU</link>
+    <description>Latest financial news for MU</description>
+    <item>
+      <title>Micron unveils new data center memory chips</title>
+      <link>https://finance.yahoo.com/news/micron-unveils-1.html</link>
+      <pubDate>Wed, 18 Nov 2026 18:00:00 +0000</pubDate>
+    </item>
+    <item>
+      <title>Micron beats estimates on AI memory demand</title>
+      <link>https://finance.yahoo.com/news/micron-beats-2.html</link>
+      <pubDate>Wed, 18 Nov 2026 13:00:00 +0000</pubDate>
+    </item>
+  </channel>
+</rss>
