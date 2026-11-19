@@ -1,0 +1,464 @@
+# Hand-kept calendar for the "Coming up" list. Automation never writes this file.
+#
+# Seeded 2026-11-19 from official sources, covering 2026-12-01 through 2027-12-31:
+#   - Fed decisions: federalreserve.gov FOMC calendar (decision at 2:00 PM ET on the second day).
+#   - Jobs report and CPI: bls.gov release schedules (8:30 AM ET).
+#   - Company earnings: each company's investor-relations page or press release.
+#
+# What is missing or not final:
+#   - The Fed calls every 2027 meeting date "tentative until confirmed at the meeting
+#     immediately preceding it", so those are confirmed = false. Set each to true as it firms up.
+#   - The Fed has not yet marked which 2027 meetings come with new projections, so no 2027
+#     entry says "+ new projections" (in 2026 it was March, June, September and December).
+#   - The Fed's 2027 list has no December meeting: the last one is November 16-17, and the
+#     next is January 25-26, 2028.
+#   - Oracle and Micron had not announced their December 2026 earnings dates on 2026-11-19.
+#     Their entries are estimates (confirmed = false); check the source pages and fix the dates.
+#   - Company earnings after December 2026 are not listed here; the app fills those in from
+#     Yahoo. An earnings entry here replaces Yahoo's date for the same ticker.
+#
+# Entry fields:
+#   date      = 2026-12-09        required, no quotes
+#   time      = "14:00"           optional: "HH:MM" as published, or "before open" / "after close"
+#   tz        = "ET"              "ET" (default) or "PT"; the app shows PT
+#   title     = "..."             required
+#   kind      = "macro"           required: macro | earnings | ipo | company | other
+#   impact    = "high"            required: high | medium | low
+#   tickers   = ["AVGO"]          optional
+#   confirmed = true              optional, default false
+#   source    = "https://..."     optional, where the date came from
+
+[[event]]
+date = 2026-12-04
+time = "08:30"
+tz = "ET"
+title = "Jobs report (November)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/empsit.htm"
+
+[[event]]
+date = 2026-12-09
+time = "14:00"
+tz = "ET"
+title = "Fed rate decision + new projections"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
+
+[[event]]
+date = 2026-12-09
+time = "after close"
+title = "Broadcom Q4 earnings"
+kind = "earnings"
+impact = "high"
+tickers = ["AVGO"]
+confirmed = true
+source = "https://investors.broadcom.com/news-releases/news-release-details/broadcom-inc-announce-fourth-quarter-and-fiscal-year-2026"
+
+[[event]]
+date = 2026-12-09
+time = "after close"
+title = "Adobe Q4 earnings"
+kind = "earnings"
+impact = "medium"
+tickers = ["ADBE"]
+confirmed = true
+source = "https://www.adobe.com/investor-relations.html"
+
+[[event]]
+date = 2026-12-10
+time = "08:30"
+tz = "ET"
+title = "CPI inflation report (November)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/cpi.htm"
+
+[[event]]
+date = 2026-12-10
+time = "before open"
+title = "Ciena Q4 earnings"
+kind = "earnings"
+impact = "medium"
+tickers = ["CIEN"]
+confirmed = true
+source = "https://s25.q4cdn.com/550667411/files/doc_news/Ciena-Announces-Reporting-Date-and-Web-Broadcast-for-Fiscal-Fourth-Quarter-and-Year-End-2026-Results-2026.pdf"
+
+[[event]]
+date = 2026-12-10
+time = "after close"
+title = "Oracle Q2 earnings (date estimated)"
+kind = "earnings"
+impact = "high"
+tickers = ["ORCL"]
+confirmed = false
+source = "https://investor.oracle.com/investor-news/default.aspx"
+
+[[event]]
+date = 2026-12-16
+time = "after close"
+title = "Micron Q1 earnings (date estimated)"
+kind = "earnings"
+impact = "high"
+tickers = ["MU"]
+confirmed = false
+source = "https://investors.micron.com/"
+
+[[event]]
+date = 2027-01-08
+time = "08:30"
+tz = "ET"
+title = "Jobs report (December)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/empsit.htm"
+
+[[event]]
+date = 2027-01-13
+time = "08:30"
+tz = "ET"
+title = "CPI inflation report (December)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/cpi.htm"
+
+[[event]]
+date = 2027-01-27
+time = "14:00"
+tz = "ET"
+title = "Fed rate decision"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = false
+source = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
+
+[[event]]
+date = 2027-02-05
+time = "08:30"
+tz = "ET"
+title = "Jobs report (January)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/empsit.htm"
+
+[[event]]
+date = 2027-02-11
+time = "08:30"
+tz = "ET"
+title = "CPI inflation report (January)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/cpi.htm"
+
+[[event]]
+date = 2027-03-05
+time = "08:30"
+tz = "ET"
+title = "Jobs report (February)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/empsit.htm"
+
+[[event]]
+date = 2027-03-10
+time = "08:30"
+tz = "ET"
+title = "CPI inflation report (February)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/cpi.htm"
+
+[[event]]
+date = 2027-03-17
+time = "14:00"
+tz = "ET"
+title = "Fed rate decision"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = false
+source = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
+
+[[event]]
+date = 2027-04-02
+time = "08:30"
+tz = "ET"
+title = "Jobs report (March)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/empsit.htm"
+
+[[event]]
+date = 2027-04-13
+time = "08:30"
+tz = "ET"
+title = "CPI inflation report (March)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/cpi.htm"
+
+[[event]]
+date = 2027-04-28
+time = "14:00"
+tz = "ET"
+title = "Fed rate decision"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = false
+source = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
+
+[[event]]
+date = 2027-05-07
+time = "08:30"
+tz = "ET"
+title = "Jobs report (April)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/empsit.htm"
+
+[[event]]
+date = 2027-05-12
+time = "08:30"
+tz = "ET"
+title = "CPI inflation report (April)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/cpi.htm"
+
+[[event]]
+date = 2027-06-04
+time = "08:30"
+tz = "ET"
+title = "Jobs report (May)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/empsit.htm"
+
+[[event]]
+date = 2027-06-09
+time = "14:00"
+tz = "ET"
+title = "Fed rate decision"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = false
+source = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
+
+[[event]]
+date = 2027-06-10
+time = "08:30"
+tz = "ET"
+title = "CPI inflation report (May)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/cpi.htm"
+
+[[event]]
+date = 2027-07-02
+time = "08:30"
+tz = "ET"
+title = "Jobs report (June)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/empsit.htm"
+
+[[event]]
+date = 2027-07-14
+time = "08:30"
+tz = "ET"
+title = "CPI inflation report (June)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/cpi.htm"
+
+[[event]]
+date = 2027-07-28
+time = "14:00"
+tz = "ET"
+title = "Fed rate decision"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = false
+source = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
+
+[[event]]
+date = 2027-08-06
+time = "08:30"
+tz = "ET"
+title = "Jobs report (July)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/empsit.htm"
+
+[[event]]
+date = 2027-08-11
+time = "08:30"
+tz = "ET"
+title = "CPI inflation report (July)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/cpi.htm"
+
+[[event]]
+date = 2027-09-03
+time = "08:30"
+tz = "ET"
+title = "Jobs report (August)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/empsit.htm"
+
+[[event]]
+date = 2027-09-14
+time = "08:30"
+tz = "ET"
+title = "CPI inflation report (August)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/cpi.htm"
+
+[[event]]
+date = 2027-09-15
+time = "14:00"
+tz = "ET"
+title = "Fed rate decision"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = false
+source = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
+
+[[event]]
+date = 2027-10-08
+time = "08:30"
+tz = "ET"
+title = "Jobs report (September)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/empsit.htm"
+
+[[event]]
+date = 2027-10-14
+time = "08:30"
+tz = "ET"
+title = "CPI inflation report (September)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/cpi.htm"
+
+[[event]]
+date = 2027-10-27
+time = "14:00"
+tz = "ET"
+title = "Fed rate decision"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = false
+source = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
+
+[[event]]
+date = 2027-11-05
+time = "08:30"
+tz = "ET"
+title = "Jobs report (October)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/empsit.htm"
+
+[[event]]
+date = 2027-11-10
+time = "08:30"
+tz = "ET"
+title = "CPI inflation report (October)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/cpi.htm"
+
+[[event]]
+date = 2027-11-17
+time = "14:00"
+tz = "ET"
+title = "Fed rate decision"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = false
+source = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"
+
+[[event]]
+date = 2027-12-03
+time = "08:30"
+tz = "ET"
+title = "Jobs report (November)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/empsit.htm"
+
+[[event]]
+date = 2027-12-10
+time = "08:30"
+tz = "ET"
+title = "CPI inflation report (November)"
+kind = "macro"
+impact = "high"
+tickers = []
+confirmed = true
+source = "https://www.bls.gov/schedule/news_release/cpi.htm"
