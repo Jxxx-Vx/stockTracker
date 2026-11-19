@@ -7,8 +7,10 @@ import argparse
 import logging
 import sys
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 import pandas as pd
 import yfinance as yf
@@ -27,13 +29,15 @@ from tracker.news import Headline, fetch_headlines, names_ticker
 from tracker.scoring import day_picks, score_day, score_trend, trend_picks
 from tracker.snapshot import Loaded, load_snapshot, save_snapshot, write_fetch_status
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("tracker.fetch")  # not __name__, which is "__main__" under `python -m`
 
 Downloader = Callable[[list[str], str, str, bool], pd.DataFrame]  # (symbols, period, interval, prepost)
 
 DAILY_COLUMNS = ["open", "high", "low", "close", "adj_close", "volume"]
 INTRADAY_COLUMNS = ["close", "volume"]
 LOG_FILE = "fetch.log"
+LOGGED_PACKAGES = ("tracker", "yfinance")
+_file_logging_active = False
 
 
 class FetchError(Exception):
@@ -230,25 +234,83 @@ def build_snapshot(
     return meta, _long(daily, "date"), _long(intraday, "ts")
 
 
-def refresh(settings: Settings | None = None, now: datetime | None = None, force: bool = False, **deps) -> bool:
-    """Build and save a new snapshot. On failure the old one stays and the reason goes in the fetch status.
+@contextmanager
+def _logging_to_file():
+    """Send the tracker's and yfinance's log records to logs/fetch.log while the block runs.
 
-    `deps` are build_snapshot's injectable fetchers. Returns whether a new snapshot was saved.
+    Nested use adds nothing, and a log file that cannot be opened is skipped rather than raised.
     """
-    settings = settings or load_settings()
-    now = now or datetime.now(timezone.utc)
-    data_dir = paths().data
+    global _file_logging_active
+    if _file_logging_active:
+        yield
+        return
     try:
-        meta, daily, intraday = build_snapshot(settings, now, load_snapshot(data_dir), force=force, **deps)
-        save_snapshot(data_dir, meta, daily, intraday)
-    except Exception as exc:
-        message = str(exc) if isinstance(exc, FetchError) else f"Yahoo didn't respond: {exc}"
-        log.exception("refresh failed, keeping the previous snapshot")
-        write_fetch_status(data_dir, False, message, now)
+        handler = logging.FileHandler(paths().logs / LOG_FILE, encoding="utf-8")
+    except OSError:
+        yield
+        return
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    loggers = [logging.getLogger(name) for name in LOGGED_PACKAGES]
+    previous_level = loggers[0].level
+    loggers[0].setLevel(logging.INFO)
+    for logger in loggers:
+        logger.addHandler(handler)
+    _file_logging_active = True
+    try:
+        yield
+    finally:
+        _file_logging_active = False
+        for logger in loggers:
+            logger.removeHandler(handler)
+        loggers[0].setLevel(previous_level)
+        handler.close()
+
+
+def _load_previous(data_dir: Path) -> Loaded | None:
+    """The saved snapshot for its caches; one that cannot be read is ignored so the refresh replaces it."""
+    try:
+        return load_snapshot(data_dir)
+    except Exception:
+        log.warning("the previous snapshot is unreadable, rebuilding without it", exc_info=True)
+        return None
+
+
+def _record_status(data_dir: Path, ok: bool, message: str, now: datetime) -> None:
+    """Write the fetch status; failing to write it is logged, never raised."""
+    try:
+        write_fetch_status(data_dir, ok, message, now)
+    except Exception:
+        log.exception("could not write the fetch status (ok=%s, message=%s)", ok, message)
+
+
+def refresh(settings: Settings | None = None, now: datetime | None = None, force: bool = False, **deps) -> bool:
+    """Build and save a new snapshot; returns whether one was saved. Never raises.
+
+    On failure the old snapshot stays, the reason goes in the fetch status and the traceback in logs/fetch.log.
+    `deps` are build_snapshot's injectable fetchers.
+    """
+    now = now or datetime.now(timezone.utc)
+    try:
+        data_dir = paths().data
+    except Exception:
+        log.exception("refresh failed: the data folder is unavailable")
         return False
-    write_fetch_status(data_dir, True, "ok", now)
-    log.info("snapshot saved: %d tickers, errors: %s", len(settings.tickers), meta["errors"] or "none")
-    return True
+    with _logging_to_file():
+        try:
+            settings = settings or load_settings()
+            meta, daily, intraday = build_snapshot(settings, now, _load_previous(data_dir), force=force, **deps)
+            save_snapshot(data_dir, meta, daily, intraday)
+        except Exception as exc:
+            log.exception("refresh failed, keeping the previous snapshot")
+            if isinstance(exc, FetchError):
+                message = str(exc)
+            else:
+                message = f"Refresh failed ({type(exc).__name__}: {exc}); see logs/{LOG_FILE}"
+            _record_status(data_dir, False, message, now)
+            return False
+        _record_status(data_dir, True, "ok", now)
+        log.info("snapshot saved: %d tickers, errors: %s", len(settings.tickers), meta["errors"] or "none")
+        return True
 
 
 def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
@@ -257,27 +319,13 @@ def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
     parser.add_argument("--force", action="store_true", help="fetch even on a non-trading day, skipping the news cache")
     args = parser.parse_args(argv)
     now = now or datetime.now(timezone.utc)
-
-    handler = logging.FileHandler(paths().logs / LOG_FILE, encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
-    root = logging.getLogger()
-    previous_level = root.level
-    root.addHandler(handler)
-    root.setLevel(logging.INFO)
-    try:
+    with _logging_to_file():
         if not args.force and not is_trading_day(now.astimezone(ET).date()):
             log.info("not a trading day, skipping the fetch")
             return 0
         saved = refresh(now=now, force=args.force)
-        print("Snapshot saved." if saved else "Fetch failed; see logs/fetch.log.")
-        return 0 if saved else 1
-    except Exception:
-        log.exception("fetch crashed")
-        return 1
-    finally:
-        root.removeHandler(handler)
-        root.setLevel(previous_level)
-        handler.close()
+    print("Snapshot saved." if saved else f"Fetch failed; see logs/{LOG_FILE}.")
+    return 0 if saved else 1
 
 
 if __name__ == "__main__":

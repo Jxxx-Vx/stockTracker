@@ -1,4 +1,5 @@
 import json
+import logging
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from functools import partial
@@ -192,6 +193,65 @@ def test_refresh_fails_when_yahoo_returns_nothing(home):
     assert refresh(now=NOW, download=empty_download, headlines_for=fake_headlines, earnings_for=fake_earnings) is False
     assert load_snapshot(paths().data) is None
     assert read_fetch_status(paths().data)["message"].startswith("Yahoo didn't respond")
+
+
+def failing_headlines(t):
+    raise KeyError("boom")
+
+
+def test_refresh_failure_that_is_not_yahoo_says_so_and_logs_the_traceback(home):
+    assert refresh(now=NOW, download=DOWNLOAD, headlines_for=failing_headlines, earnings_for=fake_earnings) is False
+
+    assert load_snapshot(paths().data) is None
+    status = read_fetch_status(paths().data)
+    assert status["ok"] is False
+    assert not status["message"].startswith("Yahoo didn't respond")
+    assert status["message"] == "Refresh failed (KeyError: 'boom'); see logs/fetch.log"
+    logged = (home / "logs" / "fetch.log").read_text(encoding="utf-8")
+    assert "Traceback" in logged and "KeyError: 'boom'" in logged
+
+
+def test_refresh_replaces_a_corrupt_previous_snapshot(home):
+    assert make_home_snapshot(home, NOW) is True
+    (paths().data / "snapshot.json").write_text("{not json", encoding="utf-8")
+
+    later = NOW + timedelta(minutes=5)
+    assert make_home_snapshot(home, later) is True
+
+    loaded = load_snapshot(paths().data)
+    assert loaded.meta["trend_picks"] == ["UPCO"]
+    assert loaded.meta["fetched_at"] == later.astimezone(timezone.utc).isoformat()
+    assert read_fetch_status(paths().data)["ok"] is True
+    assert "previous snapshot is unreadable" in (home / "logs" / "fetch.log").read_text(encoding="utf-8")
+
+
+def test_refresh_with_a_broken_watchlist_fails_without_raising(home):
+    (home / "watchlist.toml").write_text("this is not toml [", encoding="utf-8")
+
+    assert refresh(now=NOW, download=DOWNLOAD, headlines_for=fake_headlines, earnings_for=fake_earnings) is False
+
+    status = read_fetch_status(paths().data)
+    assert status["ok"] is False
+    assert status["message"].startswith("Refresh failed (ConfigError:") and "logs/fetch.log" in status["message"]
+    assert load_snapshot(paths().data) is None
+
+
+def test_refresh_does_not_raise_when_the_status_cannot_be_written(home, monkeypatch):
+    def locked(data_dir, ok, message, now):
+        raise PermissionError("fetch_status.json is in use")
+
+    monkeypatch.setattr("tracker.fetch.write_fetch_status", locked)
+    fakes = {"headlines_for": fake_headlines, "earnings_for": fake_earnings}
+
+    assert refresh(now=NOW, download=failing_download, **fakes) is False
+    assert refresh(now=NOW, download=DOWNLOAD, **fakes) is True
+    assert load_snapshot(paths().data) is not None
+    assert "could not write the fetch status" in (home / "logs" / "fetch.log").read_text(encoding="utf-8")
+
+
+def test_refresh_leaves_no_log_handlers_behind(home):
+    assert make_home_snapshot(home, NOW) is True
+    assert logging.getLogger("tracker").handlers == [] and logging.getLogger("yfinance").handlers == []
 
 
 def test_refresh_saves_a_loadable_snapshot(home):
