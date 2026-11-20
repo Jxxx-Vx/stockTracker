@@ -446,6 +446,86 @@ def test_fills_happen_only_in_the_regular_session(conn):
     assert open_positions(conn) == [] and len(live_orders(conn)) == 1
 
 
+def test_bar_with_missing_prices_is_skipped_without_blocking_other_fills(conn):
+    aapl = _filled_aapl(conn)  # the Rules account holds AAPL, stop $283.76
+    _insert_position(conn, "claude", "MSFT", "trend")
+    sell = _place(conn, "claude", symbol="MSFT", side="sell", type="market", price=None, stop=None, target=None,
+                  now=et(9, 40))
+    buy = _place(conn, "claude", symbol="NVDA", type="market", price=None, stop=90.0, now=et(9, 40))
+    t, nan = et(9, 45), float("nan")
+    bars = {
+        "AAPL": Bar(t, 284.0, 284.2, 283.0, 283.5),  # a good bar under the stop
+        "MSFT": Bar(t, 101.0, 101.5, 100.5, nan),  # Yahoo's NaN rows
+        "NVDA": Bar(t, nan, nan, nan, nan),
+    }
+    process_fills(conn, t, bars, {"MSFT": nan})
+    stopped = _row(conn, "positions", aapl["id"])
+    assert (stopped["status"], stopped["exit_reason"], stopped["exit_price"]) == ("closed", "stop", 283.36)
+    assert [p["symbol"] for p in open_positions(conn)] == ["MSFT"]
+    assert (_row(conn, "orders", sell)["status"], _row(conn, "orders", buy)["status"]) == ("open", "open")
+    assert _cash(conn, "claude") == 100_000.0
+
+
+def test_close_position_refuses_a_fill_that_is_not_a_price(conn):
+    pos = _filled_aapl(conn)
+    for fill in (float("nan"), float("inf"), 0.0, None):
+        with pytest.raises(ValueError):
+            close_position(conn, pos["id"], fill, "end of day", ["end of day"], et(15, 56))
+    [still] = open_positions(conn)
+    assert still["id"] == pos["id"] and len(_log(still)) == 4 and _cash(conn, "rules") == pytest.approx(40.48)
+
+
+def test_limit_buy_placed_mid_bar_is_judged_on_the_close(conn):
+    placed = et(9, 37)  # two minutes into the 9:35 bar
+    levels = dict(type="limit", price=100.0, stop=95.0, target=110.0, where=["limit = VWAP $100.00"], now=placed)
+    xyz = _rules_order(conn, symbol="XYZ", **levels)
+    abc = _place(conn, "claude", symbol="ABC", **levels)
+    trg = _place(conn, "claude", symbol="TRG", **(levels | {"type": "trigger", "price": 101.0}))
+    dip = Bar(NOW, 101.0, 101.5, 99.5, 100.5)  # its low and high came before the orders existed
+    process_fills(conn, et(9, 38), {"XYZ": dip, "ABC": dip, "TRG": dip}, {})
+    assert [o["id"] for o in live_orders(conn)] == [xyz, abc, trg] and open_positions(conn) == []
+
+    # The same bar seen again, now closing under the limit: XYZ fills at that close.
+    process_fills(conn, et(9, 39), {"XYZ": Bar(NOW, 101.0, 101.5, 99.5, 99.80)}, {})
+    [pos] = open_positions(conn)
+    assert (pos["symbol"], pos["entry_price"]) == ("XYZ", 99.85)
+    assert _lines(_log(pos), 2) == [
+        "limit order at $100.00",
+        "limit = VWAP $100.00",
+        "bar 6:35 AM PT, close $99.80",
+        "bar started before the order; judged on its close only",
+        "limit reached; fill = min(limit, bar close) = $99.80",
+        "slippage +0.05% = $0.05 → $99.85",
+    ]
+
+    # From the next bar on, the normal rules: ABC fills on the 9:40 bar's low.
+    t = et(9, 40)
+    process_fills(conn, t, {"ABC": Bar(t, 101.0, 101.5, 99.5, 100.5)}, {})
+    [pos] = open_positions(conn, "claude")
+    assert (pos["symbol"], pos["entry_price"]) == ("ABC", 100.05)
+    assert not any("judged on its close only" in line for line in _lines(_log(pos), 2))
+    assert _row(conn, "orders", trg)["status"] == "open"
+
+
+def test_stop_on_a_position_opened_mid_bar_is_judged_on_the_close(conn):
+    _rules_order(conn)
+    process_fills(conn, et(9, 41), {"AAPL": BAR}, {})  # Yahoo still shows the 9:35 bar at 9:41
+    [pos] = open_positions(conn)
+    assert (pos["entry_at"], pos["entry_bar_ts"]) == (et(9, 41).isoformat(), NOW.isoformat())
+    started = et(9, 40)  # the next bar started a minute before the position opened
+    process_fills(conn, et(9, 46), {"AAPL": Bar(started, 287.0, 287.2, 283.0, 284.0)}, {})  # dipped before 9:41
+    assert len(open_positions(conn)) == 1
+    process_fills(conn, et(9, 47), {"AAPL": Bar(started, 287.0, 287.2, 283.0, 283.5)}, {})  # now closes under the stop
+    pos = _row(conn, "positions", pos["id"])
+    assert (pos["status"], pos["exit_reason"], pos["exit_price"]) == ("closed", "stop", 283.36)
+    assert _lines(_log(pos), 5)[:4] == [
+        "stop $283.76",
+        "bar 6:40 AM PT, close $283.50",
+        "bar started before the position opened; judged on its close only",
+        "stop hit; fill = min(stop, bar close) = $283.50",
+    ]
+
+
 def test_order_status_changes_log_their_step(conn):
     order = _rules_order(conn, style="trend", type="close_above", price=101.0, stop=95.0, target=None)
     set_order_status(conn, order, "armed", "closed at $102.00 above the trigger $101.00", et(16, 5), step=2)

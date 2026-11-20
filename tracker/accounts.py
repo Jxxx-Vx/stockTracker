@@ -611,8 +611,12 @@ def _close(
 def close_position(
     conn: sqlite3.Connection, position_id: int, fill: float, exit_reason: str, lines: list[str], now: datetime
 ) -> None:
-    """Close an open position at `fill`: cash back, P&L, and step 5 of its log."""
+    """Close an open position at `fill`: cash back, P&L, and step 5 of its log.
+
+    Raises ValueError, changing nothing, when `fill` isn't a finite price above 0 (say, a NaN close).
+    """
     _require(exit_reason in EXIT_REASONS, f"unknown exit reason {exit_reason!r}")
+    _require(_number(fill) is not None, f"a fill must be a finite price above 0, got {fill!r}")
     with conn:
         position = _position(conn, position_id)
         _require(position is not None and position["status"] == "open", f"position {position_id} is not open")
@@ -633,14 +637,35 @@ def raise_stop(conn: sqlite3.Connection, position_id: int, new_stop: float, why:
 # --- Fills ------------------------------------------------------------------------
 
 
+def _usable(bar: Bar) -> bool:
+    """A bar that may fill: it started in a regular session and its prices are finite numbers above 0.
+
+    Yahoo's intraday frames have NaN rows; one must never reach cash or a fill price.
+    """
+    return is_regular_time(bar.ts) and all(_number(p) is not None for p in (bar.open, bar.high, bar.low, bar.close))
+
+
+def _as_seen(bar: Bar, since: str, what: str) -> tuple[Bar, list[str]]:
+    """The bar as something that came into being at `since` may use it, with a log line when that differs.
+
+    A bar that started earlier has a high and low from before `what` existed, so it is judged on its close only.
+    """
+    if bar.ts >= datetime.fromisoformat(since):
+        return bar, []
+    close = bar.close
+    return Bar(bar.ts, close, close, close, close), [f"bar started before {what}; judged on its close only"]
+
+
 def process_fills(
     conn: sqlite3.Connection, now: datetime, bars: Mapping[str, Bar], prices: Mapping[str, float]
 ) -> None:
     """One pass over both accounts on the latest bars: exits, then sell orders, then buy orders (oldest first).
 
-    Only bars that started in a regular session count, so nothing fills before the open or after the close.
+    Only bars that started in a regular session and carry finite prices count, so nothing fills before the open
+    or after the close, or on a bar with missing prices. An order or position that came into being after its
+    bar started is judged on that bar's close only, never on its earlier high or low.
     """
-    bars = {symbol: bar for symbol, bar in bars.items() if is_regular_time(bar.ts)}
+    bars = {symbol: bar for symbol, bar in bars.items() if _usable(bar)}
     with conn:
         _exits(conn, now, bars)
         _sell_orders(conn, now, bars)
@@ -648,9 +673,10 @@ def process_fills(
             bar = bars.get(order["symbol"])
             if order["type"] == "close_above" or bar is None:
                 continue
-            filled = buy_fill(order["type"], order["price"], bar)
+            judged, note = _as_seen(bar, order["created_at"], "the order")
+            filled = buy_fill(order["type"], order["price"], judged)
             if filled is not None:
-                _buy(conn, order, bar, *filled, prices, now)
+                _buy(conn, order, bar, note, *filled, prices, now)
 
 
 def _exits(conn: sqlite3.Connection, now: datetime, bars: Mapping[str, Bar]) -> None:
@@ -659,7 +685,8 @@ def _exits(conn: sqlite3.Connection, now: datetime, bars: Mapping[str, Bar]) -> 
         bar = bars.get(position["symbol"])
         if bar is None or _on_entry_bar(position, bar):
             continue
-        hit = exit_fill(position["stop"], position["target"], bar)
+        judged, note = _as_seen(bar, position["entry_at"], "the position opened")
+        hit = exit_fill(position["stop"], position["target"], judged)
         if hit is None:
             continue
         kind, fill, lines = hit
@@ -667,7 +694,7 @@ def _exits(conn: sqlite3.Connection, now: datetime, bars: Mapping[str, Bar]) -> 
             reason, level = "target", position["target"]
         else:
             reason, level = ("trend stop" if position["style"] == "trend" else "stop"), position["stop"]
-        _close(conn, position, fill, reason, [f"{reason} {money(level)}", _bar_line(bar), *lines], now)
+        _close(conn, position, fill, reason, [f"{reason} {money(level)}", _bar_line(bar), *note, *lines], now)
 
 
 def _sell_orders(conn: sqlite3.Connection, now: datetime, bars: Mapping[str, Bar]) -> None:
@@ -680,12 +707,15 @@ def _sell_orders(conn: sqlite3.Connection, now: datetime, bars: Mapping[str, Bar
         position, bar = held[0], bars.get(order["symbol"])
         if bar is None or _on_entry_bar(position, bar):
             continue
-        filled = sell_fill(order["type"], order["price"], bar)
+        judged, note = _as_seen(bar, order["created_at"], "the order")
+        if not note:
+            judged, note = _as_seen(bar, position["entry_at"], "the position opened")
+        filled = sell_fill(order["type"], order["price"], judged)
         if filled is None:
             continue
         fill, fill_lines = filled
         why = [line for entry in json.loads(order["log"]) if entry["step"] == 1 for line in entry["lines"]]
-        lines = [*why, _order_line(order), *json.loads(order["where_lines"]), _bar_line(bar), *fill_lines]
+        lines = [*why, _order_line(order), *json.loads(order["where_lines"]), _bar_line(bar), *note, *fill_lines]
         _close(conn, position, fill, "sell order", lines, now)
         _set_status(conn, order["id"], "filled", "", now, position_id=position["id"])
 
@@ -699,17 +729,20 @@ def _equity(conn: sqlite3.Connection, account: str, prices: Mapping[str, float])
 
 
 def _buy(
-    conn: sqlite3.Connection, order: sqlite3.Row, bar: Bar, fill: float, fill_lines: list[str],
+    conn: sqlite3.Connection, order: sqlite3.Row, bar: Bar, note: list[str], fill: float, fill_lines: list[str],
     prices: Mapping[str, float], now: datetime,
 ) -> None:
-    """Open the position for a buy order that fills on this bar, or reject it with the reason."""
+    """Open the position for a buy order that fills on this bar, or reject it with the reason.
+
+    `note` says when the bar was judged on its close only.
+    """
     account, symbol, stop = order["account"], order["symbol"], order["stop"]
     held = open_positions(conn, account)
     sizing = None
     if order["cap"] is not None and bar.close > order["cap"]:
         problem, detail = "above the buy-now cap", [f"{_bar_line(bar)}, above the buy-now cap {money(order['cap'])}"]
     else:
-        detail = [_bar_line(bar), *fill_lines]
+        detail = [_bar_line(bar), *note, *fill_lines]
         if any(p["symbol"] == symbol for p in held):
             problem = "already held"
         elif len(held) >= MAX_OPEN_POSITIONS:
@@ -730,7 +763,7 @@ def _buy(
     _add_cash(conn, account, -sizing.shares * fill)
     target = order["target"]
     log = json.loads(order["log"]) + [
-        _entry(2, [_order_line(order), *json.loads(order["where_lines"]), _bar_line(bar), *fill_lines], now),
+        _entry(2, [_order_line(order), *json.loads(order["where_lines"]), _bar_line(bar), *note, *fill_lines], now),
         _entry(3, sizing_lines(sizing, fill, stop), now),
         _entry(4, [f"initial stop {money(stop)}", "no target" if target is None else f"target {money(target)}"], now),
     ]
