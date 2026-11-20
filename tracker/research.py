@@ -288,13 +288,46 @@ def _headline_lines(headlines: dict) -> list[str]:
     return lines
 
 
+def _pct(value: float | None) -> str:
+    return "n/a" if value is None else f"{value * 100:+.1f}%"
+
+
+def breadth_lines(mood: dict | None) -> list[str]:
+    """The breadth summary as data lines: the label line, the base mood if breadth adjusted it, each signal with
+    its points, and the sector leaders and laggards today and over 20 sessions."""
+    breadth = (mood or {}).get("breadth")
+    if not breadth:
+        return []
+    lines = [f"Market breadth (data): {breadth.get('line')}"]
+    if mood.get("adjusted_by"):
+        lines.append(
+            f"Mood adjusted by breadth: {mood.get('base_mood')} -> {mood.get('mood')} ({mood['adjusted_by']})"
+        )
+    lines += [f"- {reason}" for reason in breadth.get("reasons") or []]
+    sectors = breadth.get("sectors") or {}
+    rows = {r.get("symbol"): r for r in sectors.get("rows") or []}
+
+    def named(symbols: list[str] | None, key: str) -> str:
+        found = [f"{s} {rows.get(s, {}).get('name', '')} {_pct(rows.get(s, {}).get(key))}" for s in symbols or []]
+        return ", ".join(found) or "n/a"
+
+    lines += [
+        f"- Sectors today: leaders {named(sectors.get('leaders_today'), 'change')}; "
+        f"laggards {named(sectors.get('laggards_today'), 'change')}",
+        f"- Sectors over 20 sessions vs S&P: leaders {named(sectors.get('leaders_20d'), 'rel_20d')}; "
+        f"laggards {named(sectors.get('laggards_20d'), 'rel_20d')}",
+    ]
+    return lines
+
+
 def summarize_snapshot(meta: dict | None) -> str:
-    """The snapshot as text for the prompt: the market mood, picks, every score with its reason, flags and setup,
+    """The snapshot as text for the prompt: the market mood and breadth, picks, every score with its reason, flags and setup,
     and the top headlines."""
     if not meta:
         return "No price snapshot is available yet, so there are no scores or picks to react to."
     lines = [
         (meta.get("mood") or {}).get("line") or NO_DATA_LINE,
+        *breadth_lines(meta.get("mood")),
         f"Market session: {meta.get('session')} (session date {meta.get('session_date')}); "
         f"prices fetched {meta.get('fetched_at')} UTC.",
         f"Best buys (top by the combined score): {_symbols(meta.get('best_picks'))}",

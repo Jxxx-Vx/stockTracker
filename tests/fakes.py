@@ -40,6 +40,14 @@ FAKE_FUNDAMENTALS = {
     },
 }
 
+# Breadth: 7 of the 11 sector ETFs rise (above their 50-day), 4 fall; VIX flat with a normal term structure.
+# With RSP and IWM level with SPY that is +3 points, "Healthy", so the fakes' Risk-on mood stands.
+FAKE_SECTOR_GROWTH = {
+    "XLK": 1.002, "XLF": 1.0015, "XLE": 0.999, "XLV": 1.001, "XLI": 1.0012, "XLY": 1.0018, "XLP": 0.9995,
+    "XLU": 0.9992, "XLB": 1.0005, "XLRE": 0.9985, "XLC": 1.0016,
+}
+FAKE_VIX_LEVELS = {"^VIX": 15.0, "^VIX9D": 14.0, "^VIX3M": 17.5}
+
 
 def _daily_closes(symbol: str, days: pd.DatetimeIndex) -> pd.Series | None:
     """The symbol's daily closes on `days`; None for a symbol Yahoo does not know."""
@@ -56,10 +64,12 @@ def _daily_closes(symbol: str, days: pd.DatetimeIndex) -> pd.Series | None:
     elif symbol == "NEWCO":
         closes = np.full(count, np.nan)
         closes[-30:] = 80.0
-    elif symbol in ("SPY", "QQQ"):
+    elif symbol in ("SPY", "QQQ", "RSP", "IWM"):  # RSP and IWM keep pace with SPY: broad participation
         closes = 100 * 1.001 ** np.arange(count)
-    elif symbol == "^VIX":
-        closes = np.full(count, 15.0)
+    elif symbol in FAKE_SECTOR_GROWTH:
+        closes = 50 * FAKE_SECTOR_GROWTH[symbol] ** np.arange(count)
+    elif symbol in FAKE_VIX_LEVELS:
+        closes = np.full(count, FAKE_VIX_LEVELS[symbol])
     else:
         return None
     return pd.Series(closes, index=days)

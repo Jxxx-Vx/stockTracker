@@ -1116,6 +1116,13 @@ def test_prompt_has_account_plans_and_mood(home):
     assert NOT_STARTED in prompt
     assert "Market: Risk-on" in prompt
     assert f"- UPCO: {meta['trend_plans']['UPCO']['line']}" in prompt
+    assert (
+        "Market breadth (data): Breadth: Healthy · Broad · 7/11 sectors > 50-day · VIX flat · term normal\n"
+        "- Participation: equal-weight S&P (RSP) +0.0 pp vs S&P over 20 sessions, Broad (+1)\n"
+    ) in prompt
+    assert "- Sectors today: leaders XLK Technology +0.2%, XLY Consumer discretionary +0.2%; " \
+        "laggards XLRE Real estate -0.1%, XLE Energy -0.1%\n" in prompt
+    assert "- Sectors over 20 sessions vs S&P: leaders XLK Technology +" in prompt
     assert "{{" not in prompt
 
 

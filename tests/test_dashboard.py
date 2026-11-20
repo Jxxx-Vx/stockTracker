@@ -123,6 +123,27 @@ def test_dashboard_has_everything_the_overview_needs(snap):
     strict(payload)
 
 
+def test_dashboard_mood_carries_breadth_as_strict_json(snap):
+    mood = strict(dashboard(FAKE_NOW))["mood"]
+    assert mood["adjusted_by"] is None and mood["base_mood"] == "Risk-on"
+    breadth = mood["breadth"]
+    assert {"label", "points", "line", "reasons", "participation", "small_caps", "sectors", "vix_trend", "term"} <= set(
+        breadth
+    )
+    assert breadth["label"] == "Healthy" and len(breadth["sectors"]["rows"]) == 11 and len(breadth["reasons"]) == 6
+    assert breadth["sectors"]["leaders_today"] == ["XLK", "XLY"]
+
+
+def test_dashboard_breadth_nan_becomes_null(snap):
+    def nan_rel(meta):
+        meta["mood"]["breadth"]["participation"]["rel"] = float("nan")
+        meta["mood"]["adjusted_by"] = "narrow rally"
+
+    edit_meta(snap, nan_rel)
+    mood = strict(dashboard(FAKE_NOW))["mood"]
+    assert mood["breadth"]["participation"]["rel"] is None and mood["adjusted_by"] == "narrow rally"
+
+
 def test_banner_when_the_last_fetch_failed(home):
     assert make_home_snapshot(home, pt(8, 55))
     write_fetch_status(paths().data, False, "Yahoo didn't respond: timed out", pt(9, 5))

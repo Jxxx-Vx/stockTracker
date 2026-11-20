@@ -69,7 +69,7 @@ Five tabs. Everything fits on one screen; long panels scroll inside themselves.
 ### Header (always visible)
 - **Tabs:** Overview, Trend, Day trade, News, Accounts.
 - **Status line:** "Data as of 10:07 AM PT · Regular session · Fri Nov 20". A yellow banner appears if the data is stale or Yahoo didn't respond.
-- **Market mood line:** Risk-on, Mixed or Risk-off, from the S&P 500 and Nasdaq against their averages, plus VIX.
+- **Market mood line:** Risk-on, Mixed or Risk-off, from the S&P 500 and Nasdaq against their averages, plus VIX, adjusted by market breadth. Click it for the breadth details.
 - **Search box:** filters the tab you're on, by ticker or company name, or by headline words on News. **Esc** clears it, and the tab shows "Filtered: N of M".
 - **Auto:** switches for automatic research and automatic price updates, plus the research model. See [the Auto menu](#what-runs-automatically-and-the-auto-menu).
 - **Compact / Full view:** strips every tab down to the essentials, and remembers your choice.
@@ -200,6 +200,23 @@ The top 5 are shown and tagged "against the trend".
 - **Risk-on:** the S&P 500 and Nasdaq are both above their 50-day and 200-day averages, and VIX is under 20.
 - **Risk-off:** both are below their 50-day averages, or VIX is 25 or higher.
 - **Mixed:** anything else.
+
+**Breadth adjusts the mood.** Breadth (`tracker/breadth.py`) checks whether the move is broad or carried by a few names. It uses free Yahoo daily prices for RSP (equal-weight S&P), IWM (small caps), the 11 SPDR sector ETFs (XLK, XLF, XLE, XLV, XLI, XLY, XLP, XLU, XLB, XLRE, XLC), ^VIX9D and ^VIX3M. They come in the same daily download as SPY/QQQ/^VIX and are never scored or traded. A missing symbol shows as n/a and never fails a refresh.
+
+| Signal | How it's measured | Points |
+|---|---|---|
+| **Participation** | RSP's 20-session return minus SPY's | **Broad** (≥ −1 pp) +1 · **Mixed** 0 · **Narrow** (< −3 pp) −1 |
+| **Small caps** | IWM's 20-session return minus SPY's | +1 at ≥ −1 pp · 0 · −1 below −3 pp |
+| **Sectors** | how many of the 11 close above their 50-day average | +1 at 7 or more · 0 · −1 at 4 or fewer |
+| **VIX trend** | VIX against its 10-day average | falling +1 · rising −1 |
+| **VIX term structure** | VIX9D / VIX3M | above 1.0 **Stress (inverted)** −1 · else **Normal** 0 |
+
+- **Overall breadth:** add up the points of the signals that have data. **Healthy** at +2 or more, **Weak** at −2 or less, **Mixed** in between. It's **n/a** when fewer than 3 signals have data.
+- **The adjustment:** a **Risk-on** market on **Weak** breadth becomes **Mixed** ("narrow rally"). A **Risk-off** market on **Healthy** breadth with VIX falling becomes **Mixed** ("improving breadth"). Otherwise the mood stands.
+- **The Rules account acts on the adjusted mood:** its Risk-off block on new trend entries only applies when the mood is still Risk-off after breadth.
+- **On the page:** the mood line ends with e.g. "Breadth: Weak · Narrow · 3/11 sectors > 50-day · VIX rising · term inverted". Compact shows just "Breadth: Weak". Click the mood line for a popover with every metric, today's and the 20-day leading and lagging sectors, all 11 sectors, and the reason lines.
+- **Research:** the breadth summary goes into Claude's research prompt as data lines.
+- **In the snapshot and dashboard:** `mood.breadth` (every metric, its points, the label and reason lines), `mood.base_mood` and `mood.adjusted_by`.
 
 ### News tone
 - **How it's scored:** headlines are scored with VADER, plus a finance word list, so "drop", "falls", "plunge", "selloff" and "downgrade" read negative, and "surge", "beats", "upgrade" and "buyback" read positive.
@@ -440,7 +457,8 @@ server.py                 Flask server: page, API, security checks, starts the m
 tracker/
   config.py               paths, settings, every weight and threshold (constants block)
   market.py               trading sessions, holidays, half days, ET↔PT
-  fetch.py                Yahoo prices (incl. SPY/QQQ/^VIX), headlines, earnings → snapshot
+  fetch.py                Yahoo prices (incl. SPY/QQQ/^VIX and the breadth ETFs), headlines, earnings → snapshot
+  breadth.py              market breadth: RSP/IWM vs SPY, sectors vs 50-day, VIX trend and term structure
   snapshot.py             atomic saves and loads of the snapshot
   scoring.py              trend score, momentum, strength vs Nasdaq, day-trade score, RSI
   setups.py / mood.py     setup labels / market mood
