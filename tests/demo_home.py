@@ -1,5 +1,5 @@
 """A filled home for building and checking the page by eye: the fakes' snapshot, hostile text wherever untrusted
-text reaches the page, and both simulated accounts with trades made through the engine.
+text reaches the page, two dip buys (one a skip), and both simulated accounts with trades made through the engine.
 
     python -m tests.demo_home <folder>
 
@@ -16,13 +16,16 @@ import shutil
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import asdict
 from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from sqlite3 import Connection
 
 from tests.fakes import FAKE_NOW, make_home_snapshot
 from tracker.accounts import Bar, connect, ensure_started, place_order, process_fills, record_equity, record_rejected
+from tracker.dips import DIP_TAG
 from tracker.market import BAR, ET, PT, previous_trading_day
+from tracker.plans import dip_plan
 from tracker.snapshot import SNAPSHOT_FILE, Loaded, atomic_write_text, load_snapshot
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -64,6 +67,7 @@ def build(home: Path, now: datetime = FAKE_NOW) -> None:
         if not make_home_snapshot(home, now):
             raise RuntimeError("the fakes' snapshot was not saved")
         _add_headlines(home, now)
+        _add_dips(home)
         _write_analysis(home)
         _trade(home, now)
 
@@ -101,6 +105,48 @@ def _add_headlines(home: Path, now: datetime) -> None:
     meta["headlines"]["DOWNCO"].append(
         _headline(JAVASCRIPT_TITLE, "Unknown Feed", "javascript:alert(1)", published - timedelta(minutes=45), -0.4)
     )
+    atomic_write_text(path, json.dumps(meta, indent=1))
+
+
+# --- Dip buys -------------------------------------------------------------------------------
+
+# The fakes have no oversold name, so two are made dip buys by hand: DOWNCO with a valid plan, and UPCO (also the
+# trend pick, so its pane shows both plan cards) whose 20-day target sits under the entry, a skip.
+DIP_PICKS = {
+    "DOWNCO": {
+        "score": 71.5, "rsi": 24.0, "points": {"oversold": 22.0, "long_term": 28.0, "news": 6.5, "bounce": 15.0},
+        "reason": "RSI 24 · −21% vs 50-day · 200-day rising · bounced",
+        "plan": {"day_high": 75.75, "low_10d": 74.25, "atr": 2.02, "ma20": 86.31},
+    },
+    "UPCO": {
+        "score": 58.0, "rsi": 33.0, "points": {"oversold": 4.0, "long_term": 30.0, "news": 9.0, "bounce": 15.0},
+        "reason": "RSI 33 · −4% vs 50-day · +33% vs 200-day · bounced",
+        "plan": {"day_high": 123.67, "low_10d": 118.0, "atr": 2.4, "ma20": 119.03},
+    },
+}
+DIP_CHECKS = [
+    ("Oversold", "RSI {rsi:.1f} ≤ 35 and price under the 50-day − 1.5 × ATR"),
+    ("Long-term intact", "200-day rising"),
+    ("News not negative", "news tone: little news"),
+    ("Bounce", "last close above the one before it"),
+]
+
+
+def _add_dips(home: Path) -> None:
+    """DIP_PICKS as the snapshot's dip buys, with their dip rows and dip plans."""
+    path = home / "data" / SNAPSHOT_FILE
+    meta = json.loads(path.read_text(encoding="utf-8"))
+    rows = {row["symbol"]: row for row in meta["dip"]}
+    for symbol, pick in DIP_PICKS.items():
+        rows[symbol].update(
+            qualifies=True, score=pick["score"], rsi=pick["rsi"], points=pick["points"], reason=pick["reason"],
+            tag=DIP_TAG, checks=[{"label": label, "ok": True, "text": text.format(**pick)} for label, text in DIP_CHECKS],
+        )
+        plan = dip_plan(symbol, **pick["plan"])
+        plan.inputs["session"] = meta["session_date"]
+        plan.for_next_session = True
+        meta["dip_plans"][symbol] = asdict(plan) | {"stale": False}
+    meta["dip_picks"] = list(DIP_PICKS)
     atomic_write_text(path, json.dumps(meta, indent=1))
 
 

@@ -6,30 +6,39 @@
 
 import { api, esc } from './js/util.js';
 import { clearCharts } from './js/charts.js';
+import accounts from './js/accounts.js';
+import day from './js/day.js';
+import news from './js/news.js';
 import overview from './js/overview.js';
+import trend from './js/trend.js';
 
 const TABS = ['overview', 'trend', 'day', 'news', 'accounts'];
 const DEFAULT_POLL_SECONDS = 60;
 const RESEARCH_POLL_MS = 15_000;
 const $ = id => document.getElementById(id);
 
-/** What the page shows: the latest /api/dashboard payload, the tab on screen and each list's selected row. */
-export const state = { data: null, tab: 'overview', selected: { trend: null, day: null, account: null } };
+/** What the page shows: the latest /api/dashboard payload, the tab on screen and each tab's selection (a symbol;
+    on News the filter chip, null for All; on Accounts the selected row's id). Keys are the tab names. */
+export const state = { data: null, tab: 'overview', selected: { trend: null, day: null, news: null, accounts: null } };
 
 const tabs = new Map();
 const rendered = new Set();  // tabs drawn from the current state.data
-const notes = { action: null, fetch: null };  // banner text from a failed Refresh now, or a failed poll
+// Banner text from a failed Refresh now (kept through the refresh that follows it, cleared by the next
+// successful poll), or from a failed poll.
+const notes = { action: null, actionKeep: false, fetch: null };
 let pollTimer = null;
 let researchTimer = null;
-let refreshing = false;
+let inFlight = null;   // the running refresh
+let followUp = null;   // the one refresh queued behind it
 
 /** Adds a tab: `render(data)` draws its view from the dashboard payload, `select(symbol)` selects a row. */
 export function registerTab(name, tab) {
   tabs.set(name, tab);
 }
 
-/** Shows a tab, selecting `symbol` in it when given (a ticker opened from another tab). */
-export function show(tab, symbol) {
+/** Shows a tab, selecting `symbol` in it when given (a ticker opened from another tab). `view` narrows the
+    selection where a tab lists a symbol twice (the Trend tab's dip buys). */
+export function show(tab, symbol, view) {
   if (!TABS.includes(tab)) return;
   state.tab = tab;
   for (const button of document.querySelectorAll('nav [data-tab]')) {
@@ -38,16 +47,31 @@ export function show(tab, symbol) {
   for (const view of document.querySelectorAll('main.view')) view.classList.toggle('on', view.id === `v-${tab}`);
   if (symbol && tab in state.selected) state.selected[tab] = symbol;
   if (state.data && !rendered.has(tab)) renderTab(tab);
-  if (symbol) tabs.get(tab)?.select?.(symbol);
+  if (symbol) tabs.get(tab)?.select?.(symbol, view);
 }
 
-/** Fetches /api/dashboard again and re-renders the header and the tab on screen. */
-export async function refresh() {
-  if (refreshing) return;
-  refreshing = true;
+/** Fetches /api/dashboard again and re-renders the header and the tab on screen. A call made while one is
+    running queues a single follow-up (so a Refresh now is never swallowed) and resolves when that is done. */
+export function refresh() {
+  if (inFlight) {
+    followUp ??= inFlight.then(() => {
+      followUp = null;
+      return refresh();
+    });
+    return followUp;
+  }
+  inFlight = load().finally(() => {
+    inFlight = null;
+  });
+  return inFlight;
+}
+
+async function load() {
   try {
     state.data = await api('/api/dashboard');
     notes.fetch = null;
+    if (notes.actionKeep) notes.actionKeep = false;
+    else notes.action = null;
     rendered.clear();
     renderHeader();
     renderTab(state.tab);
@@ -56,7 +80,6 @@ export async function refresh() {
     notes.fetch = `Could not load the dashboard: ${error.message}`;
     renderBanner();
   } finally {
-    refreshing = false;
     schedulePoll();
   }
 }
@@ -67,20 +90,25 @@ function schedulePoll() {
   pollTimer = setTimeout(refresh, seconds * 1000);
 }
 
-/** While research runs, asks /api/research/status every 15 s and refreshes once it stops. */
+/** While research runs, asks /api/research/status every 15 s (each check scheduled when the last one has
+    answered) and refreshes once it stops. */
 function watchResearch() {
   if (!state.data?.research?.is_running || researchTimer) return;
-  researchTimer = setInterval(async () => {
+  const check = async () => {
+    let running = true;
     try {
-      const status = await api('/api/research/status');
-      if (status.is_running) return;
+      running = (await api('/api/research/status')).is_running;
     } catch {
-      return;  // try again at the next tick; the dashboard poll reports a dead server
+      // try again at the next check; the dashboard poll reports a dead server
     }
-    clearInterval(researchTimer);
+    if (running) {
+      researchTimer = setTimeout(check, RESEARCH_POLL_MS);
+      return;
+    }
     researchTimer = null;
     refresh();
-  }, RESEARCH_POLL_MS);
+  };
+  researchTimer = setTimeout(check, RESEARCH_POLL_MS);
 }
 
 /** Re-renders a tab, keeping the scroll position of every scrolling panel in its view. */
@@ -142,6 +170,7 @@ async function refreshNow(button) {
     await api('/api/refresh', { method: 'POST' });
   } catch (error) {
     notes.action = `Refresh failed: ${error.message}`;
+    notes.actionKeep = true;  // shown through the refresh below; the next successful poll clears it
   }
   button.disabled = false;
   button.textContent = 'Refresh now';
@@ -160,7 +189,7 @@ function wire() {
   // A ticker anywhere: data-go names the tab that opens it, data-sym the symbol.
   document.addEventListener('click', event => {
     const target = event.target.closest('[data-go]');
-    if (target) show(target.dataset.go, target.dataset.sym);
+    if (target) show(target.dataset.go, target.dataset.sym, target.dataset.view);
   });
   // Rows drawn as role="button" act like buttons for the keyboard too.
   document.addEventListener('keydown', event => {
@@ -172,5 +201,9 @@ function wire() {
 }
 
 registerTab('overview', overview);
+registerTab('trend', trend);
+registerTab('day', day);
+registerTab('news', news);
+registerTab('accounts', accounts);
 wire();
 refresh();

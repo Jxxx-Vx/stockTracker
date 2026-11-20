@@ -436,5 +436,13 @@ def test_demo_home_carries_hostile_text(tmp_path, monkeypatch):
     assert 35 <= len(equity) <= 45 and len({point["t"][:10] for point in equity}) == 2
     assert sum(point["gap_before"] for point in equity) == 1
 
+    panel = dashboard(FAKE_NOW)["dip_panel"]  # a dip buy with a valid plan and one that is a skip (A21)
+    assert [(row["symbol"], row["status"], row["tag"]) for row in panel] == [
+        ("DOWNCO", "ok", "against the trend"), ("UPCO", "skip", "against the trend"),
+    ]
+    detail = ticker_detail("DOWNCO", FAKE_NOW)
+    assert detail["dip_plan"]["status"] == "ok" and detail["dip_breakdown"]["qualifies"]
+    assert all(check["ok"] for check in detail["dip_breakdown"]["checks"])
+
     with pytest.raises(FileExistsError):  # never over a home that holds anything, such as the real one
         demo_home.build(tmp_path)

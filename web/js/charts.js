@@ -170,7 +170,8 @@ export function dailyChart(el, legendEl, rows, lines = []) {
   const chart = track(el, baseChart(el, c));
   const defs = [['Price', 'close', c.ink, 0], ['50-day', 'ma50', c.ma50, 0], ['200-day', 'ma200', c.ma200, LINE_DASHED]];
   const series = defs.map(([, field, color, style]) => {
-    const s = chart.addLineSeries({ color, lineWidth: 2, lineStyle: style, priceLineVisible: false, lastValueVisible: field === 'close', crosshairMarkerRadius: 3 });
+    const s = chart.addLineSeries({ color, lineWidth: 2, lineStyle: style, priceLineVisible: false, lastValueVisible: field === 'close', crosshairMarkerRadius: 3,
+      ...(field === 'close' ? { autoscaleInfoProvider: including(lines.map(l => l.price)) } : {}) });
     s.setData(points(rows, r => r.t, r => r[field]));
     return s;
   });
@@ -208,11 +209,11 @@ export function intradayChart(el, legendEl, rows, prevClose, lines = []) {
       baseValue: { type: 'price', price: prevClose }, lineWidth: 2, priceLineVisible: false,
       topLineColor: c.up, topFillColor1: `rgba(${c.upc},.22)`, topFillColor2: `rgba(${c.upc},.02)`,
       bottomLineColor: c.down, bottomFillColor1: `rgba(${c.dnc},.02)`, bottomFillColor2: `rgba(${c.dnc},.22)`,
-      autoscaleInfoProvider: including([prevClose]),
+      autoscaleInfoProvider: including([prevClose, ...lines.map(l => l.price)]),
     });
     price.createPriceLine({ price: prevClose, color: c.ink2, lineWidth: 1, lineStyle: LINE_DASHED, axisLabelVisible: true, title: 'Prev close' });
   } else {
-    price = chart.addLineSeries({ color: c.ink, lineWidth: 2, priceLineVisible: false });
+    price = chart.addLineSeries({ color: c.ink, lineWidth: 2, priceLineVisible: false, autoscaleInfoProvider: including(lines.map(l => l.price)) });
   }
   price.setData(points(rows, r => r.t, r => r.close));
   for (const line of lines) price.createPriceLine(priceLine(line, c));
@@ -242,37 +243,145 @@ function ptChartTime(iso) {
   return Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour, +parts.minute, +parts.second) / 1000;
 }
 
-/** Account values over time. series: [{name, color, dashed, points: [{t, value, gap_before}]}], each point's
-    `t` an ISO time as /api/accounts gives it. A line breaks before a point marked gap_before, where the PC was
-    off or asleep. */
-export function equityChart(el, legendEl, series) {
-  if (!series?.length || series.every(s => (s.points ?? []).length < 2)) {
+const WEEKDAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const SLOT_SECONDS = 300;                        // the loop's 5-minute cycle
+const SESSION_MINUTES = [6 * 60 + 30, 13 * 60];  // the regular session, PT
+const FULL_DAY_SLOTS = 78;
+
+/** "Tue Nov 17, 11:25 AM" for a chart time. */
+function stamp(t) {
+  const d = new Date(t * 1000);
+  return `${WEEKDAY[d.getUTCDay()]} ${shortDate(d.toISOString().slice(0, 10))}, ${clock(t)}`;
+}
+
+/** The equity rows split into runs at each gap_before, so no line ever bridges a gap. The regular-session
+    5-minute slots inside a gap become whitespace, so the break takes room on the time axis; each gap comes
+    back with its first and last slot, for the hatched band. */
+function equityRuns(rows) {
+  const runs = [];
+  const gaps = [];
+  let run = null;
+  let previous = null;
+  for (const row of rows) {
+    const time = ptChartTime(row.t);
+    if (previous != null && time <= previous) continue;  // the time axis needs strictly rising times
+    if (!run || row.gap_before) {
+      if (run) {
+        const slots = [];
+        for (let x = previous + SLOT_SECONDS; x < time; x += SLOT_SECONDS) {
+          const d = new Date(x * 1000);
+          const minutes = d.getUTCHours() * 60 + d.getUTCMinutes();
+          const weekday = d.getUTCDay() > 0 && d.getUTCDay() < 6;
+          if (weekday && minutes >= SESSION_MINUTES[0] && minutes < SESSION_MINUTES[1]) slots.push(x);
+        }
+        for (const x of slots) run.push({ time: x });
+        if (slots.length) gaps.push({ from: slots[0], to: slots[slots.length - 1], slots: slots.length });
+      }
+      run = [];
+      runs.push(run);
+    }
+    run.push({ time, row });
+    previous = time;
+  }
+  return { runs, gaps };
+}
+
+/** Both accounts' value over time with QQQ rebased to the start (A11), from /api/accounts' `equity` rows
+    ({t, rules, claude, qqq, gap_before}). lines: [{key, name, color, dashed}]. Where the PC was off or asleep
+    each line breaks and a hatched band in `bandsEl` says so. Returns {mark(key, entryIso, exitIso)}, which puts
+    Buy and Sell markers on one account's line, or null when there is too little to draw. */
+export function equityChart(el, legendEl, bandsEl, rows, lines) {
+  bandsEl.innerHTML = '';
+  if (!rows || rows.length < 2) {
     el.hidden = true;
     legendEl.innerHTML = '<span class="muted">The chart appears after the accounts have traded for a while.</span>';
     return null;
   }
+  el.hidden = false;
   const c = colors();
   const chart = track(el, baseChart(el, c, {
-    timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false },
-    localization: { timeFormatter: clock },
+    timeScale: {
+      borderVisible: false, timeVisible: true, secondsVisible: false, rightOffset: 2,
+      tickMarkFormatter: (t, type) => (type < 3 ? `${WEEKDAY[new Date(t * 1000).getUTCDay()]} ${new Date(t * 1000).getUTCDate()}` : ''),
+    },
+    localization: { timeFormatter: stamp, priceFormatter: v => `$${(v / 1000).toFixed(1)}k` },
+    rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.1, bottom: 0.08 } },
   }));
-  const lines = series.map(({ color, dashed, points: rows = [] }) => {
-    const s = chart.addLineSeries({ color, lineWidth: 2, lineStyle: dashed ? LINE_DASHED : 0, priceLineVisible: false, lastValueVisible: true });
-    const data = [];
-    rows.forEach((r, i) => {
-      const time = ptChartTime(r.t);
-      if (r.gap_before && i > 0) data.push({ time: time - 1 });  // whitespace: the line breaks here
-      if (r.value != null && Number.isFinite(r.value)) data.push({ time, value: r.value });
-    });
-    s.setData(data);
+  const { runs, gaps } = equityRuns(rows);
+  const value = (row, key) => (row && row[key] != null && Number.isFinite(row[key]) ? row[key] : null);
+  const series = Object.fromEntries(lines.map(({ key, color, dashed }) => [key, runs.map((run, i) => {
+    const s = chart.addLineSeries({ color, lineWidth: 2, lineStyle: dashed ? LINE_DASHED : 0, priceLineVisible: false,
+      lastValueVisible: i === runs.length - 1, crosshairMarkerRadius: 3 });
+    s.setData(run.map(p => (value(p.row, key) == null ? { time: p.time } : { time: p.time, value: value(p.row, key) })));
     return s;
-  });
-  const latest = series.map(s => [...(s.points ?? [])].reverse().find(r => r.value != null)?.value ?? null);
-  const paint = get => {
-    legendEl.innerHTML = series.map(({ name, color, dashed }, i) => legendItem(name, color, get(i), dashed ? 'dash' : '')).join('');
+  })]));
+  series[lines[0].key][0].createPriceLine({ price: 100000, color: 'rgba(255,255,255,.28)', lineWidth: 1, lineStyle: 3, axisLabelVisible: false, title: 'Start $100k' });
+
+  const last = rows[rows.length - 1];
+  const paint = (when, get) => {
+    legendEl.innerHTML = `<span class="muted">${esc(when)}</span>`
+      + lines.map(({ key, name, color, dashed }) => legendItem(name, color, get(key), dashed ? 'dash' : '')).join('');
   };
-  paint(i => latest[i]);
-  chart.subscribeCrosshairMove(p => (p.time ? paint(i => p.seriesData.get(lines[i])?.value) : paint(i => latest[i])));
-  chart.timeScale().fitContent();
-  return chart;
+  const latest = () => paint(stamp(ptChartTime(last.t)), key => value(last, key));
+  latest();
+  chart.subscribeCrosshairMove(p => (p.time
+    ? paint(stamp(p.time), key => series[key].map(s => p.seriesData.get(s)?.value).find(v => v != null))
+    : latest()));
+
+  const placeBands = () => {
+    if (!el.isConnected) return;
+    const scale = chart.timeScale();
+    const height = chart.paneSize().height;
+    bandsEl.innerHTML = gaps.map(g => {
+      const a = scale.timeToCoordinate(g.from);
+      const b = scale.timeToCoordinate(g.to);
+      if (a == null || b == null) return '';
+      const step = g.slots > 1 ? (b - a) / (g.slots - 1) : 6;
+      return `<div class="gapband" style="left:${a - step / 2}px;width:${b - a + step}px;height:${height}px">`
+        + `<span>${g.slots >= FULL_DAY_SLOTS ? 'PC off all day' : 'PC asleep'}</span></div>`;
+    }).join('');
+  };
+  const fit = () => {
+    chart.timeScale().fitContent();
+    requestAnimationFrame(placeBands);
+  };
+  chart.timeScale().subscribeVisibleLogicalRangeChange(() => requestAnimationFrame(placeBands));
+  chart.timeScale().subscribeSizeChange(fit);
+  fit();
+
+  return {
+    mark(key, entryIso, exitIso) {
+      for (const list of Object.values(series)) for (const s of list) s.setMarkers([]);
+      if (!series[key] || !entryIso) return;
+      const color = lines.find(l => l.key === key)?.color;
+      const place = iso => {  // the latest recorded point at or before the moment
+        const x = ptChartTime(iso);
+        let best = null;
+        runs.forEach((run, i) => run.forEach(p => {
+          if (p.row && p.time <= x && (!best || p.time > best.time)) best = { time: p.time, i };
+        }));
+        return best;
+      };
+      const marks = runs.map(() => []);
+      const buy = place(entryIso);
+      if (buy) marks[buy.i].push({ time: buy.time, position: 'belowBar', color, shape: 'arrowUp', text: 'Buy' });
+      const sell = exitIso ? place(exitIso) : null;
+      if (sell) marks[sell.i].push({ time: sell.time, position: 'aboveBar', color, shape: 'arrowDown', text: 'Sell' });
+      marks.forEach((m, i) => series[key][i].setMarkers(m.sort((x, y) => x.time - y.time)));
+    },
+  };
+}
+
+/** A plan's levels as chart price lines: buy in the plan colour, stop and target dashed. A plan that isn't a go
+    (skip, wait, no plan) is drawn grey; a "no buy" draws only the level it becomes a candidate above. */
+export function planLines(plan, buyTitle = 'Buy') {
+  if (!plan) return [];
+  const tint = name => css(plan.status === 'ok' ? name : '--ink-3');
+  const lines = [];
+  const entry = plan.order === 'market' && plan.inputs?.cap != null ? plan.inputs.cap : plan.entry;
+  if (entry != null) lines.push({ price: entry, title: buyTitle, color: tint('--plan-ok') });
+  else if (plan.inputs?.trigger != null) lines.push({ price: plan.inputs.trigger, title: 'Candidate above', color: css('--ink-3'), style: LINE_DASHED });
+  if (plan.stop != null) lines.push({ price: plan.stop, title: 'Stop', color: tint('--step-stops'), style: LINE_DASHED });
+  if (plan.target != null) lines.push({ price: plan.target, title: 'Target', color: tint('--plan-wait'), style: LINE_DASHED });
+  return lines;
 }

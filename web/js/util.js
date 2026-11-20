@@ -68,6 +68,19 @@ export function dayLabel(isoDate) {
   return `${weekday} ${month} ${date}`;
 }
 
+/** A moment's PT calendar date, "Nov 17". */
+export function ptDay(iso) {
+  if (!iso) return '';
+  return new Date(iso).toLocaleDateString('en-US', { timeZone: PT, month: 'short', day: 'numeric' });
+}
+
+/** A moment as the decision log dates it: "Tue Nov 17 · 11:25 AM PT". */
+export function ptStamp(iso) {
+  if (!iso) return '';
+  const day = new Date(iso).toLocaleDateString('en-US', { timeZone: PT, weekday: 'short', month: 'short', day: 'numeric' });
+  return `${day.replace(',', '')} · ${ptClock(iso)} PT`;
+}
+
 /** A duration in seconds as "6 min" or "45 s". */
 export function duration(seconds) {
   if (seconds == null || !Number.isFinite(seconds)) return '';
@@ -90,12 +103,21 @@ export function safeLink(url, text) {
   return href ? `<a href="${esc(href)}" ${LINK_ATTRS}>${esc(text)}</a>` : esc(text);
 }
 
-/** Claude's Markdown as sanitised HTML: marked, then DOMPurify (text structure and links only). Every link
-    opens in a new tab with rel="noopener noreferrer"; a link that isn't http(s) is unwrapped to its text. */
+let markdownParser = null;
+
+/** Claude's Markdown as sanitised HTML: marked, then DOMPurify (text structure and links only). Raw HTML
+    written into the Markdown is shown as text, never parsed (even DOMPurify's inert parse of an <img onerror>
+    trips the page's CSP). Every link opens in a new tab with rel="noopener noreferrer"; a link that isn't
+    http(s) is unwrapped to its text. */
 export function md(markdown) {
-  const clean = DOMPurify.sanitize(marked.parse(String(markdown ?? '')), {
+  markdownParser ??= new marked.Marked({
+    renderer: { html: raw => esc(typeof raw === 'string' ? raw : raw?.text) },
+  });
+  const clean = DOMPurify.sanitize(markdownParser.parse(String(markdown ?? '')), {
     ALLOWED_TAGS: MARKDOWN_TAGS,
     ALLOWED_ATTR: ['href', 'title'],
+    ALLOW_DATA_ATTR: false,
+    ALLOW_ARIA_ATTR: false,
   });
   const box = document.createElement('template');  // inert: nothing in it loads or runs
   box.innerHTML = clean;
@@ -180,4 +202,58 @@ export function planLine(plan) {
   if (plan.for_next_session) html += '<span class="when"> · for the next session</span>';
   if (plan.stale) html += ' <span class="stale-tag">stale: from an older session</span>';
   return `${html}</div>`;
+}
+
+const FOOTNOTE = 'Rule-based levels from price data, not a guarantee.';
+const PLAN_CARD_CLASSES = { ok: '', wait: 'wait', skip: 'skip', no_buy: 'none', no_plan: 'none' };
+const ENTRY_LABELS = { market: 'Buy up to', limit: 'Buy at', trigger: 'Buy above', close_above: 'Buy on a close above' };
+
+function cell(label, value, small = '') {
+  return `<div><span>${esc(label)}</span><b>${value}</b>${small ? `<small>${esc(small)}</small>` : ''}</div>`;
+}
+
+/** A trade-plan card from a plan as the server sends it: its call, the level cells, the rule in words and the
+    footnote. `title` heads it ("Trade plan", "Dip plan"); `more` is extra HTML after the rule. A skip greys its
+    cells; a stale plan and a plan for the next session say so. */
+export function planCard(plan, title = 'Trade plan', more = '') {
+  if (!plan) return '';
+  const when = [plan.for_next_session ? 'for the next session' : '', plan.inputs?.session ? `from the ${dayLabel(plan.inputs.session)} session` : '']
+    .filter(Boolean).join(', ');
+  const cells = [];
+  if (plan.entry != null) {
+    const entry = plan.order === 'market' && plan.inputs?.cap != null ? plan.inputs.cap : plan.entry;
+    cells.push(cell(ENTRY_LABELS[plan.order] ?? 'Buy at', money(entry)));
+  }
+  else if (plan.inputs?.trigger != null) cells.push(cell('Candidate above', money(plan.inputs.trigger)));
+  if (plan.stop != null) cells.push(cell('Stop', money(plan.stop)));
+  if (plan.target != null) cells.push(cell('Target', money(plan.target)));
+  if (plan.reward_risk != null && Number.isFinite(plan.reward_risk)) {
+    cells.push(cell('Reward : risk', `${esc(plan.reward_risk.toFixed(2))} : 1`));
+  } else if (plan.risk_pct != null && Number.isFinite(plan.risk_pct)) {
+    cells.push(cell('Risk', esc(`${(plan.risk_pct * 100).toFixed(1)}%`), 'entry to stop'));
+  }
+  return `<div class="plan ${PLAN_CARD_CLASSES[plan.status] ?? 'none'}">
+    <div class="sechead"><h3>${esc(title)}</h3>${when ? `<span class="sub">${esc(when)}</span>` : ''}${plan.stale ? '<span class="stale-tag">stale: from an older session</span>' : ''}</div>
+    <div class="plan-main"><div class="plan-call">${esc(plan.headline)}</div><div class="levels">${cells.join('')}</div></div>
+    <p class="plan-rule">${esc(plan.rule)}</p>${more}<p class="foot">${FOOTNOTE}</p></div>`;
+}
+
+/** Headlines naming a ticker (A14): research's key ones first with a "Key" badge, then the rest as the server
+    ordered them. Each opens in a new tab when its link is http(s); otherwise it is plain text. */
+export function headlineList(rows, nowIso) {
+  const sorted = [...(rows ?? [])].sort((a, b) => Number(Boolean(b.key)) - Number(Boolean(a.key)));
+  if (!sorted.length) return '<p class="muted">No headlines naming it in the last 72 hours.</p>';
+  return `<div class="hl-list">${sorted.map(h => `<div class="hl-row"><span class="hl" title="${esc(h.title)}">`
+    + `${h.key ? '<span class="badge key">Key</span> ' : ''}${safeLink(h.url, h.title)}</span>`
+    + `<span class="src">${esc(h.source)}, ${esc(ago(h.published, nowIso))}</span></div>`).join('')}</div>`;
+}
+
+/** Keeps the scroll position of every scrolling element with an id under `root` while `draw` replaces them. */
+export function keepScroll(root, draw) {
+  const scrolled = [...root.querySelectorAll('[id]')].filter(el => el.scrollTop > 0).map(el => [el.id, el.scrollTop]);
+  draw();
+  for (const [id, top] of scrolled) {
+    const el = document.getElementById(id);
+    if (el) el.scrollTop = top;
+  }
 }

@@ -86,3 +86,37 @@ def test_no_raw_inner_html_helpers():
     for path in _own_files():
         if path.suffix == ".js" and path.name != "util.js":
             assert "marked.parse" not in _read(path), f"{path.relative_to(WEB)} parses Markdown outside util.md"
+
+
+def test_every_tab_has_its_module_and_is_registered():
+    app = _read(WEB / "app.js")
+    for tab in TABS:
+        assert (WEB / "js" / f"{tab}.js").exists(), f"js/{tab}.js"
+        assert re.search(rf"registerTab\('{tab}', \w+\)", app), f"{tab} is not registered"
+
+
+def test_markdown_keeps_no_data_or_aria_attributes():
+    util = _read(WEB / "js" / "util.js")
+    assert "ALLOW_DATA_ATTR: false" in util
+    assert "ALLOW_ARIA_ATTR: false" in util
+
+
+def test_only_util_builds_links_or_calls_fetch():
+    """Every request goes through util.api (POST and DELETE carry the header) and every link through safeLink
+    or md (http(s) only, new tab, noopener noreferrer)."""
+    for path in _own_files():
+        if path.suffix == ".js" and path.name != "util.js":
+            text = _read(path)
+            assert re.search(r"\bfetch\(", text) is None, f"{path.relative_to(WEB)} calls fetch directly"
+            assert re.search(r"<a[\s>]", text) is None, f"{path.relative_to(WEB)} writes its own <a> tag"
+
+
+def test_every_scrolling_panel_has_an_id():
+    """The page keeps each scrolling panel's position across re-renders by its id."""
+    for path in _own_files():
+        for tag in re.findall(r"<[a-z]+[^<>]*\bclass=\"[^\"]*\bscroll\b[^\"]*\"[^<>]*>", _read(path)):
+            assert re.search(r"\bid=\"[^\"]+\"", tag), f"{path.relative_to(WEB)}: {tag}"
+
+
+def test_dip_colour_token():
+    assert re.search(r"--style-dip:\s*#[0-9a-f]{6}", _read(WEB / "styles.css"))

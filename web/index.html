@@ -53,6 +53,10 @@
     </section>
   </div>
   <div class="col">
+    <section class="panel shrink dips">
+      <div class="head"><h2 class="sec sec-dip">Dip buys</h2><span class="sub">against the trend: oversold, first bounce</span></div>
+      <div class="scroll" id="o-dip"></div>
+    </section>
     <section class="panel fill">
       <div class="head"><h2 class="sec sec-analysis">Claude's take</h2><span class="sub" id="o-take-sub"></span><div class="spacer"></div><button class="btn" type="button" id="refresh-analysis">Refresh analysis</button></div>
       <div class="scroll take" id="o-take"></div>
@@ -60,18 +64,66 @@
   </div>
   <div class="col">
     <section class="panel fill">
-      <div class="head"><h2 class="sec sec-watch">Watchlist</h2><span class="sub" id="o-watch-sub"></span></div>
-      <div class="whead"><span>Ticker</span><span>Trend score and setup</span><span class="num">Price</span><span class="num">Today</span><span>6 months</span></div>
+      <div class="head"><h2 class="sec sec-watch">Watchlist</h2><span class="sub" id="o-watch-sub"></span><div class="spacer"></div><button class="btn" type="button" id="add-ticker" aria-expanded="false" aria-controls="add-form">Add ticker</button></div>
+      <form class="addform" id="add-form" hidden novalidate>
+        <label>Symbol <input name="symbol" id="add-symbol" autocomplete="off" spellcheck="false" maxlength="15" required></label>
+        <label>Kind <select name="kind" id="add-kind"><option value="stock">stock</option><option value="etf">etf</option><option value="leveraged">leveraged</option></select></label>
+        <label id="add-tracks-label" hidden>Tracks <input name="tracks" id="add-tracks" autocomplete="off" placeholder="2× silver" maxlength="60"></label>
+        <button class="btn primary" type="submit" id="add-submit">Add</button>
+        <button class="btn" type="button" id="add-cancel">Cancel</button>
+        <p class="addmsg" id="add-msg" role="status"></p>
+      </form>
+      <div class="whead"><span>Ticker</span><span>Trend score and setup</span><span class="num">Price</span><span class="num">Today</span><span>6 months</span><span></span></div>
       <div class="scroll wlist" id="o-watch"></div>
       <div class="caption" id="o-watch-errors" hidden></div>
     </section>
   </div>
 </main>
 
-<main class="view" id="v-trend"><section class="panel"></section><section class="panel"></section></main>
-<main class="view" id="v-day"><section class="panel"></section><section class="panel"></section></main>
-<main class="view" id="v-news"><section class="panel"></section></main>
-<main class="view" id="v-accounts"><section class="panel"></section></main>
+<main class="view" id="v-trend">
+  <section class="panel">
+    <div class="head"><h2 class="sec sec-trend">Trend ranking</h2><span class="sub">every rankable name, best score first</span></div>
+    <div class="lhead t-cols"><span></span><span>Ticker</span><span></span><span>Score</span><span class="num">Price</span><span class="num">Today</span><span>Setup</span></div>
+    <div class="scroll" id="t-list"></div>
+  </section>
+  <section class="panel" id="t-pane"></section>
+</main>
+
+<main class="view" id="v-day">
+  <section class="panel">
+    <div class="head"><h2 class="sec sec-day">In play today</h2><span class="sub">every eligible ticker, most active first</span></div>
+    <div class="lhead d-cols"><span></span><span>Ticker</span><span></span><span class="num">Move</span><span class="num">RVOL</span><span class="num">Range</span><span>News</span><span>Score</span><span></span></div>
+    <div class="scroll" id="d-list"></div>
+  </section>
+  <section class="panel" id="d-pane"></section>
+</main>
+
+<main class="view" id="v-news">
+  <section class="panel">
+    <div class="head"><h2 class="sec sec-news">News</h2><span class="sub" id="n-sub"></span></div>
+    <div class="chips" id="n-chips" role="group" aria-label="Filter by ticker"></div>
+    <div class="scroll" id="n-list"></div>
+  </section>
+</main>
+
+<main class="view" id="v-accounts">
+  <section class="panel acard" id="a-card-rules"></section>
+  <section class="panel acard" id="a-card-claude"></section>
+  <section class="panel" id="a-chartp">
+    <div class="head"><h2 class="sec sec-accounts">Account value</h2><span class="sub" id="a-chart-sub"></span><div class="spacer"></div><div class="legend" id="a-leg"></div></div>
+    <div class="chart-wrap"><div id="a-chart"></div><div id="a-gapbands"></div></div>
+    <div class="anote" id="a-note"></div>
+  </section>
+  <section class="panel alist" id="a-list-rules">
+    <div class="head"><i class="sw"></i><h2>Rules</h2><span class="sub">positions, orders and trades</span></div>
+    <div class="scroll" id="a-rows-rules"></div>
+  </section>
+  <section class="panel alist" id="a-list-claude">
+    <div class="head"><i class="sw"></i><h2>Claude</h2><span class="sub">positions, orders and trades</span></div>
+    <div class="scroll" id="a-rows-claude"></div>
+  </section>
+  <section class="panel" id="a-pane"></section>
+</main>
 <div id="tip"></div>
 </body>
 </html>

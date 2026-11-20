@@ -1,0 +1,531 @@
+/* The Accounts tab (addendum A5, A11, A20; the approved mockup mockup-accounts/accounts-mockup-color.html): both
+   account cards, one chart of their value with QQQ, each account's positions, orders, trades and orders that
+   never filled, and the selected row's decision log as numbered steps.
+
+   Data from /api/accounts, fetched when the tab opens and on every refresh while it is on screen. The log lines
+   were written by the engine when each thing happened; this file only lays them out, by what they say. Every
+   line, reason and name goes through esc: Claude's order reasons are untrusted text. */
+
+import { state } from '../app.js';
+import { clearCharts, equityChart } from './charts.js';
+import { api, esc, keepScroll, money, pct, ptClock, ptDay, ptStamp, dayLabel } from './util.js';
+
+const $ = id => document.getElementById(id);
+const MINUS = '−';
+const NAMES = ['rules', 'claude'];
+const LABELS = { rules: 'Rules', claude: 'Claude' };
+const BLURBS = { rules: 'follows the trade plans to the letter', claude: 'its own judgment, from the research run' };
+const STYLES = { day: 'Day', trend: 'Trend', dip: 'Dip' };
+const STYLE_WORDS = { day: 'Day trade', trend: 'Trend trade', dip: 'Dip buy' };
+const TYPES = { market: 'market', limit: 'limit', trigger: 'trigger', close_above: 'close above' };
+const EXITS = {
+  'target': 'Target', 'stop': 'Stop', 'trend stop': 'Trend stop', 'end of day': 'End of day',
+  'end of day (late)': 'End of day (late)', 'sell order': 'Claude sold', 'time stop': 'Time stop',
+};
+const NEVER = { rejected: 'Rejected', expired: 'Expired', cancelled: 'Cancelled' };
+const STEP_TITLES = {
+  1: 'Why this trade', 2: 'Why this price', 3: 'Why this many shares', 4: 'Stops and targets', 5: 'Why it closed', 6: 'Never filled',
+};
+const PENDING = {
+  2: 'Written when it fills: the 5-minute bar, the fill rule and the slippage.',
+  3: 'Written when it fills: the sizing sum and the binding limit.',
+  4: 'Written when it fills: the stop and target, then every change.',
+  5: 'Written when it closes.',
+};
+const GAP_NOTE = 'Hatched breaks are times the PC was off or asleep: nothing was traded or recorded then.';
+
+// The latest /api/accounts payload (or the error fetching it), the chart's marker handle and the fetch in flight.
+const local = { payload: null, error: null, chart: null, seq: 0 };
+
+// --- formatting -----------------------------------------------------------------------------
+
+const cap1 = s => (s ? s[0].toUpperCase() + s.slice(1) : '');
+const signedMoney = v => (v == null || !Number.isFinite(v) ? '—' : `${v >= 0 ? '+' : MINUS}${money(Math.abs(v))}`);
+const wholeMoney = v => (v == null || !Number.isFinite(v) ? '—' : `$${Math.round(Math.abs(v)).toLocaleString('en-US')}`);
+const shares = n => (n == null ? '—' : Number(n).toLocaleString('en-US'));
+function upDown(v, text) {
+  if (v == null || !Number.isFinite(v)) return '<span class="muted">—</span>';
+  return `<span class="${v >= 0 ? 'up' : 'down'}">${v >= 0 ? '▲' : '▼'} ${esc(text)}</span>`;
+}
+const styleTag = style => `<span class="stag ${STYLES[style] ? style : ''}">${esc(STYLES[style] ?? style)}</span>`;
+const typeWord = type => TYPES[type] ?? type ?? '';
+const exitWord = reason => EXITS[reason] ?? cap1(reason ?? '');
+
+// --- the rows that can be selected ------------------------------------------------------------
+
+/** Every selectable row by id ("rules:trade:3"): its account, kind (pos, ord, trade, not) and record. */
+function items(payload) {
+  const all = {};
+  for (const a of payload?.accounts ?? []) {
+    for (const r of a.positions ?? []) all[`${a.name}:pos:${r.id}`] = { a, kind: 'pos', r };
+    for (const r of a.orders ?? []) all[`${a.name}:ord:${r.id}`] = { a, kind: 'ord', r };
+    for (const r of a.trades ?? []) all[`${a.name}:trade:${r.id}`] = { a, kind: 'trade', r };
+    for (const r of a.rejected ?? []) all[`${a.name}:not:${r.id}`] = { a, kind: 'not', r };
+  }
+  return all;
+}
+
+// --- cards ------------------------------------------------------------------------------------
+
+function cardHead(name, started) {
+  return `<div class="head"><i class="sw"></i><h2>${LABELS[name]}</h2><span class="sub">${BLURBS[name]}</span><div class="spacer"></div>`
+    + `<span class="sub">${started ? `since ${esc(dayLabel(started))}` : 'not started'}</span></div>`;
+}
+
+/** What became of the last research run's orders, with each dropped entry's reason (A11). */
+function claudeCaption(payload) {
+  const orders = payload.research_orders ?? {};
+  const research = state.data?.research ?? {};
+  if (orders.state === 'applied') {
+    const run = research.started_at ? ` <b>${esc(ptClock(research.started_at))}</b>` : '';
+    const model = research.model ? ` (${esc(research.model)})` : '';
+    const drops = (orders.dropped ?? []).map(d => esc(d.entry?.symbol ? `${d.entry.symbol}: ${d.reason}` : d.reason));
+    return `<div class="acap">Orders from the${run} research run${model}: ${esc(orders.message)}`
+      + `${drops.length ? ` <span class="w">(${drops.join('; ')})</span>` : ''}</div>`;
+  }
+  return `<div class="acap warn">⚠ ${esc(orders.message || 'No research run has handed over orders yet.')}</div>`;
+}
+
+function card(payload, name) {
+  const a = (payload.accounts ?? []).find(x => x.name === name);
+  if (!a) {
+    return cardHead(name, null) + `<div class="acct"><div class="aval"><div class="big">${money(100000)}</div><div class="ln"><span class="k">starting cash</span></div></div>`
+      + '<div class="aempty">No trades yet. The accounts start on the first trading day the app runs.</div></div>';
+  }
+  const winRate = v => (v == null ? '<span class="muted">—</span>' : `${Math.round(v * 100)}%`);
+  const row = (label, s = {}) => `<tr><th>${label}</th><td>${esc(s.trades ?? 0)}</td><td>${winRate(s.win_rate)}</td>`
+    + `<td>${s.avg_win == null ? '<span class="muted">—</span>' : upDown(1, wholeMoney(s.avg_win))}</td>`
+    + `<td>${s.avg_loss == null ? '<span class="muted">—</span>' : upDown(-1, wholeMoney(s.avg_loss))}</td></tr>`;
+  const caption = name === 'rules'
+    ? (payload.trend_skipped ? `<div class="acap warn">⚠ ${esc(payload.trend_skipped)}</div>` : '<div class="acap">Trades the rule plans: day picks, trend picks and dip buys.</div>')
+    : claudeCaption(payload);
+  const s = a.stats ?? {};
+  return cardHead(name, a.started_on) + `<div class="acct">
+    <div class="aval"><div class="big">${money(a.equity)}</div>
+      <div class="ln">${upDown(a.total_return, pct(a.total_return))}<span class="k">total return</span></div>
+      <div class="ln">${upDown(a.vs_qqq, pct(a.vs_qqq))}<span class="k">vs QQQ</span></div>
+      <div class="ln"><span class="k">Cash</span><b>${money(a.cash)}</b></div>
+      <div class="ln"><span class="k">Max drawdown</span>${upDown(a.max_drawdown, pct(a.max_drawdown))}</div></div>
+    <table class="astats"><thead><tr><th></th><th>Trades</th><th>Win rate</th><th>Avg win</th><th>Avg loss</th></tr></thead>
+      <tbody>${row('All', s.all)}${row('Day', s.day)}${row('Trend', s.trend)}${row('Dip', s.dip)}</tbody></table></div>${caption}`;
+}
+
+// --- lists ------------------------------------------------------------------------------------
+
+function rowHtml(id, it) {
+  const { kind, r } = it;
+  const open = `<div class="arow${id === state.selected.accounts ? ' sel' : ''}" data-item="${esc(id)}" role="button" tabindex="0">`;
+  const tk = `<span class="tk">${esc(r.symbol)}</span>`;
+  if (kind === 'pos') {
+    const raised = r.initial_stop != null && r.stop > r.initial_stop ? ` <span class="muted">(raised from ${money(r.initial_stop)})</span>` : '';
+    return `${open}<span class="when">${esc(ptDay(r.entry_at))}</span>${tk}
+      <span class="mid">${styleTag(r.style)}<span>${money(r.entry)} → ${money(r.price)}</span><span class="muted">· ${shares(r.shares)} sh</span></span>
+      <span class="amt">${upDown(r.pnl, signedMoney(r.pnl))}</span>
+      <span class="when t">${esc(ptClock(r.entry_at))}</span><span class="awhy"><span class="txt">stop ${money(r.stop)}${raised} · ${r.target != null ? `target ${money(r.target)}` : 'no target'}</span></span>
+      <span class="amt t">${esc(pct(r.pnl_pct))}</span></div>`;
+  }
+  if (kind === 'ord') {
+    return `${open}<span class="when">${esc(ptDay(r.created_at))}</span>${tk}
+      <span class="mid">${styleTag(r.style)}<span>${esc(cap1(r.side))} ${esc(typeWord(r.type))} ${r.price != null ? money(r.price) : ''}</span>${r.stop != null ? `<span class="muted">· stop ${money(r.stop)}</span>` : ''}</span>
+      <span class="amt"><span class="xtag st-open">${r.expires === 'gtc' ? 'Until cancelled' : 'Today only'}</span></span>
+      <span class="when t">${esc(ptClock(r.created_at))}</span><span class="awhy"><span class="txt">${esc(r.reason)}</span></span><span></span></div>`;
+  }
+  if (kind === 'trade') {
+    return `${open}<span class="when">${esc(ptDay(r.exit_at))}</span>${tk}
+      <span class="mid">${styleTag(r.style)}<span>${money(r.entry_price)} → ${money(r.exit_price)}</span><span class="muted">· ${shares(r.shares)} sh</span></span>
+      <span class="amt">${upDown(r.pnl, signedMoney(r.pnl))}</span>
+      <span class="when t">${esc(ptClock(r.exit_at))}</span><span class="awhy"><span class="xtag">${esc(exitWord(r.exit_reason))}</span><span class="txt">${esc(r.entry_reason)}</span></span>
+      <span class="amt t">${esc(pct(r.pnl_pct))}</span></div>`;
+  }
+  return `${open}<span class="when">${esc(ptDay(r.closed_at ?? r.created_at))}</span>${tk}
+    <span class="mid">${styleTag(r.style)}<span>${esc(cap1(r.side))} ${esc(typeWord(r.type))} ${r.price != null ? money(r.price) : ''}</span></span>
+    <span class="amt"><span class="xtag st-${NEVER[r.status] ? r.status : 'expired'}">${esc(NEVER[r.status] ?? cap1(r.status))}</span></span>
+    <span class="when t">${esc(ptClock(r.closed_at ?? r.created_at))}</span><span class="awhy"><span class="txt">${esc(r.status_reason)}</span></span><span></span></div>`;
+}
+
+function listHtml(payload, all, name) {
+  const a = (payload.accounts ?? []).find(x => x.name === name);
+  const group = (title, n, extra = '') => `<div class="group">${title}<span>${n}</span>${extra ? `<em>${extra}</em>` : ''}</div>`;
+  if (!a) {
+    return ['Open positions', 'Open orders', 'Trade history'].map(t => `${group(t, 0)}<div class="aempty">Nothing yet.</div>`).join('');
+  }
+  const rows = (kind, records) => records.map(r => rowHtml(`${name}:${kind}:${r.id}`, all[`${name}:${kind}:${r.id}`])).join('');
+  const noOrders = name === 'rules'
+    ? 'None open. Day orders expire at the close.'
+    : "None open. Each research run replaces Claude's unfilled orders.";
+  return group('Open positions', a.positions.length) + (rows('pos', a.positions) || '<div class="aempty">None. All cash.</div>')
+    + group('Open orders', a.orders.length) + (rows('ord', a.orders) || `<div class="aempty">${noOrders}</div>`)
+    + group('Trade history', a.trades.length, 'newest first') + (rows('trade', a.trades) || '<div class="aempty">No closed trades yet.</div>')
+    + group('Never filled', a.rejected.length, 'rejected, expired, cancelled') + (rows('not', a.rejected) || '<div class="aempty">None.</div>');
+}
+
+// --- the decision log: each step's lines, laid out by what they say -----------------------------
+
+/** "fill = … = $287.10" with the last amount in bold. */
+function boldEnd(line) {
+  const m = /^(.*?)(\$[\d,]+\.\d\d)$/.exec(line);
+  return m ? `${esc(m[1])}<b>${esc(m[2])}</b>` : esc(line);
+}
+
+function claudeBits(line) {
+  if (line.startsWith('Claude: ')) return `<blockquote class="quote"><span class="ql">Claude's reason, word for word</span>${esc(line.slice(8))}</blockquote>`;
+  if (line === 'Claude gave no reason') return '<p class="muted">Claude gave no reason.</p>';
+  return null;
+}
+
+/** A step's lines as label / value rows: the order, where the level came from, the bar, the fill rule, the
+    slippage and the exit. Returns the rows and the price after slippage, when a line gives one. */
+function kvRows(lines, firstLabel = '') {
+  let out = '';
+  let end = '';
+  lines.forEach((line, i) => {
+    let k;
+    let v;
+    let m;
+    if (/^bar /.test(line)) [k, v] = ['Bar', esc(cap1(line.slice(4)))];
+    else if (/fill = /.test(line)) [k, v] = ['Fill rule', boldEnd(line)];
+    else if ((m = /^slippage (.*?)(?: → (\S+))?$/.exec(line))) {
+      [k, v] = ['Slippage', `${esc(m[1])}, against you`];
+      end = m[2] ?? '';
+    } else if (/^end of day: /.test(line)) [k, v] = ['Exit', `<b>End of day</b>: ${esc(line.slice(12))}`];
+    else if (/^time stop: /.test(line)) [k, v] = ['Exit', `<b>Time stop</b>: ${esc(line.slice(11))}`];
+    else if ((m = /^(target|stop|trend stop) (\$\S+)$/.exec(line))) [k, v] = ['Exit', `<b>${esc(cap1(m[1]))}</b> at ${esc(m[2])}`];
+    else if (/^(market|limit|trigger|close above|close_above) order/.test(line)) [k, v] = ['Order', esc(cap1(line))];
+    else [k, v] = [i === 0 && firstLabel ? firstLabel : 'Level from', esc(cap1(line))];
+    out += `<span>${k}</span><div>${v}</div>`;
+  });
+  return { html: out ? `<div class="kvs">${out}</div>` : '', end };
+}
+
+/** Step 3's sizing sum as a table of the three limits, the binding one marked. */
+function sizingTable(lines) {
+  const get = re => lines.map(l => re.exec(l)).find(Boolean) ?? null;
+  const equity = get(/^equity at the time: (.*)$/);
+  const budget = get(/^risk budget: (\S+) = (.*)$/);
+  const risk = get(/^risk per share = entry − stop = (.*) = (\S+) → the risk limit allows (.*)$/);
+  const cap = get(/^position cap: (\S+) of equity = (\S+) → (.*)$/);
+  const cash = get(/^cash available: (\S+) → (.*)$/);
+  const chosen = get(/^chosen: (.*), limited by (.*)$/);
+  const atRisk = get(/^at risk: (\S+) \((.*)\)$/);
+  if (!equity || !risk || !cap || !cash || !chosen) return null;
+  const entry = risk[1].split(' − ')[0];
+  const bind = chosen[2];
+  const tr = (key, label, how, n) => `<tr class="${bind === key ? 'bind' : ''}"><td>${label}${bind === key ? '<span class="bindtag">binding</span>' : ''}</td>`
+    + `<td class="how">${how}</td><td><b>${esc(n)}</b></td></tr>`;
+  const result = /^0 share/.test(chosen[1])
+    ? `<b>0 shares: nothing could be bought</b><span>the smallest of the three is ${esc(bind)}, so the order was rejected</span>`
+    : `<b>${esc(cap1(chosen[1]))}</b><span>the smallest of the three, limited by ${esc(bind)}`
+      + `${atRisk ? ` · at risk if stopped: <b class="inline">${esc(atRisk[1])}</b>, ${esc(atRisk[2])}` : ''}</span>`;
+  return `<div class="sizing"><div class="eqline"><span>Equity at the time <b>${esc(equity[1])}</b></span>`
+    + `<span>Risk budget, ${esc(budget?.[1] ?? '')} of equity <b>${esc(budget?.[2] ?? '—')}</b></span></div>
+    <table><thead><tr><th>Limit</th><th>How many shares it allows</th><th>Shares</th></tr></thead><tbody>
+    ${tr('the risk budget', 'Risk', `${esc(budget?.[2] ?? '')} ÷ risk per share <b>${esc(risk[2])}</b> <span class="muted">(entry ${esc(risk[1])})</span>`, risk[3])}
+    ${tr('the position cap', 'Position cap', `${esc(cap[1])} of equity ${esc(cap[2])} ÷ entry ${esc(entry)}`, cap[3])}
+    ${tr('available cash', 'Cash', `cash available ${esc(cash[1])} ÷ entry ${esc(entry)}`, cash[2])}
+    </tbody></table><div class="chosen">${result}</div></div>`;
+}
+
+function step1(lines, it) {
+  let lead = '';
+  let out = '';
+  let claude = '';
+  let rest = '';
+  for (const line of lines) {
+    const c = claudeBits(line);
+    if (c) claude += c;
+    else if (/^Rule plan at the time: /.test(line)) rest += `<span>Rule plan then</span><div>${esc(line.slice(23))}</div>`;
+    else if (/^Claude (followed|adjusted|acted)/.test(line)) rest += `<span>Claude</span><div><span class="verdict">${esc(cap1(line.replace(/^Claude /, '')))}</span></div>`;
+    else if (/^Research run: /.test(line)) rest += `<span>Placed by</span><div>the research run of ${esc(line.slice(14))}</div>`;
+    else if (/[✓✗]$/.test(line)) {
+      out += `<ul class="checks">${line.split(' · ').map(part => {
+        const ok = part.endsWith('✓');
+        return `<li class="${ok ? 'ok' : 'no'}"><i>${ok ? '✓' : '✗'}</i>${esc(part.slice(0, -1).trim())}</li>`;
+      }).join('')}</ul>`;
+    } else if (/^(Setup|Market|In-play score)/.test(line)) out += `<div class="ctx">${line.split(' · ').map(p => `<span>${esc(cap1(p))}</span>`).join('')}</div>`;
+    else lead += `<p class="lead">${esc(line)}</p>`;
+  }
+  const rule = it.a.name === 'rules' && (it.r.entry_reason || it.r.reason)
+    ? `<blockquote class="quote rule"><span class="ql">The rule in words, saved with the order</span>${esc(it.r.entry_reason || it.r.reason)}</blockquote>` : '';
+  return claude + lead + out + rule + (rest ? `<div class="kvs">${rest}</div>` : '');
+}
+
+function step2(lines) {
+  const { html, end } = kvRows(lines.filter(l => !l.startsWith('Claude: ')));
+  return html + (end ? `<div><span class="endval"><span>Bought at</span><b>${esc(end)}</b><span>a share, after slippage</span></span></div>` : '');
+}
+
+function step3(lines) {
+  return sizingTable(lines) || `<div class="kvs">${lines.map(l => `<span></span><div>${esc(l)}</div>`).join('')}</div>`;
+}
+
+function step4(entries) {
+  let base = '';
+  const changes = [];
+  for (const line of entries.flatMap(e => e.lines)) {
+    let m;
+    if ((m = /^initial stop (\$\S+)(?: = (.*))?$/.exec(line))) base += `<span>Stop</span><div><b>${esc(m[1])}</b>${m[2] ? ` <span class="muted">= ${esc(m[2])}</span>` : ''}</div>`;
+    else if ((m = /^target (\$\S+)(?: = (.*))?$/.exec(line))) base += `<span>Target</span><div><b>${esc(m[1])}</b>${m[2] ? ` <span class="muted">= ${esc(m[2])}</span>` : ''}</div>`;
+    else if ((m = /^no target(?:: (.*))?$/.exec(line))) base += `<span>Target</span><div>None${m[1] ? ` <span class="muted">· ${esc(m[1])}</span>` : ''}</div>`;
+    else if ((m = /^(\d{4}-\d\d-\d\d): (.*)$/.exec(line))) changes.push(`<li><span>${esc(dayLabel(m[1]))}</span><span>${esc(cap1(m[2]))}</span></li>`);
+    else base += `<span></span><div>${esc(line)}</div>`;
+  }
+  return `<div class="kvs">${base}</div>`
+    + (changes.length ? `<div class="subhead">Stop changes since, newest last</div><ul class="changes">${changes.join('')}</ul>` : '');
+}
+
+function step5(lines) {
+  let quote = '';
+  let run = '';
+  const result = {};
+  const rest = [];
+  for (const line of lines) {
+    let m;
+    const c = claudeBits(line);
+    if (c) quote += c;
+    else if (/^Research run: /.test(line)) run = `<span>Sell placed by</span><div>the research run of ${esc(line.slice(14))}</div>`;
+    else if (line === 'market order from Claude') continue;
+    else if ((m = /^P&L (\S+) \((.*)\)$/.exec(line))) result.pnl = m;
+    else if ((m = /^(\S+R) against the planned risk$/.exec(line))) result.r = m[1];
+    else if ((m = /^held (.*)$/.exec(line))) result.held = m[1];
+    else rest.push(line);
+  }
+  const { html, end } = kvRows(rest);
+  let tiles = '';
+  if (result.pnl) {
+    const neg = result.pnl[1].startsWith(MINUS);
+    const rNeg = result.r?.startsWith(MINUS);
+    tiles = `<div class="results"><div><span>Result</span><b class="${neg ? 'down' : 'up'}">${neg ? '▼' : '▲'} ${esc(result.pnl[1])}</b> <small class="${neg ? 'down' : 'up'}">${esc(result.pnl[2])}</small></div>`
+      + `<div><span>Against the planned risk</span><b class="${rNeg ? 'down' : 'up'}">${result.r ? `${rNeg ? '▼' : '▲'} ${esc(result.r)}` : '—'}</b></div>`
+      + `<div><span>Held</span><b>${esc(result.held ?? '—')}</b></div></div>`;
+  }
+  return quote + (run ? `<div class="kvs">${run}</div>` : '') + html
+    + (end ? `<div><span class="endval"><span>Sold at</span><b>${esc(end)}</b><span>a share, after slippage</span></span></div>` : '') + tiles;
+}
+
+function step6(lines, it) {
+  const [why = '', ...rest] = lines;
+  const sizing = rest.findIndex(l => l.startsWith('equity at the time'));
+  const kv = kvRows(sizing >= 0 ? rest.slice(0, sizing) : rest, 'Detail');
+  return `<p class="notwhy${it.r.status === 'rejected' ? '' : ' plain'}">${esc(cap1(why))}</p>` + kv.html
+    + (sizing >= 0 ? (sizingTable(rest.slice(sizing)) || '') : '');
+}
+
+const RENDER = { 1: step1, 2: step2, 3: step3, 5: step5, 6: step6 };
+
+/** Why an open position is still open, in words from its own levels. */
+function stillOpen(it) {
+  const r = it.r;
+  const ways = [`its stop, now ${money(r.stop)}`];
+  if (r.target != null) ways.push(`its target ${money(r.target)}`);
+  if (r.style === 'day') ways.push('the end of the day');
+  if (r.style === 'dip') ways.push('the time stop');
+  if (it.a.name === 'claude') ways.push('a sell order from a research run');
+  const last = ways.pop();
+  return `Still open. It closes at ${ways.length ? `${ways.join(', ')} or ${last}` : last}.`;
+}
+
+function steps(it) {
+  const byStep = {};
+  for (const entry of it.r.log ?? []) (byStep[entry.step] ??= []).push(entry);
+  const wanted = it.kind === 'not' ? [1, 6] : [1, 2, 3, 4, 5];
+  let html = '';
+  for (const n of wanted) {
+    const entries = byStep[n];
+    if (!entries) {
+      if (n === 1 && it.kind === 'not') {
+        const why = it.a.name === 'claude'
+          ? `${claudeBits(`Claude: ${it.r.reason ?? ''}`) ?? ''}<p class="muted small">The entry was dropped when the orders file was checked, so there is no rule-plan comparison.</p>`
+          : `<p class="lead">${esc(it.r.reason)}</p>`;
+        html += `<li class="dstep st1"><div class="dnum">1</div><div><div class="dhead"><h3>${STEP_TITLES[1]}</h3><span class="dt">${esc(ptStamp(it.r.created_at))}</span></div><div class="dbody">${why}</div></div></li>`;
+        continue;
+      }
+      let note = it.kind === 'ord' ? PENDING[n] : null;
+      if (it.kind === 'ord' && n === 2 && (it.r.where_lines ?? []).length) {
+        note = `${kvRows(it.r.where_lines).html}<p>${PENDING[2]}</p>`;
+      } else if (note) note = esc(note);
+      if (it.kind === 'pos' && n === 5) note = esc(stillOpen(it));
+      if (!note) continue;
+      html += `<li class="dstep pending st${n}"><div class="dnum">${n}</div><div><div class="dhead"><h3>${STEP_TITLES[n]}</h3></div><div class="dbody">${note}</div></div></li>`;
+      continue;
+    }
+    const body = n === 4 ? step4(entries) : RENDER[n](entries.flatMap(e => e.lines), it);
+    const title = n === 6 ? `Never filled: ${esc(String(entries[0].title ?? '').toLowerCase())}` : esc(entries[0].title || STEP_TITLES[n]);
+    html += `<li class="dstep${n === 6 ? ' not' : ''} st${n}"><div class="dnum">${n}</div><div><div class="dhead"><h3>${title}</h3>`
+      + `<span class="dt">${esc(ptStamp(entries[0].at))}</span></div><div class="dbody">${body}</div></div></li>`;
+  }
+  return `<ol class="dlog">${html}</ol>`;
+}
+
+function atRisk(log) {
+  const line = ((log ?? []).find(s => s.step === 3)?.lines ?? []).find(l => l.startsWith('at risk: '));
+  const m = line && /^at risk: (\S+) \((.*) of the account\)$/.exec(line);
+  return m ? [m[1], m[2]] : null;
+}
+
+function facts(it) {
+  const r = it.r;
+  const fact = (k, v, small = '') => `<div><span>${esc(k)}</span><b>${v}</b><small>${small ? esc(small) : '&nbsp;'}</small></div>`;
+  const risk = atRisk(r.log);
+  const stop = r.initial_stop != null && r.stop > r.initial_stop
+    ? fact('Stop now', money(r.stop), `from ${money(r.initial_stop)}`) : fact('Stop', money(r.stop), 'initial');
+  const target = fact('Target', r.target != null ? money(r.target) : 'None');
+  if (it.kind === 'trade' || it.kind === 'pos') {
+    const entry = it.kind === 'trade' ? r.entry_price : r.entry;
+    const second = it.kind === 'trade'
+      ? fact('Sold', money(r.exit_price), `${ptDay(r.exit_at)}, ${ptClock(r.exit_at)}`)
+      : fact('Now', money(r.price), 'latest price');
+    return fact('Bought', money(entry), `${ptDay(r.entry_at)}, ${ptClock(r.entry_at)}`) + second
+      + fact('Shares', esc(shares(r.shares)), `${wholeMoney(r.shares * entry)} in`) + stop + target
+      + fact('At risk', esc(risk ? risk[0] : '—'), risk ? `${risk[1]} of equity` : '');
+  }
+  const when = it.kind === 'ord' ? r.created_at : (r.closed_at ?? r.created_at);
+  return fact('Order', esc(`${cap1(r.side)} ${typeWord(r.type)}`), STYLE_WORDS[r.style] ?? '') + fact('Level', money(r.price))
+    + fact('Stop', money(r.stop)) + target
+    + fact('Good for', r.expires === 'gtc' ? 'GTC' : 'Today', r.expires === 'gtc' ? 'until cancelled' : 'expires at the close')
+    + fact(it.kind === 'ord' ? 'Placed' : (NEVER[r.status] ?? 'Closed'), esc(ptDay(when)), ptClock(when));
+}
+
+function paneHtml(it) {
+  const r = it.r;
+  let tag;
+  let total;
+  if (it.kind === 'trade') {
+    tag = `<span class="tag st-filled">Closed: ${esc(exitWord(r.exit_reason).toLowerCase())}</span>`;
+    const closing = (r.log ?? []).find(s => s.step === 5)?.lines ?? [];
+    const rr = closing.find(l => / against the planned risk$/.test(l))?.split(' ')[0];
+    const held = closing.find(l => l.startsWith('held '));
+    const sub = [pct(r.pnl_pct), rr, held].filter(Boolean).join(' · ');
+    total = `<div class="total"><b class="${r.pnl >= 0 ? 'up' : 'down'}">${r.pnl >= 0 ? '▲' : '▼'} ${signedMoney(r.pnl)}</b><span>${esc(sub)}</span></div>`;
+  } else if (it.kind === 'pos') {
+    tag = '<span class="tag st-open">Open position</span>';
+    total = `<div class="total"><b class="${r.pnl >= 0 ? 'up' : 'down'}">${r.pnl >= 0 ? '▲' : '▼'} ${signedMoney(r.pnl)}</b><span>${esc(pct(r.pnl_pct))} so far, at ${money(r.price)}</span></div>`;
+  } else if (it.kind === 'ord') {
+    tag = '<span class="tag st-open">Open order</span>';
+    total = `<div class="total"><b class="flat">${money(r.price)}</b><span>${esc(r.side)} ${esc(typeWord(r.type))}, not filled yet</span></div>`;
+  } else {
+    tag = `<span class="tag st-${NEVER[r.status] ? r.status : 'expired'}">${esc(NEVER[r.status] ?? cap1(r.status))}</span>`;
+    total = `<div class="total"><b class="flat">${money(r.price)}</b><span>${esc(r.side)} ${esc(typeWord(r.type))}, never filled</span></div>`;
+  }
+  const name = state.data?.tickers?.[r.symbol]?.name ?? '';
+  return `<div class="phead"><span class="tk">${esc(r.symbol)}</span><div><div class="nm">${esc(name)} ${tag}</div>
+      <div class="who"><span class="abadge ${it.a.name}">${LABELS[it.a.name] ?? esc(it.a.label)} account</span> · ${esc(STYLE_WORDS[r.style] ?? r.style)}${r.shares ? ` · ${esc(shares(r.shares))} shares` : ''}</div></div>
+      <div class="spacer"></div>${total}</div>
+    <div class="pbody scroll" id="a-body"><div class="facts">${facts(it)}</div>${steps(it)}
+      <p class="pfoot">Each step was written down when it happened and is never rebuilt afterwards. Times are PT.</p></div>`;
+}
+
+function emptyPane(message) {
+  return `<div class="phead"><h2>Decision log</h2></div><div class="pbody" id="a-body">${message}`
+    + '<p class="muted">Each account starts with $100,000 in cash. Select any trade, open position or order to read why it was made: '
+    + 'why this trade, why this price, why this many shares, the stops and targets, and why it closed.</p></div>';
+}
+
+// --- drawing --------------------------------------------------------------------------------
+
+function markChart(it) {
+  if (!local.chart) return;
+  if (it && (it.kind === 'trade' || it.kind === 'pos')) local.chart.mark(it.a.name, it.r.entry_at, it.r.exit_at);
+  else local.chart.mark(null);
+}
+
+function drawPane(all, reveal = false) {
+  const pane = $('a-pane');
+  const id = state.selected.accounts;
+  const it = all[id];
+  const top = pane.dataset.key === id ? ($('a-body')?.scrollTop ?? 0) : 0;
+  pane.dataset.key = id ?? '';
+  pane.innerHTML = it ? paneHtml(it) : emptyPane(local.payload?.accounts?.length
+    ? '<p class="why">Select a row on the left.</p>'
+    : '<p class="why">The accounts start on the first trading day the app runs.</p>');
+  $('a-body').scrollTop = top;
+  for (const row of document.querySelectorAll('#v-accounts .arow')) {
+    const on = row.dataset.item === id;
+    row.classList.toggle('sel', on);
+    if (on && reveal) row.scrollIntoView({ block: 'nearest' });
+  }
+  markChart(it);
+}
+
+/** The first row to show: the newest Rules trade, else any row. */
+function defaultItem(payload, all) {
+  for (const a of payload.accounts ?? []) {
+    if ((a.trades ?? []).length) return `${a.name}:trade:${a.trades[0].id}`;
+  }
+  return Object.keys(all)[0] ?? null;
+}
+
+function draw() {
+  const view = $('v-accounts');
+  const payload = local.payload;
+  if (!payload) {
+    $('a-pane').innerHTML = emptyPane(local.error ? `<p class="why warn">Couldn't load the accounts: ${esc(local.error)}</p>` : '<p class="muted">Loading…</p>');
+    return;
+  }
+  const all = items(payload);
+  if (!all[state.selected.accounts]) state.selected.accounts = defaultItem(payload, all);
+  keepScroll(view, () => {
+    clearCharts(view);
+    local.chart = null;
+    for (const name of NAMES) {
+      $(`a-card-${name}`).innerHTML = card(payload, name);
+      $(`a-rows-${name}`).innerHTML = listHtml(payload, all, name);
+    }
+    const started = (payload.accounts ?? []).length > 0;
+    $('a-chart-sub').textContent = started ? `both accounts and QQQ, from $100,000 on ${dayLabel(payload.started_on)}` : 'both accounts and QQQ, from $100,000';
+    $('a-note').innerHTML = `${started ? `${esc(GAP_NOTE)} ` : ''}<b>${esc(payload.note)}</b>`
+      + (local.error ? ` <span class="warn">Couldn't refresh: ${esc(local.error)}</span>` : '');
+    if (started) {
+      const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+      local.chart = equityChart($('a-chart'), $('a-leg'), $('a-gapbands'), payload.equity, [
+        { key: 'rules', name: 'Rules', color: css('--acct-rules') },
+        { key: 'claude', name: 'Claude', color: css('--acct-claude') },
+        { key: 'qqq', name: 'QQQ', color: css('--acct-qqq'), dashed: true },
+      ]);
+    } else {
+      $('a-chart').hidden = true;
+      $('a-gapbands').innerHTML = '';
+      $('a-leg').innerHTML = '';
+      $('a-chart-sub').textContent = 'The accounts start on the first trading day the app runs.';
+    }
+    drawPane(all);
+  });
+}
+
+async function load() {
+  const seq = ++local.seq;
+  try {
+    const payload = await api('/api/accounts');
+    if (seq !== local.seq) return;
+    local.payload = payload;
+    local.error = null;
+  } catch (error) {
+    if (seq !== local.seq) return;
+    local.error = error.message;
+  }
+  if (state.tab === 'accounts') draw();
+}
+
+function render() {
+  draw();
+  load();
+}
+
+function select(id) {
+  if (!local.payload || !id) return;
+  state.selected.accounts = id;
+  drawPane(items(local.payload), true);
+}
+
+$('v-accounts').addEventListener('click', event => {
+  const row = event.target.closest('[data-item]');
+  if (row) select(row.dataset.item);
+});
+$('v-accounts').addEventListener('keydown', event => {
+  const row = event.target.closest('[data-item]');
+  if (row && (event.key === 'Enter' || event.key === ' ')) {
+    event.preventDefault();
+    select(row.dataset.item);
+  }
+});
+
+export default { render, select };

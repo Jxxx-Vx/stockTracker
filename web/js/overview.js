@@ -1,8 +1,9 @@
-/* The Overview tab (addendum A5): trend picks with On deck, day-trade picks, Coming up, Claude's take and the
-   watchlist. Everything shown is the /api/dashboard payload's own numbers and wording. */
+/* The Overview tab (addendum A5, A12, A21): trend picks with On deck, day-trade picks, Coming up, dip buys,
+   Claude's take and the watchlist with Add ticker and remove (×). Everything shown is the /api/dashboard
+   payload's own numbers and wording. */
 
 import { refresh, state } from '../app.js';
-import { spark } from './charts.js';
+import { clearCharts, spark } from './charts.js';
 import {
   ago, api, changeTag, dayLabel, duration, esc, md, money, planLine, ptClock, safeLink, scoreBar, setupTag,
 } from './util.js';
@@ -12,11 +13,16 @@ const STALE_TAKE = 'This analysis is from yesterday. The numbers have moved sinc
 const NO_TREND_PICKS = 'Nothing passes the 200-day filter today.';
 const NO_DAY_PICKS = 'No clean setups right now';
 const QUIET_DAY = 'Nothing on your list is moving much today.';
+const NO_DIPS = 'No dip buys: nothing on your list is oversold with a first bounce.';
+const TRACKS_HELP = 'Say what the fund tracks, such as 2× silver';
+const SYMBOL_HELP = 'Enter a ticker symbol, such as MU';
 const START_WAIT_MS = 20_000;  // how long a launched research run has to show up before it counts as failed
 const START_POLL_MS = 2_000;
 const $ = id => document.getElementById(id);
 
 const take = { starting: false, error: null };
+// The watchlist row awaiting "Remove XYZ?", and the error from its last removal.
+const removal = { symbol: null, busy: false, error: null };
 
 const rowOf = (rows, symbol) => (rows ?? []).find(r => r.symbol === symbol) ?? null;
 const isLeveraged = (data, symbol) => data.tickers?.[symbol]?.kind === 'leveraged'
@@ -89,15 +95,14 @@ function dayPick(data, symbol, i) {
   </div>`;
 }
 
-/** Why a name most in play isn't a pick, in the server's words: its badge, or its plan's call. */
+/** Why a name most in play isn't a pick: its badge, never a plan's buy call. A skip gives the server's reason
+    ("skip: poor reward vs risk"); any other badge says it is not a pick. A stale plan says so. */
 function notPickedBecause(data, symbol) {
   const badge = data.day_badges?.[symbol];
   const plan = data.day_plans?.[symbol];
-  if (badge === 'Skip' && plan?.headline) {
-    return plan.headline.replace(/^Skip: /, 'skip: ') + (plan.stale ? ', stale' : '');
-  }
-  if (badge === 'In play' && plan?.headline) return plan.headline + (plan.stale ? ' (stale)' : '');
-  return badge ?? 'no plan';
+  const stale = plan?.stale ? ', stale' : '';
+  if (badge === 'Skip') return `${(plan?.headline || 'Skip').replace(/^Skip\b/, 'skip')}${stale}`;
+  return `${(badge || 'no plan').toLowerCase()}, not a pick${stale}`;
 }
 
 /** "Most in play: AGQ, SLV, NVDA (all skips: poor reward vs risk)", or each name with its own reason. */
@@ -105,7 +110,7 @@ function mostInPlay(data) {
   const symbols = data.most_in_play ?? [];
   const reasons = symbols.map(s => notPickedBecause(data, s));
   if (symbols.length > 1 && reasons.every(r => r === reasons[0])) {
-    const shared = reasons[0].startsWith('skip: ') ? `all skips: ${reasons[0].slice(6)}` : `all: ${reasons[0]}`;
+    const shared = reasons[0].startsWith('skip: ') ? `all skips: ${reasons[0].slice(6)}` : `each ${reasons[0]}`;
     return `Most in play: ${symbols.join(', ')} (${shared})`;
   }
   return `Most in play: ${symbols.map((s, i) => `${s} (${reasons[i]})`).join(', ')}`;
@@ -132,6 +137,28 @@ function renderDay(data) {
   $('o-day').innerHTML = html;
   const from = planSession(data);
   $('o-day-sub').textContent = from ? `most in play · ${from}` : 'most in play with a valid plan';
+}
+
+// --- dip buys -------------------------------------------------------------------------
+
+function dipRow(row) {
+  const plan = row.line ? planLine({
+    line: row.line, status: row.status, for_next_session: row.for_next_session,
+    headline: row.status === 'ok' ? row.line.split(' · ')[0] : '',
+  }) : '';
+  return `<div class="pick dip" ${go('trend', row.symbol)} data-view="dip">
+    <div>
+      <div><span class="tk">${esc(row.symbol)}</span><span class="nm">${esc(row.name)}</span> <span class="tag dip">${esc(row.tag || 'against the trend')}</span></div>
+      <div class="nums"><span class="px">${money(row.price)}</span>${changeTag(row.move)}<span class="kv">Dip score ${scoreBar(row.score)}</span></div>
+      <div class="reason">${esc(row.reason)}</div>
+      ${plan}
+    </div>
+  </div>`;
+}
+
+function renderDips(data) {
+  const rows = data.dip_panel ?? [];
+  $('o-dip').innerHTML = rows.length ? rows.map(dipRow).join('') : `<div class="empty">${esc(NO_DIPS)}</div>`;
 }
 
 // --- coming up ------------------------------------------------------------------------
@@ -188,7 +215,8 @@ function renderTake(data) {
   const notes = [];
   if (take.error) notes.push(take.error);
   if (!running && research.state === 'failed') {
-    notes.push(`The last research run failed: ${research.message || 'no reason given'}.${analysis.exists ? ' This is the analysis from before it.' : ''}`);
+    const why = String(research.message || 'no reason given').replace(/[.\s]+$/, '');
+    notes.push(`The last research run failed: ${why}.${analysis.exists ? ' This is the analysis from before it.' : ''}`);
   }
   if (analysis.exists && analysis.stale) notes.push(STALE_TAKE);
   const body = analysis.exists && analysis.markdown ? `<div class="prose">${md(analysis.markdown)}</div>` : '<p class="muted">No analysis yet.</p>';
@@ -230,6 +258,15 @@ async function waitForStart(before) {
 // --- watchlist ------------------------------------------------------------------------
 
 function watchRow(data, symbol) {
+  if (removal.symbol === symbol) {
+    const off = removal.busy ? ' disabled' : '';
+    return `<div class="wrow confirm" data-confirm="${esc(symbol)}">
+      <span class="ask">Remove ${esc(symbol)}? Open simulated positions stay until they close.</span>
+      <span class="acts"><button class="linkbtn" type="button" data-remove="yes"${off}>${removal.busy ? 'Removing…' : 'Remove'}</button>`
+      + `<span class="muted">·</span><button class="linkbtn" type="button" data-remove="no"${off}>Cancel</button></span>
+      ${removal.error ? `<span class="rmerr">${esc(removal.error)}</span>` : ''}
+    </div>`;
+  }
   const row = rowOf(data.trend, symbol);
   const { price, move } = quote(data, symbol);
   const score = row?.total != null ? scoreBar(row.total, !row.passes_gate) : '';
@@ -238,12 +275,21 @@ function watchRow(data, symbol) {
     <span class="st">${score}${setupTag(symbol, data)}</span>
     <span class="num">${money(price)}</span><span class="num">${changeTag(move)}</span>
     <span class="spark" data-spark="watch" data-sym="${esc(symbol)}"></span>
+    <button class="rm" type="button" data-rm="${esc(symbol)}" aria-label="Remove ${esc(symbol)}" title="Remove ${esc(symbol)}">×</button>
   </div>`;
 }
 
+/** The watchlist's tickers in trend-score order. A ticker just removed may linger in the snapshot's rows until
+    the next fetch, so the watchlist itself (`tickers`) decides who is listed, when it loaded. */
+function watchSymbols(data) {
+  const listed = Object.keys(data.tickers ?? {});
+  const ranked = (data.trend ?? []).map(r => r.symbol);
+  if (!listed.length) return ranked;
+  return [...ranked.filter(s => listed.includes(s)), ...listed.filter(s => !ranked.includes(s))];
+}
+
 function renderWatchlist(data) {
-  const symbols = (data.trend ?? []).map(r => r.symbol);
-  for (const symbol of Object.keys(data.tickers ?? {})) if (!symbols.includes(symbol)) symbols.push(symbol);
+  const symbols = watchSymbols(data);
   $('o-watch-sub').textContent = `${symbols.length} tickers`;
   $('o-watch').innerHTML = symbols.map(s => watchRow(data, s)).join('') || '<div class="empty">No tickers yet.</div>';
   const lines = [];
@@ -273,8 +319,10 @@ function drawSparks(data) {
 // --- the tab --------------------------------------------------------------------------
 
 function render(data) {
+  if (removal.symbol && !watchSymbols(data).includes(removal.symbol)) Object.assign(removal, { symbol: null, error: null });
   renderTrend(data);
   renderDay(data);
+  renderDips(data);
   renderEvents(data);
   renderTake(data);
   renderWatchlist(data);
@@ -283,6 +331,108 @@ function render(data) {
 
 $('refresh-analysis').addEventListener('click', () => {
   if (!take.starting) startResearch();
+});
+
+
+// --- watchlist editing (A12) -------------------------------------------------------------
+
+/** Redraws only the watchlist (a removal asked, cancelled or failed), keeping its scroll position. */
+function redrawWatchlist() {
+  if (!state.data) return;
+  const list = $('o-watch');
+  const top = list.scrollTop;
+  clearCharts(list);
+  renderWatchlist(state.data);
+  for (const el of list.querySelectorAll('[data-spark]')) spark(el, state.data.sparks?.[el.dataset.sym]?.daily, { kind: 'daily' });
+  list.scrollTop = top;
+}
+
+async function removeTicker(symbol) {
+  Object.assign(removal, { busy: true, error: null });
+  redrawWatchlist();
+  try {
+    await api(`/api/watchlist/${encodeURIComponent(symbol)}`, { method: 'DELETE' });
+    Object.assign(removal, { symbol: null, busy: false });
+    await refresh();
+  } catch (error) {
+    Object.assign(removal, { busy: false, error: `Could not remove ${symbol}: ${error.message}` });
+    redrawWatchlist();
+  }
+}
+
+// The × and the confirmation act here, before the row's own click (which opens the ticker) reaches app.js.
+$('o-watch').addEventListener('click', event => {
+  const rm = event.target.closest('[data-rm]');
+  const answer = event.target.closest('[data-remove]');
+  if (!rm && !answer && !event.target.closest('[data-confirm]')) return;
+  event.stopPropagation();
+  if (rm) {
+    Object.assign(removal, { symbol: rm.dataset.rm, busy: false, error: null });
+    redrawWatchlist();
+    $('o-watch').querySelector('[data-remove="no"]')?.focus();
+  } else if (answer && !removal.busy) {
+    if (answer.dataset.remove === 'yes') {
+      removeTicker(removal.symbol);
+    } else {
+      Object.assign(removal, { symbol: null, error: null });
+      redrawWatchlist();
+    }
+  }
+});
+$('o-watch').addEventListener('keydown', event => {
+  if (event.target.closest('[data-rm], [data-remove]')) event.stopPropagation();  // a button, not the row
+});
+
+const form = $('add-form');
+
+function addMessage(text, warn = true) {
+  $('add-msg').textContent = text;
+  $('add-msg').classList.toggle('warn', warn);
+}
+
+function openForm(open) {
+  form.hidden = !open;
+  $('add-ticker').setAttribute('aria-expanded', String(open));
+  if (open) {
+    addMessage('', false);
+    $('add-symbol').focus();
+  } else {
+    form.reset();
+    $('add-tracks-label').hidden = true;
+  }
+}
+
+$('add-ticker').addEventListener('click', () => openForm(form.hidden));
+$('add-cancel').addEventListener('click', () => openForm(false));
+$('add-kind').addEventListener('change', () => {
+  $('add-tracks-label').hidden = $('add-kind').value !== 'leveraged';
+});
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  const symbol = $('add-symbol').value.trim();
+  const kind = $('add-kind').value;
+  const tracks = kind === 'leveraged' ? $('add-tracks').value.trim() : '';
+  if (!symbol) {
+    addMessage(SYMBOL_HELP);
+    $('add-symbol').focus();
+    return;
+  }
+  if (kind === 'leveraged' && !tracks) {
+    addMessage(TRACKS_HELP);
+    $('add-tracks').focus();
+    return;
+  }
+  $('add-submit').disabled = true;
+  addMessage('Checking Yahoo…', false);
+  try {
+    await api('/api/watchlist', { method: 'POST', body: { symbol, kind, tracks } });
+    openForm(false);
+    await refresh();
+  } catch (error) {
+    addMessage(error.message);
+  } finally {
+    $('add-submit').disabled = false;
+  }
 });
 
 // The Overview has no selected row: a ticker opens in the Trend or Day trade tab (app.js handles data-go).
