@@ -1,5 +1,5 @@
-"""The simulation cycle (A11): the Rules account's orders, day exits, close-above triggers, trailing stops and
-the order a cycle runs in."""
+"""The simulation cycle (A11): the Rules account's orders, Claude's hand-over, day exits, close-above triggers,
+trailing stops and the order a cycle runs in."""
 
 import json
 from dataclasses import asdict, replace
@@ -21,6 +21,7 @@ from tracker.accounts import (
 )
 from tracker.config import paths
 from tracker.market import ET, PT
+from tracker.orders import PENDING_FILE, write_pending
 from tracker.plans import Plan, trend_plan
 from tracker.rules_account import trail_stops
 from tracker.simulate import MarketView, market_view, run
@@ -30,7 +31,8 @@ TODAY = date(2026, 11, 19)  # a Thursday
 
 
 @pytest.fixture
-def conn(tmp_path):
+def conn(tmp_path, home):
+    """The accounts in a throwaway home, so a cycle never reads the real project's data folder."""
     connection = connect(tmp_path / "accounts.db")
     yield connection
     connection.close()
@@ -559,6 +561,43 @@ def test_position_in_a_removed_ticker_is_still_managed(conn):
 
 
 # --- The cycle --------------------------------------------------------------------
+
+
+def _pending_market_buy():
+    """Claude's orders file, handed over: one market buy of UPCO."""
+    entry = {"symbol": "UPCO", "action": "buy", "style": "trend", "order": "market", "price": None, "stop": 95.0,
+             "target": None, "expires": "gtc", "reason": "strong trend"}
+    write_pending(paths().data, valid=[entry], dropped=[], started_at=pt(6, 10), model="claude-opus-5-5",
+                  session_date=TODAY, plans={"trend": {}, "day": {}})
+
+
+def test_cycle_applies_pending_orders_before_fills(conn, home):
+    _pending_market_buy()
+    run(conn, pt(6, 35), meta(), view({"UPCO": bar(pt(6, 35), 99.5, 100.4, 99.4, 100.0)}))
+    [position] = open_positions(conn, "claude")
+    assert (position["symbol"], position["style"], position["stop"]) == ("UPCO", "trend", 95.0)
+    assert position["entry_price"] == round(100.0 * 1.0005, 2)
+    assert _lines(position, 2)[0] == "market order"
+    assert not (paths().data / PENDING_FILE).exists()
+
+
+def test_pending_orders_wait_until_the_accounts_exist(conn, home):
+    _pending_market_buy()
+    saturday = pt(7, 0, 21)
+    run(conn, saturday, meta(), view({"UPCO": flat(saturday, 100.0)}))
+    assert (paths().data / PENDING_FILE).exists()
+    assert _orders(conn) == []
+
+
+def test_a_stop_claude_raises_mid_bar_is_judged_on_the_whole_bar(conn, home):
+    # Ruled: the bar's low from before the stop moved still counts. That errs against the account.
+    position_id = _insert_position(conn, "claude", "UPCO", "trend", stop=90.0, at=pt(6, 35))
+    raise_it = {"symbol": "UPCO", "action": "update_stop", "stop": 95.0, "reason": "lock in"}
+    write_pending(paths().data, valid=[raise_it], dropped=[], started_at=pt(7, 2), model="claude-opus-5-5",
+                  session_date=TODAY, plans={"trend": {}, "day": {}})
+    run(conn, pt(7, 5), meta(), view({"UPCO": bar(pt(7, 0), 96.0, 96.5, 94.5, 96.0)}))
+    position = _position(conn, position_id)
+    assert (position["exit_reason"], position["exit_price"]) == ("trend stop", round(95.0 * 0.9995, 2))
 
 
 def test_accounts_wait_for_a_trading_day(conn):

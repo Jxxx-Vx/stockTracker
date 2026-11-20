@@ -1,0 +1,467 @@
+"""The Claude account's orders (addendum A11): the schema, validation, the hand-over file and applying it.
+
+The research run never writes the accounts database. It validates Claude's orders file with `validate_orders`
+and hands the result over in data/orders.pending.json (`write_pending`). The server's loop, the database's only
+writer, applies that file at its next cycle (`apply_pending`): it replaces all of the Claude account's unfilled
+orders, so an empty list cancels them.
+"""
+
+import json
+import logging
+import math
+import os
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import date, datetime
+from pathlib import Path
+from sqlite3 import Connection, Row
+
+from tracker.accounts import (
+    EXPIRES,
+    STYLES,
+    live_orders,
+    open_positions,
+    place_order,
+    raise_stop,
+    record_rejected,
+    set_order_status,
+)
+from tracker.config import (
+    CLAUDE_FOLLOWS_PLAN_WITHIN,
+    MAX_ORDER_ENTRIES,
+    ORDER_ENTRY_TEXT_CHARS,
+    ORDER_REASON_MAX_CHARS,
+    Ticker,
+)
+from tracker.market import ET, format_pt_time, is_trading_day, next_trading_day, regular_close
+from tracker.plans import money
+from tracker.snapshot import atomic_write_text
+
+log = logging.getLogger(__name__)
+
+ACCOUNT = "claude"
+PENDING_FILE = "orders.pending.json"
+BAD_FILE = "orders.pending.bad.json"
+ACTIONS = ("buy", "sell", "update_stop")
+BUY_ORDERS = ("market", "limit", "trigger")
+SELL_ORDERS = ("market", "limit")
+NUMBER_FIELDS = ("price", "stop", "target")
+ENTRY_KEYS = ("symbol", "action", "style", "order", "price", "stop", "target", "expires", "reason")
+PRICE_REQUIRED = "price is required for a limit or trigger order"
+STALE = "expired before the server saw it"
+_MINUS = "−"  # the minus sign shown to the user
+_EPS = 1e-9  # float tolerance when a level sits exactly on the "followed" limit
+
+
+class _Dropped(Exception):
+    """An entry that fails a check; the message is the reason recorded for it."""
+
+
+# --- Small helpers ----------------------------------------------------------------
+
+
+def _positive(value) -> float | None:
+    """A finite number above 0 as a float, else None: strings, bools, NaN, infinities and negatives are not."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:  # a whole number too large for a float
+        return None
+    return number if math.isfinite(number) and number > 0 else None
+
+
+def _text(value: str, limit: int) -> str:
+    """Text cut to `limit` characters and safe to store: a lone surrogate (valid JSON) can't go into SQLite."""
+    return value[:limit].encode("utf-8", "replace").decode("utf-8")
+
+
+def _reason(value) -> str:
+    """Claude's reason as kept: "" when it isn't a string, else its first ORDER_REASON_MAX_CHARS characters."""
+    return _text(value, ORDER_REASON_MAX_CHARS) if isinstance(value, str) else ""
+
+
+def _brief(value, limit: int):
+    """A value from Claude's file as a dropped entry keeps it: None, bools, finite floats and short whole numbers
+    as they are; anything else as text (NaN as "NaN", a list as its JSON) cut to `limit` characters."""
+    if value is None or isinstance(value, bool) or (isinstance(value, float) and math.isfinite(value)):
+        return value
+    text = value if isinstance(value, str) else json.dumps(value, default=str)
+    if isinstance(value, int) and len(text) <= limit:
+        return value
+    return _text(text, limit)
+
+
+def _shortened(entry):
+    """A dropped entry as written, cut down to keep and show: only the schema's keys, long text cut."""
+    if not isinstance(entry, dict):
+        return _brief(entry, ORDER_REASON_MAX_CHARS)
+    return {
+        key: _brief(entry[key], ORDER_REASON_MAX_CHARS if key == "reason" else ORDER_ENTRY_TEXT_CHARS)
+        for key in ENTRY_KEYS
+        if key in entry
+    }
+
+
+def _stop_problem(stop: float, current: float, price: float | None) -> str | None:
+    """Why a stop can't be raised to `stop`, or None when it can; an unknown price isn't checked."""
+    if not stop > current:
+        return "a stop can only move up"
+    if price is not None and not stop < price:
+        return "stop must be below the current price"
+    return None
+
+
+def _signed_money(value: float) -> str:
+    """A change in dollars with + or the minus sign shown to the user, e.g. "+$1.20", "−$0.50"."""
+    return f"{_MINUS if round(value, 2) < 0 else '+'}{money(abs(value))}"
+
+
+def _claude_line(reason: str) -> str:
+    return f"Claude: {reason}" if reason else "Claude gave no reason"
+
+
+# --- Validation (the research run) ------------------------------------------------
+
+
+def parse_orders_text(text: str) -> list | None:
+    """Claude's orders file parsed, when it is a JSON list; else None."""
+    try:
+        value = json.loads(text)
+    except (ValueError, RecursionError):
+        return None
+    return value if isinstance(value, list) else None
+
+
+def validate_orders(
+    raw: list, *, tickers: Mapping[str, Ticker], held: Mapping[str, float], prices: Mapping[str, float]
+) -> tuple[list[dict], list[dict]]:
+    """Claude's entries checked against A11's schema: (valid entries, normalised; dropped entries with reasons).
+
+    `tickers` is the watchlist by symbol, `held` maps each of the Claude account's open positions to its current
+    stop, and `prices` holds the latest prices. A field set to null counts as missing. Entries past the
+    MAX_ORDER_ENTRIES-th are dropped unread, and each dropped one is kept as written, shortened.
+    """
+    valid, dropped, bought = [], [], set()
+    for index, entry in enumerate(raw):
+        try:
+            if index >= MAX_ORDER_ENTRIES:
+                raise _Dropped(f"too many entries (limit {MAX_ORDER_ENTRIES})")
+            order = _normalised(entry, tickers, held, prices, bought)
+        except _Dropped as drop:
+            dropped.append({"entry": _shortened(entry), "reason": str(drop)})
+            continue
+        if order["action"] == "buy":
+            bought.add(order["symbol"])
+        valid.append(order)
+    return valid, dropped
+
+
+def _normalised(entry, tickers: Mapping[str, Ticker], held: Mapping[str, float], prices: Mapping[str, float],
+                bought: set[str]) -> dict:
+    """One entry as the hand-over file keeps it; raises _Dropped with the reason when a check fails."""
+    if not isinstance(entry, dict):
+        raise _Dropped("not an object")
+    symbol = entry.get("symbol")
+    if not isinstance(symbol, str) or (symbol not in tickers and symbol not in held):
+        raise _Dropped("unknown symbol")
+    action = entry.get("action")
+    if action not in ACTIONS:
+        raise _Dropped("action must be buy, sell or update_stop")
+    numbers = {}
+    for field in NUMBER_FIELDS:
+        value = entry.get(field)
+        numbers[field] = None if value is None else _positive(value)
+        if value is not None and numbers[field] is None:
+            raise _Dropped(f"{field} must be a positive number")
+    reason = _reason(entry.get("reason"))
+    latest = _positive(prices.get(symbol))
+    if action == "update_stop":
+        return _stop_update(symbol, numbers["stop"], reason, held, latest)
+    if action == "sell":
+        return _sell(entry, symbol, numbers["price"], reason, held)
+    return _buy(entry, symbol, numbers, reason, tickers.get(symbol), held, latest, bought)
+
+
+def _stop_update(symbol: str, stop: float | None, reason: str, held: Mapping[str, float],
+                 latest: float | None) -> dict:
+    """A stop update for an open position: up only, and below the latest price when that is known."""
+    if symbol not in held:
+        raise _Dropped("no open position")
+    if stop is None:
+        raise _Dropped("stop must be a positive number")
+    if problem := _stop_problem(stop, held[symbol], latest):
+        raise _Dropped(problem)
+    return {"symbol": symbol, "action": "update_stop", "stop": stop, "reason": reason}
+
+
+def _sell(entry: dict, symbol: str, price: float | None, reason: str, held: Mapping[str, float]) -> dict:
+    """A sell closes the position; it takes the position's style when it is applied. It lasts until filled unless
+    Claude wrote `"expires": "today"`."""
+    if symbol not in held:
+        raise _Dropped("no open position to sell")
+    order = entry.get("order")
+    if order not in SELL_ORDERS:
+        raise _Dropped("a sell must be market or limit")
+    if order == "limit" and price is None:
+        raise _Dropped(PRICE_REQUIRED)
+    return {
+        "symbol": symbol, "action": "sell", "style": None, "order": order,
+        "price": price if order == "limit" else None, "stop": None, "target": None,
+        "expires": "today" if entry.get("expires") == "today" else "gtc", "reason": reason,
+    }
+
+
+def _buy(entry: dict, symbol: str, numbers: dict, reason: str, ticker: Ticker | None, held: Mapping[str, float],
+         latest: float | None, bought: set[str]) -> dict:
+    """A buy's checks, in A11's order. Its entry is the limit or trigger price, or the latest price for a market
+    order; with no latest price, the fill checks the stop instead."""
+    style, order = entry.get("style"), entry.get("order")
+    if style not in STYLES:
+        raise _Dropped("style must be day or trend")
+    if order not in BUY_ORDERS:
+        raise _Dropped("order must be market, limit or trigger")
+    price, stop, target = numbers["price"], numbers["stop"], numbers["target"]
+    if order != "market" and price is None:
+        raise _Dropped(PRICE_REQUIRED)
+    if stop is None:
+        raise _Dropped("stop is required for a buy")
+    entry_price = latest if order == "market" else price
+    if entry_price is not None and not stop < entry_price:
+        raise _Dropped("stop must be below the entry")
+    if entry_price is not None and target is not None and not target > entry_price:
+        raise _Dropped("target must be above the entry")
+    if entry.get("expires") not in EXPIRES:
+        raise _Dropped("expires must be today or gtc")
+    if style == "trend" and ticker is not None and ticker.kind == "leveraged":
+        raise _Dropped("leveraged funds are day trades only")
+    if symbol in held:
+        raise _Dropped("already held")
+    if symbol in bought:
+        raise _Dropped("duplicate buy")
+    return {
+        "symbol": symbol, "action": "buy", "style": style, "order": order,
+        "price": None if order == "market" else price, "stop": stop, "target": target,
+        "expires": "today" if style == "day" else entry["expires"], "reason": reason,
+    }
+
+
+def orders_session_date(now: datetime) -> date:
+    """The session a research run's orders are for: today (ET) before a trading day's regular close, else the
+    next trading day."""
+    et = now.astimezone(ET)
+    today = et.date()
+    if is_trading_day(today) and et.time() < regular_close(today):
+        return today
+    return next_trading_day(today)
+
+
+# --- The hand-over file -----------------------------------------------------------
+
+
+def write_pending(
+    data_dir: Path, *, valid: list[dict], dropped: list[dict], started_at: datetime, model: str,
+    session_date: date, plans: Mapping[str, dict],
+) -> None:
+    """Hand a research run's validated orders to the loop, replacing any earlier file the loop hasn't applied.
+
+    `plans` is {"trend": {...}, "day": {...}} from the snapshot; only the valid entries' symbols are kept, so the
+    loop can log each order against the rule plan at the time of the run.
+    """
+    if started_at.tzinfo is None:
+        raise ValueError("started_at must be timezone-aware")
+    symbols = {entry["symbol"] for entry in valid}
+    data = {
+        "started_at": started_at.astimezone(ET).isoformat(timespec="seconds"),
+        "model": model,
+        "session_date": session_date.isoformat(),
+        "valid": valid,
+        "dropped": dropped,
+        "plans": {
+            style: {symbol: plan for symbol, plan in (plans.get(style) or {}).items() if symbol in symbols}
+            for style in STYLES
+        },
+    }
+    atomic_write_text(Path(data_dir) / PENDING_FILE, json.dumps(data, indent=1))
+
+
+@dataclass(frozen=True)
+class _Handover:
+    """A hand-over file, read."""
+
+    started_at: datetime
+    source: str  # "research <started_at as written>", the source of every order it places
+    model: str
+    session_date: date
+    valid: list[dict]
+    dropped: list[dict]
+    plans: dict
+
+    @property
+    def run_time(self) -> str:
+        return f"{format_pt_time(self.started_at)} PT"
+
+
+def _read_handover(text: str) -> _Handover:
+    """The hand-over file's contents; ValueError, KeyError or TypeError when it isn't one."""
+    data = json.loads(text)
+    started_at = datetime.fromisoformat(data["started_at"])
+    handover = _Handover(
+        started_at=started_at,
+        source=f"research {data['started_at']}",
+        model=data["model"],
+        session_date=date.fromisoformat(data["session_date"]),
+        valid=data["valid"],
+        dropped=data["dropped"],
+        plans=data["plans"],
+    )
+    lists = (handover.valid, handover.dropped)
+    if (
+        started_at.tzinfo is None
+        or not isinstance(handover.model, str)
+        or not isinstance(handover.plans, dict)
+        or not all(isinstance(items, list) and all(isinstance(item, dict) for item in items) for items in lists)
+    ):
+        raise ValueError("not an orders hand-over file")
+    return handover
+
+
+# --- Applying it (the loop) -------------------------------------------------------
+
+
+def apply_pending(conn: Connection, data_dir: Path, now: datetime, prices: Mapping[str, float]) -> bool:
+    """Apply a research run's hand-over file, if there is one, then delete it; True when a file was applied.
+
+    Every live Claude order is cancelled, replaced by the file's valid entries, each re-checked against the
+    account as it is now; every rejection, and every entry the run dropped, is recorded as a rejected order. A
+    file that can't be read as a hand-over file is set aside as BAD_FILE; one that can't be opened yet waits.
+    """
+    path = Path(data_dir) / PENDING_FILE
+    if not path.exists():
+        return False
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        log.warning("Claude's orders file can't be read yet: %s", exc)
+        return False
+    try:
+        handover = _read_handover(text)
+    except (ValueError, KeyError, TypeError, RecursionError) as exc:
+        log.warning("Claude's orders file is not a hand-over file, set aside as %s: %s", BAD_FILE, exc)
+        os.replace(path, path.with_name(BAD_FILE))
+        return False
+
+    replaced = f"replaced by the research run of {handover.run_time}"
+    for order in live_orders(conn, ACCOUNT):
+        set_order_status(conn, order["id"], "cancelled", replaced, now)
+    stale = handover.session_date < orders_session_date(now)
+    for entry in handover.valid:
+        _guarded(_apply_entry, conn, handover, entry, now, stale, prices)
+    for drop in handover.dropped:
+        _guarded(_record_dropped, conn, handover, drop, now)
+    path.unlink(missing_ok=True)
+    return True
+
+
+def _guarded(apply: Callable, conn: Connection, handover: _Handover, item: dict, *args) -> None:
+    """Apply one entry. One that raises is logged and skipped, so it never stops the rest, or the cycle with its
+    fills and exits."""
+    try:
+        apply(conn, handover, item, *args)
+    except Exception:
+        log.exception("an entry of Claude's orders file was not applied: %.200r", item)
+
+
+def _position(conn: Connection, symbol: str) -> Row | None:
+    """The Claude account's open position in `symbol`, if it has one."""
+    return next((position for position in open_positions(conn, ACCOUNT) if position["symbol"] == symbol), None)
+
+
+def _side(entry: Mapping) -> str:
+    """The side a rejected entry is recorded with; a stop update is a sell-side order."""
+    return "sell" if entry.get("action") in ("sell", "update_stop") else "buy"
+
+
+def _apply_entry(
+    conn: Connection, handover: _Handover, entry: dict, now: datetime, stale: bool, prices: Mapping[str, float]
+) -> None:
+    """Place one valid entry, or record why the account as it is now rejects it."""
+    symbol, action = entry["symbol"], entry["action"]
+    position = _position(conn, symbol)
+    style = entry["style"] if action == "buy" else (position["style"] if position is not None else "")
+    if action == "update_stop":
+        problem = "no open position" if position is None else _stop_problem(
+            entry["stop"], position["stop"], _positive(prices.get(symbol))
+        )
+    elif entry["expires"] == "today" and stale:
+        problem = STALE
+    elif action == "buy" and position is not None:
+        problem = "already held"
+    elif action == "sell" and position is None:
+        problem = "no open position to sell"
+    else:
+        problem = None
+    if problem is not None:
+        record_rejected(
+            conn, ACCOUNT, symbol=symbol, reason=entry["reason"], source=handover.source, why_not=problem, now=now,
+            side=_side(entry), style=style, entry=entry,
+        )
+    elif action == "update_stop":
+        why = (
+            f"{now.astimezone(ET).date().isoformat()}: stop raised {money(position['stop'])} → "
+            f"{money(entry['stop'])} ({_claude_line(entry['reason'])})"
+        )
+        raise_stop(conn, position["id"], entry["stop"], why, now)
+    else:
+        place_order(
+            conn, ACCOUNT, symbol=symbol, side=action, style=style, type=entry["order"], price=entry["price"],
+            stop=entry["stop"], target=entry["target"], expires=entry["expires"],
+            session_date=handover.session_date, reason=entry["reason"], source=handover.source,
+            why=_why(handover, entry), where=[_where(entry)], now=now,
+        )
+
+
+def _record_dropped(conn: Connection, handover: _Handover, drop: dict, now: datetime) -> None:
+    """An entry the research run dropped, recorded as a rejected order with the run's reason."""
+    entry = drop.get("entry") if isinstance(drop.get("entry"), dict) else {}
+    symbol = entry.get("symbol")
+    record_rejected(
+        conn, ACCOUNT, symbol=symbol if isinstance(symbol, str) and symbol.strip() else "?",
+        reason=_reason(entry.get("reason")), source=handover.source,
+        why_not=f"invalid in Claude's orders file: {drop.get('reason')}", now=now, side=_side(entry), entry=entry,
+    )
+
+
+# --- The decision log -------------------------------------------------------------
+
+
+def _why(handover: _Handover, entry: dict) -> list[str]:
+    """Step 1 of a Claude order: Claude's reason verbatim, a buy against the rule plan, and the research run."""
+    lines = [_claude_line(entry["reason"])]
+    if entry["action"] == "buy":
+        lines += _against_plan(entry, (handover.plans.get(entry["style"]) or {}).get(entry["symbol"]))
+    return [*lines, f"Research run: {handover.run_time}, {handover.model}"]
+
+
+def _against_plan(entry: dict, plan: dict | None) -> list[str]:
+    """The rule plan for the same ticker and style at the time of the run, and whether Claude followed it,
+    adjusted it (by how much) or acted without one. A market order is compared on its stop only."""
+    if not isinstance(plan, dict):
+        return ["Claude acted without a rule plan"]
+    lines = [f"Rule plan at the time: {plan.get('line') or plan.get('headline')}"]
+    levels = {"entry": (entry["price"], plan.get("entry")), "stop": (entry["stop"], plan.get("stop"))}
+    if entry["order"] == "market":
+        del levels["entry"]
+    if plan.get("status") != "ok" or any(_positive(planned) is None for _, planned in levels.values()):
+        return [*lines, "Claude acted without a rule plan"]
+    if all(abs(mine - planned) <= CLAUDE_FOLLOWS_PLAN_WITHIN * planned + _EPS for mine, planned in levels.values()):
+        return [*lines, "Claude followed the rule plan"]
+    changes = ", ".join(f"{name} {_signed_money(mine - planned)}" for name, (mine, planned) in levels.items())
+    return [*lines, f"Claude adjusted the rule plan: {changes}"]
+
+
+def _where(entry: dict) -> str:
+    """Where a Claude order's level came from, for step 2 at the fill."""
+    if entry["order"] == "market":
+        return "market order from Claude"
+    return f"Claude's {entry['order']} {money(entry['price'])}"

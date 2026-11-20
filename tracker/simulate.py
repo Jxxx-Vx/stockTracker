@@ -14,7 +14,7 @@ from sqlite3 import Connection, Row
 
 import pandas as pd
 
-from tracker import rules_account
+from tracker import orders, rules_account
 from tracker.accounts import (
     Bar,
     close_position,
@@ -33,6 +33,7 @@ from tracker.config import (
     RULES_DAY_ORDERS_STOP_BEFORE_CLOSE_MINUTES,
     RULES_DAY_ORDERS_UNTIL_ET,
     SLIPPAGE,
+    paths,
 )
 from tracker.market import (
     ET,
@@ -122,6 +123,7 @@ def run(conn: Connection, now: datetime, meta: dict, market: MarketView) -> None
     """One cycle for both accounts, in this order:
 
     - start the accounts on a trading day, and do nothing until they exist
+    - apply the Claude account's orders a research run handed over (data/orders.pending.json), if any
     - close day positions whose end-of-day exit was missed ("end of day (late)")
     - expire live orders left over from an earlier session
     - with fresh regular-session bars: the Rules trend orders (the day's first such cycle only), the fill pass,
@@ -132,6 +134,7 @@ def run(conn: Connection, now: datetime, meta: dict, market: MarketView) -> None
     """
     if not ensure_started(conn, now):
         return
+    orders.apply_pending(conn, paths().data, now, market.prices)
     et = now.astimezone(ET)
     today, clock = et.date(), et.time()
     _close_missed_day_exits(conn, now, market)
