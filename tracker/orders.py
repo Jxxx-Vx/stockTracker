@@ -475,10 +475,14 @@ def _why(handover: _Handover, entry: dict) -> list[str]:
 
 def _against_plan(entry: dict, plan: dict | None) -> list[str]:
     """The rule plan for the same ticker and style at the time of the run, and whether Claude followed it,
-    adjusted it (by how much) or acted without one. A market order is compared on its stop only."""
+    adjusted it (by how much) or acted without one; a stale plan, from an earlier session, is never followed.
+    A market order is compared on its stop only."""
     if not isinstance(plan, dict):
         return ["Claude acted without a rule plan"]
-    lines = [f"Rule plan at the time: {plan.get('line') or plan.get('headline')}"]
+    stale = " (stale: from an earlier session)" if plan.get("stale") else ""
+    lines = [f"Rule plan at the time: {plan.get('line') or plan.get('headline')}{stale}"]
+    if stale:
+        return [*lines, "Claude acted without a current rule plan"]
     levels = {"entry": (entry["price"], plan.get("entry")), "stop": (entry["stop"], plan.get("stop"))}
     if entry["order"] == "market":
         del levels["entry"]

@@ -318,10 +318,13 @@ def _style(row: dict) -> str:
 
 def _position_line(position: dict) -> str:
     target = f", target {money(position['target'])}" if position.get("target") is not None else ""
+    if position.get("priced", True):
+        now = f"now {money(position['price'])}, P&L {_signed_money(position['pnl'])} ({position['pnl_pct']:+.1%})"
+    else:
+        now = "now unknown (no current price)"
     return (
         f"- {position['symbol']}{_style(position)}: {_shares(position['shares'])}, entry {money(position['entry'])}, "
-        f"stop {money(position['stop'])}{target}, now {money(position['price'])}, "
-        f"P&L {_signed_money(position['pnl'])} ({position['pnl_pct']:+.1%}), opened {_pt_day(position['entry_at'])}"
+        f"stop {money(position['stop'])}{target}, {now}, opened {_pt_day(position['entry_at'])}"
     )
 
 

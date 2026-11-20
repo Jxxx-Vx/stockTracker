@@ -456,6 +456,19 @@ def test_a_plan_that_is_not_ok_counts_as_no_plan(conn, tmp_path):
     assert _lines(order, 1)[1:3] == [f"Rule plan at the time: {wait['line']}", "Claude acted without a rule plan"]
 
 
+def test_a_stale_plan_is_marked_and_never_counts_as_followed(conn, tmp_path):
+    ensure_started(conn, pt(6, 0))
+    plan = asdict(dip_plan("UPCO", day_high=101.0 / 1.001, low_10d=97.0, atr=4.0, ma20=112.0)) | {"stale": True}
+    entry = buy("UPCO", style="dip", order="trigger", price=101.0, stop=95.0, target=112.0, expires="today")
+    pending(tmp_path, [entry], plans={"trend": {}, "day": {}, "dip": {"UPCO": plan}})
+    apply(conn, tmp_path)
+    [order] = _claude_orders(conn)
+    assert _lines(order, 1)[1:3] == [
+        f"Rule plan at the time: {plan['line']} (stale: from an earlier session)",
+        "Claude acted without a current rule plan",
+    ]
+
+
 def test_a_huge_orders_file_applies_quickly_with_one_row_for_the_overflow(conn, tmp_path):
     ensure_started(conn, pt(6, 0))
     valid, dropped = validate([dict(GOOD[0])] * 5000, held={})

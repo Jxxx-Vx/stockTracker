@@ -871,9 +871,13 @@ def account_view(conn: sqlite3.Connection, account: str, prices: Mapping[str, fl
     positions = []
     for position in open_positions(conn, account):
         entry = position["entry_price"]
-        price = _number(prices.get(position["symbol"])) or entry
+        latest = _number(prices.get(position["symbol"]))
+        price = latest or entry
         pnl = round((price - entry) * position["shares"], 2)
-        positions.append(_dict(position) | {"entry": entry, "price": price, "pnl": pnl, "pnl_pct": price / entry - 1})
+        positions.append(
+            _dict(position)
+            | {"entry": entry, "price": price, "priced": latest is not None, "pnl": pnl, "pnl_pct": price / entry - 1}
+        )
     trades = [
         _dict(trade) | {"pnl_pct": trade["exit_price"] / trade["entry_price"] - 1 if trade["exit_price"] else None}
         for trade in conn.execute(

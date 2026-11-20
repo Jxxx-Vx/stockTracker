@@ -661,6 +661,14 @@ def test_account_view_lists_positions_orders_and_rejections(conn):
     assert view["trades"] == [] and view["vs_qqq"] is None and view["max_drawdown"] == 0.0
 
 
+def test_account_view_says_whether_a_position_has_a_current_price(conn):
+    _filled_aapl(conn)
+    [priced] = account_view(conn, "rules", {"AAPL": 290.0})["positions"]
+    [unpriced] = account_view(conn, "rules", {})["positions"]
+    assert priced["priced"] is True and unpriced["priced"] is False
+    assert unpriced["price"] == unpriced["entry"]  # the entry price still stands in for the totals
+
+
 def test_account_view_before_the_accounts_start(conn):
     view = account_view(conn, "claude", {})
     assert (view["label"], view["started_on"], view["cash"], view["equity"], view["total_return"]) == (
