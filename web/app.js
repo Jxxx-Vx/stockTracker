@@ -1,4 +1,4 @@
-/* The page shell: the header (status line, search box, market mood, banner, Refresh now), the five tabs, polling
+/* The page shell: the header (status line, search box, market mood, banner, Refresh now), the six tabs, polling
    and the tab registry. Each tab is a module under js/ that exports {render(data), select(symbol), filter()} and
    is registered below; only the tab on screen is re-rendered when new data arrives, and every panel keeps its
    scroll position. filter() redraws the tab's lists for a new search (A22); each tab keeps its own query.
@@ -21,22 +21,23 @@ import day from './js/day.js';
 import news from './js/news.js';
 import overview from './js/overview.js';
 import trend from './js/trend.js';
+import traders from './js/traders.js';
 
-const TABS = ['overview', 'trend', 'day', 'news', 'accounts'];
+const TABS = ['overview', 'trend', 'day', 'news', 'accounts', 'traders'];
 const DEFAULT_POLL_SECONDS = 60;
 const RESEARCH_POLL_MS = 15_000;
 const $ = id => document.getElementById(id);
 const PLACEHOLDERS = {
   overview: 'Search the watchlist', trend: 'Search ticker or name', day: 'Search ticker or name',
-  news: 'Search headlines', accounts: 'Search tickers in accounts',
+  news: 'Search headlines', accounts: 'Search tickers in accounts', traders: 'Search traders or strategies',
 };
 
 /** What the page shows: the latest /api/dashboard payload, the tab on screen and each tab's selection (a symbol;
     on News the filter chip, null for All; on Accounts the selected row's id) and each tab's search text. Keys are
     the tab names. */
 export const state = {
-  data: null, tab: 'overview', selected: { trend: null, day: null, news: null, accounts: null },
-  search: { overview: '', trend: '', day: '', news: '', accounts: '' },
+  data: null, tab: 'overview', selected: { trend: null, day: null, news: null, accounts: null, traders: null },
+  search: { overview: '', trend: '', day: '', news: '', accounts: '', traders: '' },
 };
 
 const tabs = new Map();
@@ -157,9 +158,10 @@ export function searchFor(tab) {
   return state.search[tab].trim().toLowerCase();
 }
 
-/** Records how many of a tab's rows its search shows; the header says "Filtered: N of M" while it has one. */
-export function setFiltered(tab, shown, total) {
-  filtered[tab] = searchFor(tab) ? { shown, total } : null;
+/** Records how many of a tab's rows its search shows; the header says "Filtered: N of M" while it has one, or
+    while the tab's own filters are `active` (the Traders tab's chips and toggles). */
+export function setFiltered(tab, shown, total, active = false) {
+  filtered[tab] = searchFor(tab) || active ? { shown, total } : null;
   if (tab === state.tab) paintFiltered();
 }
 
@@ -368,6 +370,7 @@ registerTab('trend', trend);
 registerTab('day', day);
 registerTab('news', news);
 registerTab('accounts', accounts);
+registerTab('traders', traders);
 setCompact(readFlag('compact'), false);
 wire();
 refresh();

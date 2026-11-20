@@ -20,6 +20,7 @@
     <button role="tab" type="button" data-tab="day" aria-selected="false">Day trade</button>
     <button role="tab" type="button" data-tab="news" aria-selected="false">News</button>
     <button role="tab" type="button" data-tab="accounts" aria-selected="false">Accounts</button>
+    <button role="tab" type="button" data-tab="traders" aria-selected="false">Traders</button>
   </nav>
   <div class="status" id="status">Loading…</div>
   <div class="spacer"></div>
@@ -151,6 +152,32 @@
     <div class="scroll" id="a-rows-claude"></div>
   </section>
   <section class="panel" id="a-pane"></section>
+</main>
+<main class="view" id="v-traders">
+  <section class="panel" id="tr-high" aria-label="Highlights"></section>
+  <div class="col" id="tr-left">
+    <div class="tr-top c-hide" id="tr-top">
+      <section class="panel" id="tr-scorep">
+        <div class="head"><h2 class="sec sec-traders">Strategies</h2><span class="sub" id="tr-score-sub">click a row to filter</span></div>
+        <div class="scroll" id="tr-score"></div>
+      </section>
+      <section class="panel" id="tr-crowdp">
+        <div class="head"><h2 class="sec sec-traders">Crowd</h2><span class="sub">held now · bought today</span></div>
+        <div class="scroll" id="tr-crowd"></div>
+      </section>
+    </div>
+    <section class="panel fill" id="tr-boardp" data-table="traders-table">
+      <div class="head"><h2 class="sec sec-traders">Leaderboard</h2><span class="sub" id="tr-board-sub"></span><div class="spacer"></div>
+        <button class="btn mini c-hide" type="button" id="tr-panels" aria-pressed="false" title="Hide or show the strategies and crowd panels">Hide panels</button>
+        <button class="btn mini c-hide" type="button" id="tr-compare" disabled>Compare (0)</button></div>
+      <div class="tr-controls" id="tr-controls"></div>
+      <div class="tr-cols tr-headrow" id="tr-head"></div>
+      <div class="scroll" id="tr-list"></div>
+      <div class="caption" id="tr-errors" hidden></div>
+    </section>
+  </div>
+  <section class="panel" id="tr-detail"></section>
+  <section class="panel c-hide" id="tr-pane"></section>
 </main>
 <div id="tip"></div>
 </body>

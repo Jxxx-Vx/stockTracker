@@ -67,6 +67,28 @@ export function writeFlag(name, on, storage) {
   }
 }
 
+/** A saved list of short ids (the Traders tab's pinned favourites: "stocktracker.<name>"): only strings of
+    a-z, 0-9 and dashes are kept, anything else counts as none. */
+export function readList(name, storage) {
+  let saved;
+  try {
+    saved = JSON.parse(storageOf(storage)?.getItem(`stocktracker.${name}`) ?? '[]');
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(saved)) return [];
+  return saved.filter(v => typeof v === 'string' && /^[a-z0-9][a-z0-9-]{0,39}$/.test(v));
+}
+
+/** Saves a list of ids. A browser that refuses storage just doesn't remember. */
+export function writeList(name, values, storage) {
+  try {
+    storageOf(storage)?.setItem(`stocktracker.${name}`, JSON.stringify([...values]));
+  } catch {
+    // nothing to do: the list still applies until the page reloads
+  }
+}
+
 /** The sort after clicking `col`: the same column reverses, a new one starts at `firstDir`. */
 export function nextSort(sort, col, firstDir = 'desc') {
   if (sort?.col === col) return { col, dir: sort.dir === 'asc' ? 'desc' : 'asc' };

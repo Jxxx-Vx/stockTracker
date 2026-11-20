@@ -1,5 +1,5 @@
 """Static checks on the page's own files under web/ (addendum A4, A5): nothing loads from another origin, the
-vendored libraries are pinned by hash, the shell has its five tabs, and untrusted text has one way into HTML."""
+vendored libraries are pinned by hash, the shell has its six tabs, and untrusted text has one way into HTML."""
 
 import hashlib
 import re
@@ -8,7 +8,7 @@ from pathlib import Path
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 VENDOR = WEB / "vendor"
-TABS = ["overview", "trend", "day", "news", "accounts"]
+TABS = ["overview", "trend", "day", "news", "accounts", "traders"]
 # An absolute URL where the page would fetch it: in src= or href=, in CSS url( ), or in a JS import.
 FOREIGN = re.compile(
     r"""(?:\b(?:src|href)\s*=\s*["']?|\burl\(\s*["']?|\bimport\b[^;'"]*["']|\bimport\(\s*["'])https?://""",
@@ -70,7 +70,7 @@ def test_vendored_files_are_pinned():
         assert licence in licences
 
 
-def test_index_has_the_five_tabs_and_views():
+def test_index_has_the_six_tabs_and_views():
     shell = _Shell()
     shell.feed(_read(WEB / "index.html"))
     assert shell.tabs == TABS
@@ -402,3 +402,96 @@ def test_best_buys_styles_keep_to_the_palette():
     best = css[css.index("/* ---------- Best buys") : css.index("/* ---------- end Best buys")]
     assert ".bcards" in best
     assert re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(\s*\d", best) is None, "Best buys styles use tokens only"
+
+
+# --- Traders tab: leaderboard, scoreboard, crowd, compare, pins; the position tracker -------------------------
+
+
+def _traders() -> str:
+    return _read(WEB / "js" / "traders.js")
+
+
+def test_traders_tab_is_sixth_after_accounts_with_its_panels():
+    page = _read(WEB / "index.html")
+    assert page.index('data-tab="accounts"') < page.index('data-tab="traders"')
+    for block in ('id="tr-high"', 'id="tr-score"', 'id="tr-crowd"', 'id="tr-list"', 'id="tr-detail"', 'id="tr-pane"',
+                  'id="tr-compare"', 'id="tr-panels"'):
+        assert block in page, block
+    assert 'data-table="traders-table"' in page
+
+
+def test_traders_reads_only_its_three_endpoints_and_never_works_out_a_metric():
+    text = _traders()
+    assert "api('/api/traders')" in text
+    assert "api(`/api/traders/${encodeURIComponent(id)}`)" in text
+    assert "api(`/api/traders/compare?ids=${ids.map(encodeURIComponent).join(',')}`)" in text
+    # the numbers come from the payload: no averages, medians, ratios or ranks computed here
+    for sum_word in ("reduce(", "Math.sqrt", "median(", "stdev"):
+        assert sum_word not in text, sum_word
+
+
+def test_traders_leaderboard_sorts_every_column_with_return_first_and_pins_on_top():
+    text = _traders()
+    assert re.search(r"sorter\('traders'", text)
+    for col in ("rank", "move", "name", "strategy", "ret", "today", "vs", "win", "dd", "sharpe", "pf", "trades", "value"):
+        assert f"['{col}'," in text, col
+    assert "const DEFAULT_SORT = { col: 'ret', dir: 'desc' };" in text
+    assert "readList('traders.pins')" in text and "writeList('traders.pins'" in text
+    assert "ui.pins.has(r.id)" in text
+    tables = _read(WEB / "js" / "tables.js")
+    assert re.search(r"export function readList\(", tables) and re.search(r"export function writeList\(", tables)
+
+
+def test_traders_filters_group_period_and_count():
+    text = _traders()
+    assert "setFiltered('traders', kept.length, rows.length, active())" in text
+    for control in ("data-period", "data-fstrategy", "data-fband", "data-ftoggle", "data-ticker", "data-group",
+                    "tr-groupby", "data-strategy"):
+        assert control in text, control
+    assert "board.groups?.[ui.period]?.[ui.groupBy]" in text
+    assert "export function setFiltered(tab, shown, total, active = false)" in _read(WEB / "app.js")
+
+
+def test_traders_compare_uses_the_equity_chart_with_warm_tokens():
+    text = _traders()
+    assert "COMPARE_MAX = 4" in text and "ui.checked.size < 2" in text
+    assert "equityChart(" in text and "--acct-qqq" in text
+    css = _read(WEB / "styles.css")
+    for i in range(1, 5):
+        assert re.search(rf"--cmp-{i}:\s*#[0-9a-f]{{6}}", css), i
+    assert re.search(r"--acct-trader:\s*#[0-9a-f]{6}", css)
+
+
+def test_traders_text_is_escaped_and_reuses_the_accounts_pane():
+    text = _traders()
+    for field in ("r.name", "r.bio", "d.bio", "d.name", "c.symbol", "g.label"):
+        for m in re.finditer(r"\$\{([^}]*" + re.escape(field) + r"[^}]*)\}", text):
+            assert "esc(" in m.group(1) or "member(" in m.group(1), m.group(0)
+    assert "from './accounts.js'" in text and "paneHtml(" in text and "rowHtml(" in text
+    accounts = _read(WEB / "js" / "accounts.js")
+    for helper in ("rowHtml", "paneHtml", "positionTracker"):
+        assert re.search(rf"export function {helper}\(", accounts), helper
+
+
+def test_traders_compact_keeps_highlights_and_the_leaderboard():
+    page = _read(WEB / "index.html")
+    assert re.search(r'class="tr-top c-hide"', page) and re.search(r'id="tr-pane"[^>]*|class="panel c-hide" id="tr-pane"', page)
+    css = _read(WEB / "styles.css")
+    assert "body.compact #v-traders" in css and "body.compact .tr-cols" in css
+
+
+def test_position_tracker_places_the_payloads_levels():
+    accounts = _read(WEB / "js" / "accounts.js")
+    body = accounts[accounts.index("export function positionTracker("):accounts.index("export function paneHtml(")]
+    for field in ("r.entry", "r.price", "r.stop", "r.initial_stop", "r.target", "r.two_r", "r.r_multiple",
+                  "r.to_stop", "r.to_target", "r.held", "r.pnl"):
+        assert field in body, field
+    for words in ("Stop loss", "Entry", "Current", "Target", "No target (trailing)", "2R ", "initial stop",
+                  "below stop", "beyond target"):
+        assert words in body, words
+    assert "pt-stats c-hide" in body, "compact keeps the bar and hides the stats row"
+    assert "it.kind === 'pos' ? positionTracker(r)" in accounts
+    css = _read(WEB / "styles.css")
+    block = css[css.index("/* ---------- Position tracker"):css.index("/* ---------- end Position tracker")]
+    assert re.search(r"#[0-9a-fA-F]{3,8}|rgba?\(\s*\d", block) is None, "tokens only"
+    assert ".pt-fill.up { background: var(--up); }" in block and ".pt-fill.down { background: var(--down); }" in block

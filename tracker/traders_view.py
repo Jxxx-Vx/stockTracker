@@ -277,10 +277,10 @@ def groups(rows: list[dict], by: str, period: str) -> list[dict]:
 
 
 def highlights(rows: list[dict]) -> dict:
-    """Best and worst today, the biggest winning trade, the longest current win streak, the most active today."""
-    today = [r for r in rows if r["ret"]["today"] is not None]
-    best = max(today, key=lambda r: r["ret"]["today"], default=None)
-    worst = min(today, key=lambda r: r["ret"]["today"], default=None)
+    """Best (up) and worst (down) today, the biggest winning trade, the longest current win streak, the most
+    active today; each None when nobody qualifies."""
+    best = max((r for r in rows if (r["ret"]["today"] or 0) > 0), key=lambda r: r["ret"]["today"], default=None)
+    worst = min((r for r in rows if (r["ret"]["today"] or 0) < 0), key=lambda r: r["ret"]["today"], default=None)
     big = max((r for r in rows if r["best_trade"]), key=lambda r: r["best_trade"]["pnl"], default=None)
     streak = max((r for r in rows if r["streak"] > 0), key=lambda r: r["streak"], default=None)
     active = max((r for r in rows if r["trades_today"] > 0), key=lambda r: r["trades_today"], default=None)

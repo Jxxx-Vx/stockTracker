@@ -9,7 +9,11 @@
 
    Compact view: the cards keep value, today, total return and vs QQQ; trades, orders and never-filled rows keep
    their first line; each decision-log step shows its title and one headline line taken from its own log lines,
-   and opens to its full body on a click. */
+   and opens to its full body on a click.
+
+   An open position's pane starts with the position tracker: a bar from the stop to the target (or, with no
+   target, to the 2R level the server gives) with the entry and the current price placed on it; the numbers under
+   it come from the payload. The Traders tab reuses the rows, the tracker and the decision-log pane from here. */
 
 import { searchFor, setFiltered, state } from '../app.js';
 import { clearCharts, equityChart } from './charts.js';
@@ -53,10 +57,10 @@ const tradeValue = (r, col) => ({
 // --- formatting -----------------------------------------------------------------------------
 
 const cap1 = s => (s ? s[0].toUpperCase() + s.slice(1) : '');
-const signedMoney = v => (v == null || !Number.isFinite(v) ? '—' : `${v >= 0 ? '+' : MINUS}${money(Math.abs(v))}`);
+export const signedMoney = v => (v == null || !Number.isFinite(v) ? '—' : `${v >= 0 ? '+' : MINUS}${money(Math.abs(v))}`);
 const wholeMoney = v => (v == null || !Number.isFinite(v) ? '—' : `$${Math.round(Math.abs(v)).toLocaleString('en-US')}`);
 const shares = n => (n == null ? '—' : Number(n).toLocaleString('en-US'));
-function upDown(v, text) {
+export function upDown(v, text) {
   if (v == null || !Number.isFinite(v)) return '<span class="muted">—</span>';
   return `<span class="${v >= 0 ? 'up' : 'down'}">${v >= 0 ? '▲' : '▼'} ${esc(text)}</span>`;
 }
@@ -134,9 +138,9 @@ function card(payload, name) {
 
 // --- lists ------------------------------------------------------------------------------------
 
-function rowHtml(id, it) {
+export function rowHtml(id, it, selected = state.selected.accounts) {
   const { kind, r } = it;
-  const open = `<div class="arow k-${kind}${id === state.selected.accounts ? ' sel' : ''}" data-item="${esc(id)}" role="button" tabindex="0">`;
+  const open = `<div class="arow k-${kind}${id === selected ? ' sel' : ''}" data-item="${esc(id)}" role="button" tabindex="0">`;
   const tk = `<span class="tk">${esc(r.symbol)}</span>`;
   if (kind === 'pos') {
     const raised = r.initial_stop != null && r.stop > r.initial_stop ? ` <span class="muted">(raised from ${money(r.initial_stop)})</span>` : '';
@@ -457,7 +461,49 @@ function facts(it) {
     + fact(it.kind === 'ord' ? 'Placed' : (NEVER[r.status] ?? 'Closed'), esc(ptDay(when)), ptClock(when));
 }
 
-function paneHtml(it, id) {
+// --- the position tracker: where an open position stands between its stop and its target ----------------------
+
+const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
+
+/** The tracker bar for an open position (payload fields only: entry, price, stop, initial_stop, target, two_r,
+    pnl, pnl_pct, r_multiple, to_stop, to_target, held). Every level is placed on one linear scale from the lower
+    of the stop and the initial stop to the target, or, with no target, to the higher of the price and the 2R
+    level; a price beyond either end sits at the end with a note. */
+export function positionTracker(r) {
+  if (r == null || ![r.entry, r.price, r.stop].every(Number.isFinite)) return '';
+  const hasTarget = r.target != null && Number.isFinite(r.target);
+  const initial = Number.isFinite(r.initial_stop) ? r.initial_stop : r.stop;
+  const lo = Math.min(r.stop, initial);
+  const hi = hasTarget ? r.target : Math.max(r.price, r.two_r ?? r.entry);
+  if (!(hi > lo)) return '';
+  const at = v => clamp(((v - lo) / (hi - lo)) * 100, 0, 100);
+  const entryAt = at(r.entry);
+  const nowAt = at(r.price);
+  const up = r.price >= r.entry;
+  const note = r.price < r.stop ? 'below stop' : hasTarget && r.price > r.target ? 'beyond target' : '';
+  const raised = initial < r.stop;
+  const tick = (cls, x, title) => `<i class="pt-${cls}" style="left:${x.toFixed(2)}%"${title ? ` title="${esc(title)}"` : ''}></i>`;
+  const right = hasTarget
+    ? `<span class="pt-end r"><span class="k">Target</span><b class="up">${esc(money(r.target))}</b></span>`
+    : `<span class="pt-end r"><span class="k">No target (trailing)</span><b class="muted">${r.two_r != null ? `2R ${esc(money(r.two_r))}` : ''}</b></span>`;
+  const stat = (k, v) => `<span><span class="k">${esc(k)}</span>${v}</span>`;
+  const stats = [
+    stat('Unrealised', upDown(r.pnl, `${signedMoney(r.pnl)} (${pct(r.pnl_pct)})`)),
+    stat('R multiple', r.r_multiple == null ? '<span class="muted">—</span>' : `<b>${esc(`${r.r_multiple >= 0 ? '+' : MINUS}${Math.abs(r.r_multiple).toFixed(2)}R`)}</b>`),
+    stat('To stop', `<b>${esc(pct(r.to_stop))}</b>`),
+    stat('To target', r.to_target == null ? '<span class="muted">no target</span>' : `<b>${esc(pct(r.to_target))}</b>`),
+    stat('Held', `<b>${esc(r.held ?? '—')}</b>`),
+  ].join('');
+  return `<div class="ptrack" role="img" aria-label="${esc(`Entry ${money(r.entry)}, current ${money(r.price)}, stop ${money(r.stop)}${hasTarget ? `, target ${money(r.target)}` : ', no target'}`)}">
+    <div class="pt-top"><span><span class="k">Entry</span> <b>${esc(money(r.entry))}</b></span>${note ? `<span class="pt-note">${esc(note)}</span>` : ''}<span><span class="k">Current</span> <b class="${up ? 'up' : 'down'}">${esc(money(r.price))}</b></span></div>
+    <div class="pt-bar"><span class="pt-fill ${up ? 'up' : 'down'}" style="left:${Math.min(entryAt, nowAt).toFixed(2)}%;width:${Math.abs(nowAt - entryAt).toFixed(2)}%"></span>
+      ${raised ? tick('init', at(initial), 'initial stop') : ''}${tick('stop', at(r.stop), `stop ${money(r.stop)}`)}${tick('entry', entryAt, `entry ${money(r.entry)}`)}${tick('now', nowAt, `current ${money(r.price)}`)}</div>
+    <div class="pt-ends"><span class="pt-end"><span class="k">Stop loss${raised ? ' (raised)' : ''}</span><b class="down">${esc(money(r.stop))}</b></span>
+      <span class="pt-end c" style="left:${entryAt.toFixed(2)}%"><span class="k">Entry</span><b>${esc(money(r.entry))}</b></span>${right}</div>
+    <div class="pt-stats c-hide">${stats}</div></div>`;
+}
+
+export function paneHtml(it, id, bodyId = 'a-body') {
   const r = it.r;
   let tag;
   let total;
@@ -482,7 +528,7 @@ function paneHtml(it, id) {
   return `<div class="phead"><span class="tk">${esc(r.symbol)}</span><div><div class="nm">${esc(name)} ${tag}</div>
       <div class="who"><span class="abadge ${it.a.name}">${LABELS[it.a.name] ?? esc(it.a.label)} account</span> · ${esc(STYLE_WORDS[r.style] ?? r.style)}${r.shares ? ` · ${esc(shares(r.shares))} shares` : ''}</div></div>
       <div class="spacer"></div>${total}</div>
-    <div class="pbody scroll" id="a-body"><div class="facts c-hide">${facts(it)}</div>${steps(it, id)}
+    <div class="pbody scroll" id="${bodyId}">${it.kind === 'pos' ? positionTracker(r) : ''}<div class="facts c-hide">${facts(it)}</div>${steps(it, id)}
       <p class="pfoot c-hide">Each step was written down when it happened and is never rebuilt afterwards. Times are PT.</p></div>`;
 }
 

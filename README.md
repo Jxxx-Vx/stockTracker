@@ -10,6 +10,7 @@ A personal dashboard, running locally on this PC, for narrowing a watchlist of s
 - **News:** headlines for every ticker, with tone markers.
 - **Claude's analysis:** written research covering the stories behind the news, and a case for and against each ticker.
 - **Two simulated $100,000 accounts:** one trades the rules, the other trades on Claude's research. Every trade is logged with its reasoning, so you can see whether the picks are any good.
+- **Traders:** 100 rule-based personas, each with its own $100,000, competing on a leaderboard. No Claude.
 
 Everything runs on this PC. Prices and headlines come from free sources: Yahoo Finance, plus Google News and Yahoo RSS. The page is served at **http://127.0.0.1:8501**, reachable from this PC only. Only the research uses Claude.
 
@@ -23,6 +24,7 @@ Everything runs on this PC. Prices and headlines come from free sources: Yahoo F
 5. [Trade plans](#trade-plans)
 6. [Claude's research](#claudes-research)
 7. [The simulated accounts](#the-simulated-accounts)
+   - [Traders](#traders)
 8. [What runs automatically (and the Auto menu)](#what-runs-automatically-and-the-auto-menu)
 9. [Running and stopping the server](#running-and-stopping-the-server)
 10. [Scheduled tasks](#scheduled-tasks)
@@ -64,10 +66,10 @@ You don't have to do anything for it to run. The only requirement is that **the 
 
 ## The dashboard
 
-Five tabs. Everything fits on one screen; long panels scroll inside themselves.
+Six tabs. Everything fits on one screen; long panels scroll inside themselves.
 
 ### Header (always visible)
-- **Tabs:** Overview, Trend, Day trade, News, Accounts.
+- **Tabs:** Overview, Trend, Day trade, News, Accounts, Traders.
 - **Status line:** "Data as of 10:07 AM PT · Regular session · Fri Nov 20". A yellow banner appears if the data is stale or Yahoo didn't respond.
 - **Market mood line:** Risk-on, Mixed or Risk-off, from the S&P 500 and Nasdaq against their averages, plus VIX.
 - **Search box:** filters the tab you're on, by ticker or company name, or by headline words on News. **Esc** clears it, and the tab shows "Filtered: N of M".
@@ -131,6 +133,8 @@ Five tabs. Everything fits on one screen; long panels scroll inside themselves.
   4. **Stops and targets:** where each came from, and every trailing-stop raise.
   5. **Why it closed:** stop, target, end of day, time stop or sell order, with P&L and the result in R (multiples of the risk taken).
   6. **Never filled:** expired, rejected, or not enough cash.
+
+- **Position tracker:** an open position's log starts with a bar from its stop (red) to its target (green), with the entry and the current price placed on it to scale. The part between entry and price is green above the entry and red below. With no target (trend trades trail their stop) the right end reads "No target (trailing)" and the bar runs to the 2R level. A raised stop shows the initial stop as a faint tick. Under the bar: unrealised P&L, R multiple, distance to the stop and target, and time held. The Traders tab shows the same bar.
 
 ### Compact mode
 - Click **Compact** (top right) for the 5–10 second view:
@@ -310,6 +314,28 @@ Example: risking 15% allows 4,310 shares, but the cash only covers 348, so it bu
 - **No trading while the PC is off or asleep, and none is filled in afterwards.** Missed time shows as a gap.
 - **Every trade keeps a decision log** written at the moment it happens (see [Accounts](#accounts)).
 
+### Traders
+
+100 simulated traders, each a different rule-based persona, compete from $100,000 each. **They use no Claude at all:** each one is a handful of parameters applied to the same rule plans the Rules account trades, run by plain Python on every 5-minute cycle, after the Rules and Claude accounts.
+
+- **Personas** live in `personas.toml`, which you can edit by hand. `python scripts/make_personas.py` writes the 100 again from a fixed seed. Each has a name, a one-line bio and:
+  - a **strategy:** trend picks, the top Best buys, dip buys, day picks, on-deck breakouts, the cheapest by the value score, the most resilient, leveraged day trades (SQQQ, AGQ, UGL), or a mix
+  - **risk** per trade (0.5%–15%), the most in one position (10%–100%), the most positions (1–10)
+  - a **stop** at 0.5×, 1× or 1.5× the plan's distance, a **target** (the plan's, none, or a multiple of the risk), a **time limit** (none, 5, 10 or 20 trading days)
+  - whether it **sits out Risk-off days**, its **universe** (all, no leveraged, tech only, leveraged only) and how far down a ranked list it buys (`top_n`)
+  - A bad entry is skipped and listed on the tab; the rest still trade. The bands for the risk levels are in `tracker/config.py`.
+- **Accounts:** each trader is its own account (`persona:<id>`) in `accounts.db`, on the same engine: the same fills, slippage, sizing and decision logs, never backfilled, day trades sold before the close. A trader starts the first trading day the loop sees it, so one you add later starts then. The Rules and Claude accounts are never touched. A cycle for all 100 takes well under a second.
+- **The tab:**
+  - **Highlights:** best and worst today, the biggest winning trade, the longest win streak, the most active today. Click one to open that trader.
+  - **Strategies:** per strategy, the number of traders, average and median return, the share in profit, and the best and worst member. Click a row to show only that strategy.
+  - **Crowd:** the tickers the traders hold now, "held by 34 · bought today by 5". Click a ticker to show its holders; Trend and Day open its pane.
+  - **Leaderboard:** sortable by any column (return, best first, by default) and searchable from the header box. Return and rank follow the period: **Today**, **This week** or **Since start**. Columns: rank, movement since the last close's rank (▲/▼), return, today, vs QQQ, win rate, max drawdown, a Sharpe-like ratio (mean daily return ÷ its standard deviation × √252, n/a under 5 days), profit factor (gross wins ÷ gross losses, n/a with no loss), trades and value.
+  - **Group by** strategy, risk level (Cautious <1%, Moderate 1–5%, Aggressive 5–10%, Reckless >10%) or universe; groups collapse and show their count, average and best member. **Filters:** strategy and risk chips, "Holding positions now", "Traded today". The header says "Filtered: N of 100".
+  - **☆ pins** keep your favourites at the top (saved in this browser). **Compare:** tick 2–4 traders and press Compare for their curves against QQQ.
+  - **The trader:** bio, rules in plain English, stats, rank at each close, value against QQQ, and positions, orders and trades. Click one to read its decision log, which names the persona and the rule that picked it.
+- **Compact** keeps the highlights, the leaderboard's rank, name, return and today, and a short detail.
+- Every number is worked out on the server (`tracker/traders_view.py`); the page only shows it. Each session's ranks are kept in `accounts.db` (`trader_ranks`) for the rank movement.
+
 ## What runs automatically (and the Auto menu)
 
 | What | When | Uses Claude? |
@@ -451,6 +477,9 @@ tracker/
   news.py / events.py     headlines + tone / events calendar
   accounts.py             simulated-account engine: SQLite, sizing, fills, decision logs
   rules_account.py        the Rules account's trading rules
+  personas.py             the Traders personas: personas.toml, checks, rules in words
+  traders.py              the personas' trading on each cycle
+  traders_view.py         the Traders tab's numbers and payloads
   orders.py               Claude's orders: checking and applying
   simulate.py             one simulation cycle (fills, exits, time stops)
   loop.py                 the 5-minute market loop
@@ -461,7 +490,8 @@ tracker/
   watchlist_edit.py       add/remove tickers safely
 web/                      the page: index.html, app.js, js/*.js, styles.css, vendor/ (pinned libraries)
 prompts/                  the research instructions and its locked-down settings
-scripts/                  hidden launcher, start_app.bat, setup/remove scheduled tasks
+personas.toml             the 100 Traders personas (scripts/make_personas.py writes them)
+scripts/                  hidden launcher, start_app.bat, setup/remove scheduled tasks, make_personas.py
 tests/                    pytest suite (fake data; never hits the network)
 docs/superpowers/         design specs, mockups and build plans
 ```
@@ -474,7 +504,7 @@ docs/superpowers/         design specs, mockups and build plans
 python -m pytest -q
 ```
 
-About 900 tests. They use fake data and never touch Yahoo, Claude or your real `data/` folder. A few page tests need Node and are skipped without it.
+About 1,000 tests. They use fake data and never touch Yahoo, Claude or your real `data/` folder. A few page tests need Node and are skipped without it.
 
 ## Removing
 

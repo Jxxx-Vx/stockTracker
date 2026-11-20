@@ -19,6 +19,12 @@
   --acct-rules: #c4a03c;             /* Rules account: brass gold */
   --acct-claude: #b86440;            /* Claude account: copper; also Claude's own writing (take, cases, notes) */
   --acct-qqq: #8a8b8d;               /* QQQ benchmark: grey, always dashed */
+  --acct-trader: #d2bf8e;            /* a Traders persona's equity line: wheat */
+  --sec-traders: #b8ae7a;            /* the Traders tab's panel markers: khaki */
+  --cmp-1: #c4a03c;                  /* Compare: up to four traders, warm and told apart; QQQ stays grey */
+  --cmp-2: #b86440;
+  --cmp-3: #9ea35a;
+  --cmp-4: #e2dfd6;
   --ma50: #c98500;                   /* chart 50-day; never on a screen with the Rules line */
   --style-day: #cbb898;              /* day trades: sand */
   --style-trend: #9ea35a;            /* trend trades: olive */
@@ -754,3 +760,113 @@ header { z-index: 10; min-width: 0; }  /* the long status line truncates rather 
 .autoerr { font-size: .82rem; color: var(--warn); }
 .status .autooff { color: var(--ink-3); font-style: italic; }
 /* ---------- end Auto switches */
+
+/* ---------- Traders tab: highlights, strategies and crowd, the leaderboard, the trader, its decision log.
+   Palette tokens only. */
+#v-traders { grid-template-columns: minmax(0, 1.85fr) minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+#tr-high { grid-column: 1 / -1; flex-direction: row; gap: .5rem; padding: .45rem .6rem; }
+#tr-left { min-height: 0; }
+#tr-detail, #tr-pane { min-height: 0; }
+.hi { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: .05rem; text-align: left; padding: .3rem .65rem; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--raised); cursor: pointer; font-size: .86rem; }
+.hi.none { cursor: default; }
+button.hi:hover { border-color: var(--ink-3); }
+.hi .k, .ptrack .k, .trspark .k { color: var(--ink-3); font-size: .74rem; }
+.hi b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hi > span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+.tr-top { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: .8rem; height: 11.5rem; flex: none; }
+#v-traders.nopanels .tr-top { display: none; }
+h2.sec-traders { --sc: var(--sec-traders); }
+table.trscore { width: 100%; border-collapse: collapse; font-size: .8rem; font-variant-numeric: tabular-nums; }
+.trscore th, .trscore td { padding: .16rem .4rem; text-align: right; white-space: nowrap; }
+.trscore thead th { color: var(--ink-3); font-weight: 500; font-size: .74rem; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--bg); }
+.trscore tbody th { text-align: left; font-weight: 600; color: var(--ink); }
+.trscore td:nth-child(6), .trscore td:nth-child(7), .trscore thead th:nth-child(6), .trscore thead th:nth-child(7) { text-align: left; max-width: 8rem; overflow: hidden; text-overflow: ellipsis; }
+.trscore tbody tr { cursor: pointer; }
+.trscore tbody tr:hover { background: var(--raised); }
+.trscore tbody tr.on { background: rgba(var(--acc), .12); }
+.trscore .mem { font-size: .78rem; }
+.crow { display: flex; gap: .5rem; align-items: baseline; padding: .2rem .8rem; font-size: .82rem; color: var(--ink-2); white-space: nowrap; }
+.crow + .crow { border-top: 1px solid var(--line); }
+.crow .tk { font-size: .9rem; background: none; border: 0; padding: 0; cursor: pointer; color: var(--ink); min-width: 3.4rem; text-align: left; flex: none; }
+.crow > span:not(.spacer) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.crow .symlink { flex: none; }
+.crow.on { background: rgba(var(--acc), .12); }
+.crow b { color: var(--ink); }
+.crow .symlink { font-size: .78rem; }
+.tr-controls { display: flex; flex-direction: column; gap: .3rem; padding: .4rem .7rem; border-bottom: 1px solid var(--line); flex: none; }
+.tr-controls .trow { display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; }
+.tr-controls .chip { font-size: .76rem; padding: .05rem .5rem; }
+.tr-controls .sep { width: 1px; height: 1rem; background: var(--line); margin: 0 .2rem; }
+.segs { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+.seg { background: none; border: 0; padding: .1rem .65rem; font-size: .8rem; cursor: pointer; color: var(--ink-2); }
+.seg + .seg { border-left: 1px solid var(--line); }
+.seg[aria-pressed=true] { background: rgba(var(--acc), .2); color: var(--ink); font-weight: 700; }
+.grp { font-size: .8rem; color: var(--ink-3); margin-left: .4rem; }
+.grp select { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: .4rem; padding: .05rem .3rem; }
+.tr-cols { display: grid; align-items: baseline; column-gap: .4rem;
+  grid-template-columns: 1.1rem 1.1rem 1.7rem 1.9rem minmax(5rem, 1fr) minmax(0, 5.6rem) 4.3rem 4rem 4.3rem 2.5rem 3.4rem 2.6rem 2.4rem 2.3rem 4.4rem; }
+.tr-headrow { padding: .3rem .7rem .25rem; border-bottom: 1px solid var(--line); font-size: .74rem; color: var(--ink-3); flex: none; }
+.tr-headrow .sorth { font-size: .74rem; padding: 0; white-space: nowrap; overflow: hidden; }
+.trrow { padding: .22rem .7rem; font-size: .84rem; cursor: pointer; border-left: 2px solid transparent; font-variant-numeric: tabular-nums; }
+.trrow + .trrow { border-top: 1px solid var(--line); }
+.trrow:hover { background: var(--raised); }
+.trrow.sel { background: linear-gradient(90deg, rgba(var(--mgc), .17), transparent 78%); border-left-color: var(--chrome); }
+.trrow.unstarted { opacity: .6; }
+.trrow > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.trrow .num, .tr-headrow .num { text-align: right; }
+.trrow .c-name { font-weight: 700; color: var(--ink); }
+.trrow .c-strategy { color: var(--ink-3); font-size: .78rem; }
+.pin { background: none; border: 0; padding: 0; cursor: pointer; color: var(--ink-3); font-size: .9rem; line-height: 1; }
+.pin.on { color: var(--acct-rules); }
+.trrow input[type=checkbox] { accent-color: var(--chrome); margin: 0; }
+.trgroup { display: flex; gap: .5rem; align-items: baseline; width: 100%; text-align: left; padding: .3rem .7rem; font-size: .84rem; color: var(--ink-2);
+  background: var(--raised); border: 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); cursor: pointer; }
+.trgroup b { color: var(--ink); }
+#tr-detail > .head .tag { color: var(--sec-traders); border-color: color-mix(in srgb, var(--sec-traders) 55%, transparent); }
+#tr-detail .pbody { gap: .7rem; padding-top: .6rem; }
+.trbio { color: var(--ink); font-size: .95rem; }
+.trstats { grid-template-columns: repeat(auto-fill, minmax(6.2rem, 1fr)); gap: .35rem; }
+.trstats div { padding: .25rem .5rem; }
+.trstats b { font-size: .9rem; }
+.trrules { margin: 0; padding-left: 1.1rem; font-size: .86rem; color: var(--prose); display: grid; gap: .15rem; }
+.trspark { display: flex; gap: .6rem; align-items: center; font-size: .8rem; color: var(--sec-traders); }
+.trchart .chart-wrap { height: 11rem; flex: none; margin: .3rem 0 0; }
+.chart-wrap.tall { height: 24rem; flex: none; }
+#tr-chart { position: absolute; inset: 0; }
+#tr-gapbands { position: absolute; inset: 0; pointer-events: none; }
+.trlists { border-top: 1px solid var(--line); }
+.abadge.trader { --ab: var(--acct-trader); }
+#tr-pane .phead { gap: .9rem; flex-wrap: nowrap; }
+#tr-pane .phead .who { color: var(--ink-2); font-size: .9rem; margin-top: .1rem; }
+#tr-pane .total b { font-size: 1.4rem; }
+#tr-pane .total b.up { color: var(--up); } #tr-pane .total b.down { color: var(--down); }
+#tr-pane .pbody { gap: 1rem; padding-top: .8rem; }
+#tr-pane .facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+#v-traders .small { font-size: .8rem; }
+/* ---------- end Traders tab */
+
+/* ---------- Position tracker: an open position between its stop and its target (Accounts and Traders panes) */
+.ptrack { display: grid; gap: .3rem; padding: .55rem .75rem .5rem; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); }
+.pt-top { display: flex; justify-content: space-between; align-items: baseline; font-size: .86rem; font-variant-numeric: tabular-nums; }
+.pt-note { color: var(--warn); font-size: .78rem; }
+.pt-bar { position: relative; height: .5rem; border-radius: 999px; background: var(--line); margin: .35rem .2rem; }
+.pt-fill { position: absolute; top: 0; bottom: 0; border-radius: 999px; }
+.pt-fill.up { background: var(--up); } .pt-fill.down { background: var(--down); }
+.pt-bar i { position: absolute; top: 50%; transform: translate(-50%, -50%); display: block; }
+.pt-stop { width: 3px; height: 1rem; border-radius: 2px; background: var(--down); }
+.pt-init { width: 2px; height: .8rem; background: var(--ink-3); opacity: .55; }
+.pt-entry { width: 3px; height: 1.1rem; border-radius: 2px; background: var(--ink); }
+.pt-now { width: .8rem; height: .8rem; border-radius: 50%; background: var(--ink); border: 2px solid var(--bg); box-shadow: 0 0 0 1px var(--ink-2); }
+.pt-ends { position: relative; display: flex; justify-content: space-between; min-height: 2rem; font-size: .84rem; font-variant-numeric: tabular-nums; }
+.pt-end { display: flex; flex-direction: column; gap: .02rem; }
+.pt-end.r { text-align: right; align-items: flex-end; }
+.pt-end.c { position: absolute; top: 0; transform: translateX(-50%); align-items: center; }
+.pt-stats { display: flex; flex-wrap: wrap; gap: .25rem 1.1rem; padding-top: .3rem; border-top: 1px solid var(--line); font-size: .84rem; font-variant-numeric: tabular-nums; }
+.pt-stats > span { display: flex; gap: .35rem; align-items: baseline; }
+/* ---------- end Position tracker */
+
+/* Traders in compact view: highlights and the leaderboard's rank, name, return and today; a short detail */
+body.compact #v-traders { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
+body.compact .tr-cols { grid-template-columns: 1.1rem 1.7rem minmax(0, 1fr) 4rem 4rem; }
+body.compact .tr-cols > :is(.c-move, .c-strategy, .c-vs, .c-win, .c-dd, .c-sharpe, .c-pf, .c-trades, .c-value) { display: none; }

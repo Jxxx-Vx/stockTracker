@@ -5,7 +5,12 @@ text reaches the page, two dip buys (one a skip), and both simulated accounts wi
 
 then run `python server.py --no-loop` with STOCKTRACKER_HOME set to that folder. Every hostile bit must show as
 plain text, or as a dropped link: a headline titled with an <img onerror>, a headline linking to javascript:, the
-analysis and a ticker note with HTML and a javascript: link, and an order reason holding HTML.
+analysis and a ticker note with HTML and a javascript: link, an order reason holding HTML, and a Traders persona
+whose name and bio hold HTML.
+
+The Traders personas (the project's personas.toml plus the hostile one) trade the same two days through
+tracker.traders, on day plans made around each cycle's prices, the snapshot's trend plans and the dip buys, so the
+Traders tab has open positions above and below their entry, trades, ranks at both closes and a crowd.
 """
 
 import argparse
@@ -22,6 +27,11 @@ from pathlib import Path
 from sqlite3 import Connection
 
 from tests.fakes import FAKE_NOW, make_home_snapshot
+from tracker import traders
+from tracker.config import ROOT
+from tracker.personas import load_personas
+from tracker.plans import Plan, trend_plan
+from tracker.simulate import MarketView
 from tracker.accounts import Bar, connect, ensure_started, place_order, process_fills, record_equity, record_rejected
 from tracker.dips import DIP_TAG
 from tracker.market import BAR, ET, PT, previous_trading_day
@@ -70,6 +80,7 @@ def build(home: Path, now: datetime = FAKE_NOW) -> None:
         _add_dips(home)
         _write_analysis(home)
         _trade(home, now)
+        _traders(home, now)
 
 
 @contextmanager
@@ -274,6 +285,75 @@ def _trade(home: Path, now: datetime) -> None:
                     placing[bar_start](conn, bar_start, prices)
                 process_fills(conn, cycle, {symbol: _bar(bar_start, prices[symbol]) for symbol in WATCHLIST}, prices)
                 record_equity(conn, cycle, prices)
+    finally:
+        conn.close()
+
+
+# --- Traders ---------------------------------------------------------------------------------
+
+HOSTILE_PERSONA = """
+[[persona]]
+id = "html-harry"
+name = "<b>Html</b> Harry"
+bio = "<img src=x onerror=alert(1)> Buys the top 2 trend picks, risks 2%."
+strategy = "trend"
+risk_fraction = 0.021
+max_position_pct = 0.5
+max_positions = 2
+stop_mult = 1.0
+target = "none"
+max_hold_days = "none"
+sit_out_risk_off = false
+universe = "all"
+top_n = 2
+"""
+
+
+def _day_plans(prices: Prices, session: date) -> dict:
+    """An "ok" up-case day plan around each watchlist price: a limit at the price, stop 1% under, target 2% over."""
+    plans = {}
+    for symbol in WATCHLIST:
+        p = prices[symbol]
+        plan = Plan(symbol, "day", "up", "ok", order="limit", entry=_cents(p), stop=_cents(p * 0.99),
+                    target=_cents(p * 1.02), risk_pct=0.01, reward_risk=2.0, headline=f"Pullback buy at ${p:,.2f}",
+                    rule=f"{symbol}: pull back to VWAP, stop under the window's low",
+                    inputs={"vwap": _cents(p), "slope": 0.004, "window_low": _cents(p * 0.995),
+                            "window_high": _cents(p * 1.01), "window_bars": 24, "session": session.isoformat()})
+        plans[symbol] = asdict(plan) | {"stale": False}
+    return plans
+
+
+def _traders(home: Path, now: datetime) -> None:
+    """The personas over the same two days: orders, fills and exits each cycle, and the after-the-close step."""
+    text = (ROOT / "personas.toml").read_text(encoding="utf-8") + HOSTILE_PERSONA
+    atomic_write_text(home / "personas.toml", text)
+    personas, errors = load_personas(home / "personas.toml")
+    if errors:
+        raise ValueError(f"the demo personas don't load: {errors}")
+    loaded = load_snapshot(home / "data")
+    second = previous_trading_day(now.astimezone(ET).date())
+    first = previous_trading_day(second)
+    conn = connect()
+    try:
+        for day, cycles in ((first, FIRST_DAY_CYCLES), (second, SECOND_DAY_CYCLES)):
+            closes = {symbol: _day_close(loaded, symbol, day) for symbol in PRICED}
+            for i, moment in enumerate(cycles):
+                cycle = _pt(day, moment)
+                bar_start = cycle - BAR
+                sway = 1 + WIGGLE * math.sin(i / 3 + (2 if day == second else 0))
+                prices = {symbol: closes[symbol] * sway for symbol in PRICED}
+                meta = dict(loaded.meta)
+                meta["day_plans"] = _day_plans(prices, day)
+                meta["day_picks"] = ["UPCO", "DOWNCO", "NEWCO"]
+                p = prices["UPCO"]  # a buy-now trend plan, so trend traders hold UPCO with no target
+                meta["trend_plans"] = dict(meta["trend_plans"]) | {"UPCO": asdict(trend_plan(
+                    "UPCO", "Uptrend", price=p, ma50=p * 0.995, ma200=p * 0.8, atr=p * 0.02, low_20d=p * 0.95))}
+                bars = {symbol: _bar(bar_start, prices[symbol]) for symbol in WATCHLIST}
+                market = MarketView(bars, prices, lambda symbol, d, c=closes: c.get(symbol))
+                traders.run(conn, cycle, meta, market, personas)
+            after = _pt(day, time(13, 5))
+            traders.run(conn, after, dict(loaded.meta), MarketView({}, closes, lambda s, d, c=closes: c.get(s)),
+                        personas)
     finally:
         conn.close()
 
