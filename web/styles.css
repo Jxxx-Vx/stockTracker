@@ -579,3 +579,33 @@ table.astats { width: 100%; border-collapse: collapse; font-size: .87rem; font-v
   #a-chart-sub { display: none; }
 }
 .dippts .pts-row { grid-template-columns: 8.6rem minmax(0, 1fr) 4.2rem; }
+
+/* ---------- sorting, search and visible remove (A22): chrome only ---------- */
+.search { display: flex; align-items: center; gap: .55rem; flex: none; }
+.search input {
+  width: 13.5rem; font: inherit; font-size: .9rem; color: var(--ink); background: rgba(255,255,255,.06);
+  border: 1px solid var(--line); border-radius: 999px; padding: .3rem .85rem;
+}
+.search input::placeholder { color: var(--ink-3); }
+.search input:hover { border-color: rgba(255,255,255,.18); }
+.search input:focus-visible { outline: 2px solid var(--chrome); outline-offset: 1px; border-color: var(--chrome); }
+.search input::-webkit-search-cancel-button { appearance: none; }  /* Esc clears; the browser's own × isn't in the palette */
+.search-count { font-size: .84rem; color: var(--chrome); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.search-count[hidden] { display: none; }
+.sorth {
+  display: inline-flex; align-items: center; gap: .2rem; min-width: 0; background: none; border: 0; padding: 0; cursor: pointer;
+  font: inherit; color: inherit; text-align: left; white-space: nowrap; overflow: hidden;
+}
+.sorth.num { justify-content: flex-end; font-family: var(--sans); }
+.sorth:hover { color: var(--ink); }
+.sorth.on { color: var(--chrome); font-weight: 700; }
+.sorth .dir { font-size: .7em; }
+.btn.mini { padding: .12rem .7rem; font-size: .8rem; }
+.btn[hidden] { display: none; }
+.sortbar { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem .85rem; padding: .25rem .9rem .3rem; font-size: .78rem; color: var(--ink-3); border-bottom: 1px solid var(--line); }
+.sortbar .sortreset { margin-left: auto; font-size: .78rem; }
+.btn.rmbtn { padding: .2rem .8rem; font-size: .82rem; color: var(--ink-2); }
+.btn.rmbtn:hover { color: var(--ink); }
+.rmstrip { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .6rem; padding: .4rem 1.1rem; font-size: .88rem;
+  background: rgba(var(--ylc), .05); border-bottom: 1px solid var(--line); flex: none; }
+.rmstrip .acts { display: inline-flex; gap: .4rem; align-items: baseline; }

@@ -3,10 +3,13 @@
    headlines. A dip-buy row shows the dip plan and the dip score instead.
 
    The list comes from /api/dashboard; the detail from /api/ticker/<symbol>, fetched when a row is selected and
-   again on every refresh. Every number and sentence is the server's. */
+   again on every refresh. Every number and sentence is the server's. A clicked header sorts the rows within each
+   group, and the header's search narrows them by ticker or name (A22); the pane can remove its ticker. */
 
-import { state } from '../app.js';
+import { searchFor, setFiltered, state } from '../app.js';
 import { clearCharts, dailyChart, planLines } from './charts.js';
+import { removeHtml, removeState, wireRemove } from './remove.js';
+import { hasText, paintSort, sorter } from './tables.js';
 import {
   api, changeTag, esc, headlineList, md, money, pct, planCard, scoreBar, setupTag,
 } from './util.js';
@@ -15,9 +18,13 @@ const $ = id => document.getElementById(id);
 const MAIN = 'main';
 const DIP = 'dip';
 const NONE_TODAY = '<div class="aempty">None today.</div>';
+const NO_MATCH = '<div class="aempty">No match.</div>';
 
 // The selected row's group, the latest detail payload (or the error fetching it) and the fetch in flight.
 const local = { group: MAIN, detail: null, error: null, pending: null, seq: 0 };
+const removal = removeState();
+// Text columns start A to Z, number columns biggest first.
+const sort = sorter('trend', { ticker: 'asc', score: 'desc', price: 'desc', move: 'desc', setup: 'asc' }, () => redrawList());
 
 const rowOf = (rows, symbol) => (rows ?? []).find(r => r.symbol === symbol) ?? null;
 const nameOf = (data, symbol) => data.tickers?.[symbol]?.name ?? symbol;
@@ -77,20 +84,47 @@ function listRow(data, row, group, rank, note = '') {
     + (note ? `<div class="lnote">${esc(note)}</div>` : '');
 }
 
+/** A row's value in a sort column, as the payload gives it: a dip row's score is its dip score. */
+function sortValue(data, row, group, col) {
+  if (col === 'ticker') return row.symbol;
+  if (col === 'score') return group === DIP ? row.score : row.total;
+  if (col === 'price') return quote(data, row.symbol).price;
+  if (col === 'move') return quote(data, row.symbol).move;
+  return group === DIP ? (row.tag || 'against the trend') : row.setup;  // setup
+}
+
 function renderList(data) {
   const g = groups(data);
+  const query = searchFor('trend');
+  const counts = { shown: 0, total: 0 };
   const rank = row => g.ranked.indexOf(row) + 1 || null;
-  const section = (title, count, rows) => `<div class="group">${esc(title)}<span>${esc(count)}</span></div>${rows || NONE_TODAY}`;
+  // Each group keeps its place; the search and the sort apply to the rows inside it.
+  const rowsOf = (rows, group, draw) => {
+    counts.total += rows.length;
+    const kept = rows.filter(r => hasText(query, r.symbol, nameOf(data, r.symbol)));
+    counts.shown += kept.length;
+    return sort.apply(kept, (r, col) => sortValue(data, r, group, col)).map(draw).join('') || (query && rows.length ? NO_MATCH : NONE_TODAY);
+  };
+  const section = (title, count, rows) => `<div class="group">${esc(title)}<span>${esc(count)}</span></div>${rows}`;
   $('t-list').innerHTML = [
     section('Picks: passing the 200-day filter', `${g.picks.length} of ${g.ranked.length}`,
-      g.picks.map(r => listRow(data, r, MAIN, rank(r))).join('')),
+      rowsOf(g.picks, MAIN, r => listRow(data, r, MAIN, rank(r)))),
     section('On deck: close to passing', g.deck.length,
-      g.deck.map(r => listRow(data, r, MAIN, rank(r), needLine(r.need))).join('')),
+      rowsOf(g.deck, MAIN, r => listRow(data, r, MAIN, rank(r), needLine(r.need)))),
     section('Dip buys: against the trend', g.dips.length,
-      g.dips.map(r => listRow(data, r, DIP, null, r.reason)).join('')),
-    section('Downtrend or breaking down', g.rest.length, g.rest.map(r => listRow(data, r, MAIN, rank(r))).join('')),
-    section('Not ranked for trend', g.unranked.length, g.unranked.map(r => listRow(data, r, MAIN, null)).join('')),
+      rowsOf(g.dips, DIP, r => listRow(data, r, DIP, null, r.reason))),
+    section('Downtrend or breaking down', g.rest.length, rowsOf(g.rest, MAIN, r => listRow(data, r, MAIN, rank(r)))),
+    section('Not ranked for trend', g.unranked.length, rowsOf(g.unranked, MAIN, r => listRow(data, r, MAIN, null))),
   ].join('');
+  paintSort($('t-list').closest('section'), sort.sort);
+  setFiltered('trend', counts.shown, counts.total);
+}
+
+/** Draws the list again for a new sort or search, from the top. */
+function redrawList() {
+  if (!state.data) return;
+  renderList(state.data);
+  $('t-list').scrollTop = 0;
 }
 
 function markSelected(reveal) {
@@ -128,9 +162,10 @@ function paneHead(data, symbol, detail) {
     ? (dip?.score != null ? `<div class="total"><b>${ticks(dip.score)}</b><span>dip score</span></div>` : '')
     : (row.total != null ? `<div class="total"><b>${ticks(row.total)}</b><span>trend score</span></div>` : '');
   const name = detail?.name ?? nameOf(data, symbol);
+  const remove = removeHtml(data, symbol, removal);
   return `<div class="phead"><span class="tk">${esc(symbol)}</span>
     <div><div class="nm">${esc(name)}</div><div class="nums"><span class="px">${money(price)}</span>${changeTag(move, 'chg big-chg')}</div></div>
-    <div class="ptags"><div class="tagrow">${tags}</div>${notes}</div><div class="spacer"></div>${total}</div>`;
+    <div class="ptags"><div class="tagrow">${tags}</div>${notes}</div><div class="spacer"></div>${total}${remove.button}</div>${remove.strip}`;
 }
 
 function trendCards(data, symbol, b) {
@@ -212,6 +247,7 @@ function drawPane() {
   if (!data || !pane) return;
   const key = `${local.group}:${symbol}`;
   const top = pane.dataset.key === key ? ($('t-body')?.scrollTop ?? 0) : 0;
+  if (removal.symbol && removal.symbol !== symbol) Object.assign(removal, removeState());
   clearCharts(pane);
   pane.dataset.key = key;
   if (!symbol) {
@@ -283,6 +319,8 @@ function choose(row) {
   select(row.dataset.row, row.dataset.group);
 }
 
+$('t-list').closest('section').addEventListener('click', event => sort.click(event));
+wireRemove($('t-pane'), removal, drawPane);
 $('t-list').addEventListener('click', event => {
   const row = event.target.closest('[data-row]');
   if (row) choose(row);
@@ -295,4 +333,9 @@ $('t-list').addEventListener('keydown', event => {
   }
 });
 
-export default { render, select };
+/** Draws the list again for the header's search. */
+function filter() {
+  if (state.data) renderList(state.data);
+}
+
+export default { render, select, filter };

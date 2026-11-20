@@ -23,6 +23,10 @@
   </nav>
   <div class="status" id="status">Loading…</div>
   <div class="spacer"></div>
+  <div class="search">
+    <input type="search" id="search" placeholder="Search the watchlist" aria-label="Search the watchlist" title="Esc clears" autocomplete="off" spellcheck="false" maxlength="60">
+    <span class="search-count" id="search-count" role="status" hidden></span>
+  </div>
   <button class="btn primary" type="button" id="refresh-now">Refresh now</button>
 </header>
 <div class="moodbar" id="moodbar">
@@ -63,8 +67,8 @@
     </section>
   </div>
   <div class="col">
-    <section class="panel fill">
-      <div class="head"><h2 class="sec sec-watch">Watchlist</h2><span class="sub" id="o-watch-sub"></span><div class="spacer"></div><button class="btn" type="button" id="add-ticker" aria-expanded="false" aria-controls="add-form">Add ticker</button></div>
+    <section class="panel fill" data-table="watch-table">
+      <div class="head"><h2 class="sec sec-watch">Watchlist</h2><span class="sub" id="o-watch-sub"></span><div class="spacer"></div><button class="btn mini" type="button" data-sort-reset hidden>Default order</button><button class="btn" type="button" id="add-ticker" aria-expanded="false" aria-controls="add-form">Add ticker</button></div>
       <form class="addform" id="add-form" hidden novalidate>
         <label>Symbol <input name="symbol" id="add-symbol" autocomplete="off" spellcheck="false" maxlength="15" required></label>
         <label>Kind <select name="kind" id="add-kind"><option value="stock">stock</option><option value="etf">etf</option><option value="leveraged">leveraged</option></select></label>
@@ -73,7 +77,7 @@
         <button class="btn" type="button" id="add-cancel">Cancel</button>
         <p class="addmsg" id="add-msg" role="status"></p>
       </form>
-      <div class="whead"><span>Ticker</span><span>Trend score and setup</span><span class="num">Price</span><span class="num">Today</span><span>6 months</span><span></span></div>
+      <div class="whead"><button class="sorth" type="button" data-sort="ticker">Ticker<span class="dir"></span></button><button class="sorth" type="button" data-sort="score">Trend score and setup<span class="dir"></span></button><button class="sorth num" type="button" data-sort="price">Price<span class="dir"></span></button><button class="sorth num" type="button" data-sort="move">Today<span class="dir"></span></button><span>6 months</span><span></span></div>
       <div class="scroll wlist" id="o-watch"></div>
       <div class="caption" id="o-watch-errors" hidden></div>
     </section>
@@ -81,18 +85,18 @@
 </main>
 
 <main class="view" id="v-trend">
-  <section class="panel">
-    <div class="head"><h2 class="sec sec-trend">Trend ranking</h2><span class="sub">every rankable name, best score first</span></div>
-    <div class="lhead t-cols"><span></span><span>Ticker</span><span></span><span>Score</span><span class="num">Price</span><span class="num">Today</span><span>Setup</span></div>
+  <section class="panel" data-table="trend-table">
+    <div class="head"><h2 class="sec sec-trend">Trend ranking</h2><span class="sub">every rankable name, best score first</span><div class="spacer"></div><button class="btn mini" type="button" data-sort-reset hidden>Default order</button></div>
+    <div class="lhead t-cols"><span></span><button class="sorth" type="button" data-sort="ticker">Ticker<span class="dir"></span></button><span></span><button class="sorth" type="button" data-sort="score">Score<span class="dir"></span></button><button class="sorth num" type="button" data-sort="price">Price<span class="dir"></span></button><button class="sorth num" type="button" data-sort="move">Today<span class="dir"></span></button><button class="sorth" type="button" data-sort="setup">Setup<span class="dir"></span></button></div>
     <div class="scroll" id="t-list"></div>
   </section>
   <section class="panel" id="t-pane"></section>
 </main>
 
 <main class="view" id="v-day">
-  <section class="panel">
-    <div class="head"><h2 class="sec sec-day">In play today</h2><span class="sub">every eligible ticker, most active first</span></div>
-    <div class="lhead d-cols"><span></span><span>Ticker</span><span></span><span class="num">Move</span><span class="num">RVOL</span><span class="num">Range</span><span>News</span><span>Score</span><span></span></div>
+  <section class="panel" data-table="day-table">
+    <div class="head"><h2 class="sec sec-day">In play today</h2><span class="sub">every eligible ticker, most active first</span><div class="spacer"></div><button class="btn mini" type="button" data-sort-reset hidden>Default order</button></div>
+    <div class="lhead d-cols"><span></span><button class="sorth" type="button" data-sort="ticker">Ticker<span class="dir"></span></button><span></span><button class="sorth num" type="button" data-sort="move">Move<span class="dir"></span></button><button class="sorth num" type="button" data-sort="rvol">RVOL<span class="dir"></span></button><button class="sorth num" type="button" data-sort="range">Range<span class="dir"></span></button><button class="sorth" type="button" data-sort="news">News<span class="dir"></span></button><button class="sorth" type="button" data-sort="score">Score<span class="dir"></span></button><span></span></div>
     <div class="scroll" id="d-list"></div>
   </section>
   <section class="panel" id="d-pane"></section>

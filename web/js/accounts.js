@@ -4,10 +4,12 @@
 
    Data from /api/accounts, fetched when the tab opens and on every refresh while it is on screen. The log lines
    were written by the engine when each thing happened; this file only lays them out, by what they say. Every
-   line, reason and name goes through esc: Claude's order reasons are untrusted text. */
+   line, reason and name goes through esc: Claude's order reasons are untrusted text. The trade history sorts by
+   a clicked header and the header's search narrows every list by ticker (A22). */
 
-import { state } from '../app.js';
+import { searchFor, setFiltered, state } from '../app.js';
 import { clearCharts, equityChart } from './charts.js';
+import { hasText, sortButtons, sorter } from './tables.js';
 import { api, esc, keepScroll, money, pct, ptClock, ptDay, ptStamp, dayLabel } from './util.js';
 
 const $ = id => document.getElementById(id);
@@ -36,6 +38,12 @@ const GAP_NOTE = 'Hatched breaks are times the PC was off or asleep: nothing was
 
 // The latest /api/accounts payload (or the error fetching it), the chart's marker handle and the fetch in flight.
 const local = { payload: null, error: null, chart: null, seq: 0 };
+// The trade history's sort (both accounts): the date newest first, text A to Z, P&L biggest first.
+const TRADE_COLUMNS = [['date', 'Closed'], ['ticker', 'Ticker'], ['style', 'Style'], ['pnl', 'P&L'], ['pnl_pct', 'P&L %']];
+const sort = sorter('trades', { date: 'desc', ticker: 'asc', style: 'asc', pnl: 'desc', pnl_pct: 'desc' }, () => redrawLists());
+const tradeValue = (r, col) => ({
+  date: Date.parse(r.exit_at ?? ''), ticker: r.symbol, style: r.style, pnl: r.pnl, pnl_pct: r.pnl_pct,
+})[col];
 
 // --- formatting -----------------------------------------------------------------------------
 
@@ -143,20 +151,45 @@ function rowHtml(id, it) {
     <span class="when t">${esc(ptClock(r.closed_at ?? r.created_at))}</span><span class="awhy"><span class="txt">${esc(r.status_reason)}</span></span><span></span></div>`;
 }
 
-function listHtml(payload, all, name) {
+/** An account's lists, narrowed to tickers holding `query`; `counts` adds up the rows shown and listed. */
+function listHtml(payload, all, name, query, counts) {
   const a = (payload.accounts ?? []).find(x => x.name === name);
   const group = (title, n, extra = '') => `<div class="group">${title}<span>${n}</span>${extra ? `<em>${extra}</em>` : ''}</div>`;
   if (!a) {
     return ['Open positions', 'Open orders', 'Trade history'].map(t => `${group(t, 0)}<div class="aempty">Nothing yet.</div>`).join('');
   }
-  const rows = (kind, records) => records.map(r => rowHtml(`${name}:${kind}:${r.id}`, all[`${name}:${kind}:${r.id}`])).join('');
+  const noMatch = '<div class="aempty">No match.</div>';
+  const rows = (kind, records, empty) => {
+    const kept = records.filter(r => hasText(query, r.symbol));
+    counts.shown += kept.length;
+    counts.total += records.length;
+    const shown = kind === 'trade' ? sort.apply(kept, tradeValue) : kept;
+    if (!shown.length) return records.length ? noMatch : empty;
+    return shown.map(r => rowHtml(`${name}:${kind}:${r.id}`, all[`${name}:${kind}:${r.id}`])).join('');
+  };
   const noOrders = name === 'rules'
     ? 'None open. Day orders expire at the close.'
     : "None open. Each research run replaces Claude's unfilled orders.";
-  return group('Open positions', a.positions.length) + (rows('pos', a.positions) || '<div class="aempty">None. All cash.</div>')
-    + group('Open orders', a.orders.length) + (rows('ord', a.orders) || `<div class="aempty">${noOrders}</div>`)
-    + group('Trade history', a.trades.length, 'newest first') + (rows('trade', a.trades) || '<div class="aempty">No closed trades yet.</div>')
-    + group('Never filled', a.rejected.length, 'rejected, expired, cancelled') + (rows('not', a.rejected) || '<div class="aempty">None.</div>');
+  const trades = a.trades.length > 1 ? sortButtons(TRADE_COLUMNS, sort.sort) : '';
+  return group('Open positions', a.positions.length) + rows('pos', a.positions, '<div class="aempty">None. All cash.</div>')
+    + group('Open orders', a.orders.length) + rows('ord', a.orders, `<div class="aempty">${noOrders}</div>`)
+    + group('Trade history', a.trades.length, sort.sort ? '' : 'newest first') + trades
+    + rows('trade', a.trades, '<div class="aempty">No closed trades yet.</div>')
+    + group('Never filled', a.rejected.length, 'rejected, expired, cancelled') + rows('not', a.rejected, '<div class="aempty">None.</div>');
+}
+
+/** Both accounts' lists, with the header's search applied and its count reported. */
+function drawLists(payload, all) {
+  const query = searchFor('accounts');
+  const counts = { shown: 0, total: 0 };
+  for (const name of NAMES) $(`a-rows-${name}`).innerHTML = listHtml(payload, all, name, query, counts);
+  setFiltered('accounts', counts.shown, counts.total);
+}
+
+/** Draws the lists again for a new sort or search; the selected row stays selected. */
+function redrawLists() {
+  if (!local.payload) return;
+  drawLists(local.payload, items(local.payload));
 }
 
 // --- the decision log: each step's lines, laid out by what they say -----------------------------
@@ -466,10 +499,8 @@ function draw() {
   keepScroll(view, () => {
     clearCharts(view);
     local.chart = null;
-    for (const name of NAMES) {
-      $(`a-card-${name}`).innerHTML = card(payload, name);
-      $(`a-rows-${name}`).innerHTML = listHtml(payload, all, name);
-    }
+    for (const name of NAMES) $(`a-card-${name}`).innerHTML = card(payload, name);
+    drawLists(payload, all);
     const started = (payload.accounts ?? []).length > 0;
     $('a-chart-sub').textContent = started ? `both accounts and QQQ, from $100,000 on ${dayLabel(payload.started_on)}` : 'both accounts and QQQ, from $100,000';
     $('a-note').innerHTML = `${started ? `${esc(GAP_NOTE)} ` : ''}<b>${esc(payload.note)}</b>`
@@ -518,6 +549,7 @@ function select(id) {
 }
 
 $('v-accounts').addEventListener('click', event => {
+  if (sort.click(event)) return;
   const row = event.target.closest('[data-item]');
   if (row) select(row.dataset.item);
 });
@@ -529,4 +561,4 @@ $('v-accounts').addEventListener('keydown', event => {
   }
 });
 
-export default { render, select };
+export default { render, select, filter: redrawLists };

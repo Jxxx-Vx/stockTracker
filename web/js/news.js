@@ -1,9 +1,10 @@
 /* The News tab (addendum A5, A14): every headline that names its ticker from the last 72 hours, newest first,
    with ticker filter chips. Rows come from /api/news (all tickers) or /api/news?symbol=X (one), fetched when
    the tab opens, when a chip is chosen and on every refresh. Headline text is shown as text; a link is kept
-   only when it is http(s). */
+   only when it is http(s). The header's search narrows the chip's rows to headlines holding every word (A22). */
 
-import { state } from '../app.js';
+import { searchFor, setFiltered, state } from '../app.js';
+import { hasWords } from './tables.js';
 import { ago, api, esc, safeLink } from './util.js';
 
 const $ = id => document.getElementById(id);
@@ -43,13 +44,16 @@ function list(data) {
     $('n-list').innerHTML = '<p class="muted pad">Loading…</p>';
     return;
   }
-  const rows = local.rows;
+  const all = local.rows;
+  const query = searchFor('news');
+  const rows = all.filter(h => hasWords(query, h.title));
+  setFiltered('news', rows.length, all.length);
   sub.textContent = chosen
-    ? `${rows.length} headline${rows.length === 1 ? '' : 's'} naming ${chosen} from the last 72 hours, newest first; each opens in a new tab`
-    : `${rows.length} headline${rows.length === 1 ? '' : 's'} naming your tickers from the last 72 hours, newest first; each opens in a new tab`;
-  $('n-list').innerHTML = rows.length
-    ? rows.map(h => row(h, data.now, chosen)).join('')
-    : `<div class="empty">${esc(chosen ? `No headlines naming ${chosen} in the last 72 hours.` : EMPTY_ALL)}</div>`;
+    ? `${all.length} headline${all.length === 1 ? '' : 's'} naming ${chosen} from the last 72 hours, newest first; each opens in a new tab`
+    : `${all.length} headline${all.length === 1 ? '' : 's'} naming your tickers from the last 72 hours, newest first; each opens in a new tab`;
+  let empty = chosen ? `No headlines naming ${chosen} in the last 72 hours.` : EMPTY_ALL;
+  if (all.length) empty = 'No headline matches the search.';
+  $('n-list').innerHTML = rows.length ? rows.map(h => row(h, data.now, chosen)).join('') : `<div class="empty">${esc(empty)}</div>`;
 }
 
 function draw() {
@@ -95,4 +99,9 @@ $('n-chips').addEventListener('click', event => {
   if (chip) select(chip.dataset.chip || null);
 });
 
-export default { render, select };
+/** Draws the list again for the header's search. */
+function filter() {
+  if (state.data) list(state.data);
+}
+
+export default { render, select, filter };

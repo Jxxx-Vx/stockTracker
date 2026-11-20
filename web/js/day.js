@@ -3,10 +3,14 @@
    catalyst headlines and Claude's day-trade note.
 
    The list comes from /api/dashboard; the detail from /api/ticker/<symbol>, fetched when a row is selected and
-   again on every refresh. Every number and sentence is the server's. */
+   again on every refresh. Every number and sentence is the server's. A clicked header sorts the list (the
+   "Not enough data" rows apart), and the header's search narrows it by ticker or name (A22); the pane can remove
+   its ticker. */
 
-import { state } from '../app.js';
+import { searchFor, setFiltered, state } from '../app.js';
 import { clearCharts, intradayChart, planLines } from './charts.js';
+import { removeHtml, removeState, wireRemove } from './remove.js';
+import { hasText, paintSort, sorter } from './tables.js';
 import { api, changeTag, esc, headlineList, md, money, planCard, scoreBar } from './util.js';
 
 const $ = id => document.getElementById(id);
@@ -21,6 +25,10 @@ const POINTS = [['move', 'Move'], ['volume', 'Volume'], ['range', 'Range'], ['ca
 
 // The latest detail payload (or the error fetching it) and the fetch in flight.
 const local = { detail: null, error: null, pending: null, seq: 0 };
+const removal = removeState();
+// Text columns start A to Z, number columns biggest first (News: with news first).
+const sort = sorter('day', { ticker: 'asc', move: 'desc', rvol: 'desc', range: 'desc', news: 'desc', score: 'desc' }, () => redrawList());
+const SORT_FIELDS = { ticker: 'symbol', move: 'move', rvol: 'rvol', range: 'atr_pct', news: 'catalyst', score: 'score' };
 
 const rowOf = (rows, symbol) => (rows ?? []).find(r => r.symbol === symbol) ?? null;
 const badge = (data, symbol) => {
@@ -50,10 +58,26 @@ function listRow(data, row, rank) {
 }
 
 function renderList(data) {
-  const rows = ranked(data);
+  const all = ranked(data);
   const other = (data.day ?? []).filter(r => r.status !== 'ranked');
-  $('d-list').innerHTML = (rows.map((r, i) => listRow(data, r, i + 1)).join('') || '<div class="aempty">No ticker has day-trade numbers yet.</div>')
-    + (other.length ? `<div class="group">Not enough data<span>${other.length}</span></div>${other.map(r => listRow(data, r, null)).join('')}` : '');
+  const query = searchFor('day');
+  const keep = rows => sort.apply(rows.filter(r => hasText(query, r.symbol, data.tickers?.[r.symbol]?.name)), (r, col) => r[SORT_FIELDS[col]]);
+  const rows = keep(all);
+  const others = keep(other);
+  const empty = query && all.length ? 'No match.' : 'No ticker has day-trade numbers yet.';
+  // The rank stays the in-play rank whatever the order shown.
+  $('d-list').innerHTML = (rows.map(r => listRow(data, r, all.indexOf(r) + 1)).join('') || `<div class="aempty">${empty}</div>`)
+    + (other.length ? `<div class="group">Not enough data<span>${other.length}</span></div>`
+      + (others.map(r => listRow(data, r, null)).join('') || '<div class="aempty">No match.</div>') : '');
+  paintSort($('d-list').closest('section'), sort.sort);
+  setFiltered('day', rows.length + others.length, all.length + other.length);
+}
+
+/** Draws the list again for a new sort or search, from the top. */
+function redrawList() {
+  if (!state.data) return;
+  renderList(state.data);
+  $('d-list').scrollTop = 0;
 }
 
 function markSelected(reveal) {
@@ -77,10 +101,11 @@ function paneHead(data, symbol, detail) {
   const ticker = data.tickers?.[symbol] ?? {};
   const name = detail?.name ?? ticker.name ?? symbol;
   const tracks = detail?.tracks ?? ticker.tracks;
+  const remove = removeHtml(data, symbol, removal);
   return `<div class="phead"><span class="tk">${esc(symbol)}</span>
     <div><div class="nm">${esc(tracks ? `${name} (${tracks})` : name)}</div><div class="nums"><span class="px">${money(row.price)}</span>${changeTag(row.move, 'chg big-chg')}</div></div>
     <div class="ptags"><div class="tagrow">${badge(data, symbol)}</div></div><div class="spacer"></div>
-    ${row.score != null ? `<div class="total"><b>${Math.round(row.score)}</b><span>in-play score</span></div>` : ''}</div>`;
+    ${row.score != null ? `<div class="total"><b>${Math.round(row.score)}</b><span>in-play score</span></div>` : ''}${remove.button}</div>${remove.strip}`;
 }
 
 function plan(data, symbol, d) {
@@ -134,6 +159,7 @@ function drawPane() {
   const symbol = state.selected.day;
   if (!data || !pane) return;
   const top = pane.dataset.key === symbol ? ($('d-body')?.scrollTop ?? 0) : 0;
+  if (removal.symbol && removal.symbol !== symbol) Object.assign(removal, removeState());
   clearCharts(pane);
   pane.dataset.key = symbol ?? '';
   if (!symbol) {
@@ -190,6 +216,8 @@ function select(symbol) {
   loadDetail(symbol);
 }
 
+$('d-list').closest('section').addEventListener('click', event => sort.click(event));
+wireRemove($('d-pane'), removal, drawPane);
 $('d-list').addEventListener('click', event => {
   const row = event.target.closest('[data-row]');
   if (row) select(row.dataset.row);
@@ -202,4 +230,9 @@ $('d-list').addEventListener('keydown', event => {
   }
 });
 
-export default { render, select };
+/** Draws the list again for the header's search. */
+function filter() {
+  if (state.data) renderList(state.data);
+}
+
+export default { render, select, filter };

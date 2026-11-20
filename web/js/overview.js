@@ -1,9 +1,11 @@
 /* The Overview tab (addendum A5, A12, A21): trend picks with On deck, day-trade picks, Coming up, dip buys,
    Claude's take and the watchlist with Add ticker and remove (×). Everything shown is the /api/dashboard
-   payload's own numbers and wording. */
+   payload's own numbers and wording. The watchlist sorts by a clicked header and the header's search narrows it
+   by ticker or name (A22). */
 
-import { refresh, state } from '../app.js';
+import { refresh, searchFor, setFiltered, state } from '../app.js';
 import { clearCharts, spark } from './charts.js';
+import { hasText, paintSort, sorter } from './tables.js';
 import {
   ago, api, changeTag, dayLabel, duration, esc, md, money, planLine, ptClock, safeLink, scoreBar, setupTag,
 } from './util.js';
@@ -23,6 +25,8 @@ const $ = id => document.getElementById(id);
 const take = { starting: false, error: null };
 // The watchlist row awaiting "Remove XYZ?", and the error from its last removal.
 const removal = { symbol: null, busy: false, error: null };
+// The watchlist's sort: ticker A to Z first, the numbers biggest first.
+const sort = sorter('watchlist', { ticker: 'asc', score: 'desc', price: 'desc', move: 'desc' }, () => redrawWatchlist(true));
 
 const rowOf = (rows, symbol) => (rows ?? []).find(r => r.symbol === symbol) ?? null;
 const isLeveraged = (data, symbol) => data.tickers?.[symbol]?.kind === 'leveraged'
@@ -288,10 +292,22 @@ function watchSymbols(data) {
   return [...ranked.filter(s => listed.includes(s)), ...listed.filter(s => !ranked.includes(s))];
 }
 
+/** A watchlist row's value in a sort column, as the payload gives it. */
+function sortValue(data, symbol, col) {
+  if (col === 'ticker') return symbol;
+  if (col === 'score') return rowOf(data.trend, symbol)?.total;
+  return quote(data, symbol)[col];  // price, move
+}
+
 function renderWatchlist(data) {
   const symbols = watchSymbols(data);
+  const query = searchFor('overview');
+  const shown = sort.apply(symbols.filter(s => hasText(query, s, name(data, s))), (s, col) => sortValue(data, s, col));
   $('o-watch-sub').textContent = `${symbols.length} tickers`;
-  $('o-watch').innerHTML = symbols.map(s => watchRow(data, s)).join('') || '<div class="empty">No tickers yet.</div>';
+  const empty = symbols.length ? 'No match.' : 'No tickers yet.';
+  $('o-watch').innerHTML = shown.map(s => watchRow(data, s)).join('') || `<div class="empty">${empty}</div>`;
+  paintSort($('o-watch').closest('section'), sort.sort);
+  setFiltered('overview', shown.length, symbols.length);
   const lines = [];
   if (data.config_error) lines.push(`watchlist.toml: ${data.config_error}`);
   if (data.accounts_error) lines.push(data.accounts_error);
@@ -337,11 +353,12 @@ $('refresh-analysis').addEventListener('click', () => {
 
 // --- watchlist editing (A12) -------------------------------------------------------------
 
-/** Redraws only the watchlist (a removal asked, cancelled or failed), keeping its scroll position. */
-function redrawWatchlist() {
+/** Redraws only the watchlist (a removal asked, cancelled or failed; a new sort or search), keeping its scroll
+    position, or from the top when `toTop`. */
+function redrawWatchlist(toTop = false) {
   if (!state.data) return;
   const list = $('o-watch');
-  const top = list.scrollTop;
+  const top = toTop ? 0 : list.scrollTop;
   clearCharts(list);
   renderWatchlist(state.data);
   for (const el of list.querySelectorAll('[data-spark]')) spark(el, state.data.sparks?.[el.dataset.sym]?.daily, { kind: 'daily' });
@@ -380,6 +397,7 @@ $('o-watch').addEventListener('click', event => {
     }
   }
 });
+$('o-watch').closest('section').addEventListener('click', event => sort.click(event));
 $('o-watch').addEventListener('keydown', event => {
   if (event.target.closest('[data-rm], [data-remove]')) event.stopPropagation();  // a button, not the row
 });
@@ -437,4 +455,4 @@ form.addEventListener('submit', async event => {
 });
 
 // The Overview has no selected row: a ticker opens in the Trend or Day trade tab (app.js handles data-go).
-export default { render, select() {} };
+export default { render, filter: () => redrawWatchlist(true), select() {} };

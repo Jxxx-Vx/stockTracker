@@ -1,6 +1,7 @@
-/* The page shell: the header (status line, market mood, banner, Refresh now), the five tabs, polling and the
-   tab registry. Each tab is a module under js/ that exports {render(data), select(symbol)} and is registered
-   below; only the tab on screen is re-rendered when new data arrives, and every panel keeps its scroll position.
+/* The page shell: the header (status line, search box, market mood, banner, Refresh now), the five tabs, polling
+   and the tab registry. Each tab is a module under js/ that exports {render(data), select(symbol), filter()} and
+   is registered below; only the tab on screen is re-rendered when new data arrives, and every panel keeps its
+   scroll position. filter() redraws the tab's lists for a new search (A22); each tab keeps its own query.
 
    Every number and sentence shown comes from the server's payload; this file only places it. */
 
@@ -16,13 +17,22 @@ const TABS = ['overview', 'trend', 'day', 'news', 'accounts'];
 const DEFAULT_POLL_SECONDS = 60;
 const RESEARCH_POLL_MS = 15_000;
 const $ = id => document.getElementById(id);
+const PLACEHOLDERS = {
+  overview: 'Search the watchlist', trend: 'Search ticker or name', day: 'Search ticker or name',
+  news: 'Search headlines', accounts: 'Search tickers in accounts',
+};
 
 /** What the page shows: the latest /api/dashboard payload, the tab on screen and each tab's selection (a symbol;
-    on News the filter chip, null for All; on Accounts the selected row's id). Keys are the tab names. */
-export const state = { data: null, tab: 'overview', selected: { trend: null, day: null, news: null, accounts: null } };
+    on News the filter chip, null for All; on Accounts the selected row's id) and each tab's search text. Keys are
+    the tab names. */
+export const state = {
+  data: null, tab: 'overview', selected: { trend: null, day: null, news: null, accounts: null },
+  search: { overview: '', trend: '', day: '', news: '', accounts: '' },
+};
 
 const tabs = new Map();
 const rendered = new Set();  // tabs drawn from the current state.data
+const filtered = {};          // each tab's last "Filtered: N of M", while it has a query
 // Banner text from a failed Refresh now (kept through the refresh that follows it, cleared by the next
 // successful poll), or from a failed poll.
 const notes = { action: null, actionKeep: false, fetch: null };
@@ -46,6 +56,11 @@ export function show(tab, symbol, view) {
   }
   for (const view of document.querySelectorAll('main.view')) view.classList.toggle('on', view.id === `v-${tab}`);
   if (symbol && tab in state.selected) state.selected[tab] = symbol;
+  const box = $('search');
+  box.value = state.search[tab];
+  box.placeholder = PLACEHOLDERS[tab];
+  box.setAttribute('aria-label', PLACEHOLDERS[tab]);
+  paintFiltered();
   if (state.data && !rendered.has(tab)) renderTab(tab);
   if (symbol) tabs.get(tab)?.select?.(symbol, view);
 }
@@ -126,6 +141,43 @@ function renderTab(name) {
   rendered.add(name);
 }
 
+// --- search (A22) -------------------------------------------------------------------------
+
+/** A tab's search text as compared: trimmed and lower case ('' for none). */
+export function searchFor(tab) {
+  return state.search[tab].trim().toLowerCase();
+}
+
+/** Records how many of a tab's rows its search shows; the header says "Filtered: N of M" while it has one. */
+export function setFiltered(tab, shown, total) {
+  filtered[tab] = searchFor(tab) ? { shown, total } : null;
+  if (tab === state.tab) paintFiltered();
+}
+
+function paintFiltered() {
+  const f = filtered[state.tab];
+  const count = $('search-count');
+  count.hidden = !f;
+  count.textContent = f ? `Filtered: ${f.shown} of ${f.total}` : '';
+}
+
+/** The tab on screen takes the box's text and redraws its lists. */
+function applySearch(text) {
+  const tab = state.tab;
+  state.search[tab] = text;
+  if (!searchFor(tab)) filtered[tab] = null;
+  if (state.data && rendered.has(tab)) tabs.get(tab)?.filter?.();
+  paintFiltered();
+}
+
+function clearSearch() {
+  const box = $('search');
+  if (!box.value && !state.search[state.tab]) return false;
+  box.value = '';
+  applySearch('');
+  return true;
+}
+
 // --- header ---------------------------------------------------------------------------
 
 function renderHeader() {
@@ -186,6 +238,14 @@ function wire() {
     if (button) show(button.dataset.tab);
   });
   $('refresh-now').addEventListener('click', event => refreshNow(event.currentTarget));
+  $('search').addEventListener('input', event => applySearch(event.currentTarget.value));
+  // Esc clears the search: in the box, or anywhere but another form field (the add-ticker form keeps its own).
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape') return;
+    const inBox = event.target === $('search');
+    if (!inBox && event.target.closest?.('input, select, textarea')) return;
+    if (clearSearch() || inBox) event.preventDefault();
+  });
   // A ticker anywhere: data-go names the tab that opens it, data-sym the symbol.
   document.addEventListener('click', event => {
     const target = event.target.closest('[data-go]');
