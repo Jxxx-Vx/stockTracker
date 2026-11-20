@@ -1,10 +1,18 @@
-"""Dip buys (addendum A21): quality names that dropped hard and show a first sign of bouncing. Pure functions."""
+"""Dip buys (addendum A21, upgraded to catch fast drops): names that fell hard and show a first sign of bouncing.
+
+The first check passes on a sharp fall against the stock's own volatility (DIP_DROP_ATR typical day's ranges or
+DIP_DROP_PCT in DIP_DROP_DAYS sessions, any time in the last DIP_ARMED_DAYS) or on the original oversold test.
+Pure functions.
+"""
 
 import math
 from collections.abc import Iterable
 from dataclasses import dataclass
 
 from tracker.config import (
+    DIP_DROP_ATR,
+    DIP_DROP_DAYS,
+    DIP_DROP_PCT,
     DIP_MA200_FLOOR,
     DIP_MA200_FULL,
     DIP_MA200_LOOKBACK,
@@ -18,7 +26,7 @@ from tracker.plans import _EPS, money
 from tracker.scoring import TrendResult, _clamp01
 
 DIP_TAG = "against the trend"
-CHECK_LABELS = ("Oversold", "Long-term intact", "News not negative", "Bounce")
+CHECK_LABELS = ("Sharp drop or oversold", "Long-term intact", "News not negative", "Bounce")
 NEGATIVE = "negative"  # the tone_word that fails the news check
 NO_READING = "no reading"
 
@@ -32,6 +40,7 @@ class DipResult:
     checks: list[dict]  # [{"label", "ok", "text"}] in CHECK_LABELS order
     reason: str
     rsi: float | None = None
+    drop: dict | None = None  # the sharp fall that armed it (scoring.sharp_drop), when there was one
 
 
 def _number(value: float | None) -> float | None:
@@ -61,8 +70,12 @@ def dip_result(
     news_word: str,
     last_close: float | None,
     prior_close: float | None,
+    drop: dict | None = None,
 ) -> DipResult:
-    """A21's four checks and the 0-100 dip score. The points are scored whether or not the name qualifies."""
+    """The four checks and the 0-100 dip score. The points are scored whether or not the name qualifies.
+
+    `drop` is scoring.sharp_drop's reading: a sharp fall passes the first check on its own.
+    """
     price, ma50, ma200, atr, rsi = (_number(v) for v in (price, ma50, ma200, atr, rsi))
     ma200_prev, last_close, prior_close = (_number(v) for v in (ma200_prev, last_close, prior_close))
     if None in (price, ma50, ma200, atr, rsi):
@@ -71,12 +84,17 @@ def dip_result(
 
     stretch = ma50 - DIP_STRETCH_ATR * atr
     rsi_ok, stretch_ok = rsi <= DIP_RSI_MAX + _EPS, price <= stretch + _EPS
-    oversold = _check(
-        CHECK_LABELS[0],
-        rsi_ok and stretch_ok,
+    oversold_text = (
         f"RSI {rsi:.1f} {_sign(rsi_ok, '≤')} {DIP_RSI_MAX:g} and price {money(price)} {_sign(stretch_ok, '≤')} "
-        f"{money(stretch)}, the 50-day {money(ma50)} − {DIP_STRETCH_ATR:g} × ATR {money(atr)}",
+        f"{money(stretch)}, the 50-day {money(ma50)} − {DIP_STRETCH_ATR:g} × ATR {money(atr)}"
     )
+    if drop:
+        when = "today" if drop["days_ago"] == 0 else f"{drop['days_ago']} session{'s' * (drop['days_ago'] != 1)} ago"
+        oversold_text = (
+            f"fell {-drop['pct']:.1%} ({-drop['atr_multiple']:.1f} × ATR) in {DIP_DROP_DAYS} sessions, to {when} "
+            f"(needs {DIP_DROP_ATR:g} × ATR or {DIP_DROP_PCT:.0%}) · {oversold_text}"
+        )
+    oversold = _check(CHECK_LABELS[0], bool(drop) or (rsi_ok and stretch_ok), oversold_text)
 
     rising = ma200_prev is not None and ma200 > ma200_prev
     share = price / ma200
@@ -102,21 +120,24 @@ def dip_result(
     bounce = _check(CHECK_LABELS[3], bounced, bounce_text)
 
     points = {
-        "oversold": DIP_POINTS["oversold"] * _clamp01((DIP_RSI_MAX - rsi) / DIP_RSI_FULL),
+        "oversold": DIP_POINTS["oversold"] * max(
+            _clamp01((DIP_RSI_MAX - rsi) / DIP_RSI_FULL),
+            _clamp01((-drop["atr_multiple"] - DIP_DROP_ATR + 1) / DIP_DROP_ATR) if drop else 0.0,
+        ),
         "long_term": DIP_POINTS["long_term"] * _clamp01((share - DIP_MA200_FLOOR) / DIP_MA200_FULL),
         "news": DIP_POINTS["news"] * sentiment / 100,
         "bounce": DIP_POINTS["bounce"] * float(bounced),
     }
     checks = [oversold, long_term, news, bounce]
     reason = " · ".join(
-        [
+        ([f"{drop['pct']:+.0%} in {DIP_DROP_DAYS} days"] if drop else []) + [
             f"RSI {rsi:.0f}",
             f"{price / ma50 - 1:+.0%} vs 50-day",
             f"{share - 1:+.0%} vs 200-day",
             "bounced" if bounced else "no bounce yet",
         ]
     )
-    return DipResult(symbol, all(c["ok"] for c in checks), sum(points.values()), points, checks, reason, rsi)
+    return DipResult(symbol, all(c["ok"] for c in checks), sum(points.values()), points, checks, reason, rsi, drop)
 
 
 def _best_first(results: Iterable[DipResult]) -> list[DipResult]:
@@ -142,6 +163,7 @@ def score_dips(trend: Iterable[TrendResult]) -> list[DipResult]:
             news_word=r.news_word,
             last_close=r.last_close,
             prior_close=r.prior_close,
+            drop=r.drop,
         )
         for r in trend
         if r.status == "ranked"

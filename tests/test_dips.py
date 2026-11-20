@@ -128,3 +128,26 @@ def test_dip_picks_are_the_top_five_qualifiers():
     assert [r.symbol for r in picks] == ["Q6", "Q5", "Q4", "Q3", "Q2"]
     assert [r.score for r in picks] == pytest.approx([60, 59, 58, 57, 56])
     assert dip_result("BIG", **{k: getattr(big, k) for k in DIPX}).score == pytest.approx(95)
+
+
+DROP = {"date": "2026-11-20", "days_ago": 0, "pct": -0.236, "atr_multiple": -4.5}
+
+
+def test_a_sharp_drop_passes_without_being_oversold():
+    r = dipx(rsi=45.0, price=104.0, drop=DROP)
+    assert oks(r) == [True, True, True, True] and r.qualifies is True and r.drop == DROP
+    assert r.checks[0]["label"] == "Sharp drop or oversold"
+    assert r.checks[0]["text"].startswith("fell 23.6% (4.5 × ATR) in 5 sessions, to today (needs 3 × ATR or 12%) · RSI 45.0 >")
+    assert r.points["oversold"] == pytest.approx(40 * 2.5 / 3)
+    assert r.reason.startswith("-24% in 5 days · RSI 45")
+
+
+def test_a_drop_some_sessions_ago_says_when():
+    r = dipx(rsi=45.0, drop=DROP | {"days_ago": 3})
+    assert "to 3 sessions ago" in r.checks[0]["text"]
+    assert dipx(rsi=45.0, drop=DROP | {"days_ago": 1}).checks[0]["text"].count("1 session ago") == 1
+
+
+def test_no_drop_and_not_oversold_fails_the_first_check():
+    r = dipx(rsi=45.0, drop=None)
+    assert oks(r)[0] is False and r.qualifies is False

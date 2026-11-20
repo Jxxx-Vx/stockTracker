@@ -20,6 +20,11 @@ from tracker.config import (
     DAY_POINTS,
     DAY_RANGE_FULL,
     DAY_RVOL_FULL,
+    DIP_ARMED_DAYS,
+    DIP_DROP_ATR,
+    DIP_DROP_DAYS,
+    DIP_DROP_HIGH_DAYS,
+    DIP_DROP_PCT,
     DIP_LOW_DAYS,
     DIP_MA200_LOOKBACK,
     DIP_MA_DAYS,
@@ -27,6 +32,7 @@ from tracker.config import (
     EARNINGS_FLAG_DAYS,
     EXTENDED_ABOVE_MA50,
     FALLBACK_RVOL_DAYS,
+    HIGH_52W_DAYS,
     ON_DECK_LOW_DAYS,
     RET_3M_DAYS,
     RET_6M_DAYS,
@@ -83,6 +89,12 @@ class TrendResult:
     low_10d: float | None = None  # lowest low of the last DIP_LOW_DAYS bars, today's included
     last_close: float | None = None  # the last completed close (dated before today)
     prior_close: float | None = None  # the completed close before that
+    # Rebound and discount inputs, all None unless ranked. Highs are dividend-adjusted like the closes.
+    drop: dict | None = None  # the sharpest DIP_DROP_DAYS-day fall in the last DIP_ARMED_DAYS sessions (sharp_drop)
+    drop_high: float | None = None  # the highest high in the DIP_DROP_HIGH_DAYS bars up to the 10-day low's bar
+    high_52w: float | None = None  # the highest high of the last HIGH_52W_DAYS bars
+    high_all: float | None = None  # the highest high in the price history the app holds (5 years)
+    high_all_date: str | None = None
 
 
 def trend_checks(price: float, ma50: float, ma200: float) -> list[tuple[str, float, float]]:
@@ -269,7 +281,74 @@ def _trend_result(
         low_10d=_finite(frame["low"].dropna().iloc[-DIP_LOW_DAYS:].min()),
         last_close=float(completed.iloc[-1]) if len(completed) >= 2 else None,
         prior_close=float(completed.iloc[-2]) if len(completed) >= 2 else None,
+        drop=sharp_drop(frame),
+        drop_high=drop_high(frame),
+        **highs(frame),
     )
+
+
+def _adjusted_highs(frame: pd.DataFrame) -> pd.Series:
+    """Each bar's high on the adjusted-close scale (high × adj_close / close), so it compares with the price."""
+    ratio = (frame["adj_close"] / frame["close"]).where(frame["close"] > 0)
+    return (frame["high"] * ratio.fillna(1.0)).dropna()
+
+
+def highs(frame: pd.DataFrame) -> dict:
+    """The 52-week high (the last HIGH_52W_DAYS bars, or all of them when there are fewer) and the highest high in
+    the history held, with its date; None where there are no highs."""
+    adjusted = _adjusted_highs(frame)
+    if adjusted.empty:
+        return {"high_52w": None, "high_all": None, "high_all_date": None}
+    return {
+        "high_52w": _finite(adjusted.iloc[-HIGH_52W_DAYS:].max()),
+        "high_all": _finite(adjusted.max()),
+        "high_all_date": adjusted.idxmax().date().isoformat(),
+    }
+
+
+def _true_range(frame: pd.DataFrame) -> pd.Series:
+    prev_close = frame["close"].shift(1)
+    return pd.concat(
+        [frame["high"] - frame["low"], (frame["high"] - prev_close).abs(), (frame["low"] - prev_close).abs()], axis=1
+    ).max(axis=1)
+
+
+def sharp_drop(frame: pd.DataFrame) -> dict | None:
+    """The rebound plan's trigger: the sharpest DIP_DROP_DAYS-day fall among the last DIP_ARMED_DAYS + 1 bars
+    (today's included) that is DIP_DROP_ATR typical day's ranges or DIP_DROP_PCT or more.
+
+    Each bar's fall is its close against the close DIP_DROP_DAYS bars before, over the ATR(14) of that bar.
+    Returns {"date", "days_ago", "pct", "atr_multiple"} (days_ago 0 is the latest bar), or None when none qualifies.
+    """
+    bars = frame.dropna(subset=["high", "low", "close"])
+    if len(bars) < DIP_DROP_DAYS + 15:
+        return None
+    atr = _true_range(bars).rolling(14).mean()
+    closes = bars["close"]
+    fall = closes - closes.shift(DIP_DROP_DAYS)
+    pct = closes / closes.shift(DIP_DROP_DAYS) - 1
+    found = None
+    for back in range(min(DIP_ARMED_DAYS + 1, len(bars))):
+        i = len(bars) - 1 - back
+        a, f, r = atr.iloc[i], fall.iloc[i], pct.iloc[i]
+        if not (math.isfinite(a) and math.isfinite(f) and math.isfinite(r)) or a <= 0:
+            continue
+        multiple = f / a
+        if (multiple <= -DIP_DROP_ATR or r <= -DIP_DROP_PCT) and (found is None or multiple < found["atr_multiple"]):
+            found = {"date": bars.index[i].date().isoformat(), "days_ago": back, "pct": float(r),
+                     "atr_multiple": float(multiple)}
+    return found
+
+
+def drop_high(frame: pd.DataFrame) -> float | None:
+    """Where the latest fall started: the highest high of the DIP_DROP_HIGH_DAYS bars up to and including the bar
+    that made the DIP_LOW_DAYS-day low (raw prices, like that low)."""
+    bars = frame.dropna(subset=["high", "low"])
+    if len(bars) < DIP_LOW_DAYS:
+        return None
+    lows = bars["low"].iloc[-DIP_LOW_DAYS:]
+    at = bars.index.get_loc(lows.idxmin())
+    return _finite(bars["high"].iloc[max(0, at - DIP_DROP_HIGH_DAYS + 1): at + 1].max())
 
 
 def score_trend(

@@ -10,10 +10,13 @@ from tracker.market import ET, PT
 from tracker.plans import (
     Plan,
     actionable_picks,
+    choose_plan,
     day_badge,
     day_levels,
     day_plan,
     dip_plan,
+    discount_plan,
+    discount_quality,
     is_actionable,
     money,
     regular_bars,
@@ -401,11 +404,13 @@ def test_dip_plan_worked_example():
 
 
 def test_dip_plan_skip():
-    p = dip_plan("DIPX", day_high=100.0, low_10d=97.1, atr=4.0, ma20=107.1)
-    assert p.status == "skip" and round(p.reward_risk, 2) == 1.4
-    assert p.headline == "Skip: poor reward vs risk" and p.line == "Skip: poor reward vs risk (1.40)"
-    assert p.entry == pytest.approx(100.1) and p.stop == pytest.approx(95.1) and p.target == pytest.approx(107.1)
-    assert p.rule.endswith("Reward:risk is 1.40, under the 1.5 minimum, so skip.")
+    # the rebound upgrade lowered the minimum from 1.5 to 1.25 (the backtest's choice): 1.40 now passes
+    assert dip_plan("DIPX", day_high=100.0, low_10d=97.1, atr=4.0, ma20=107.1).status == "ok"
+    p = dip_plan("DIPX", day_high=100.0, low_10d=97.1, atr=4.0, ma20=106.1)
+    assert p.status == "skip" and round(p.reward_risk, 2) == 1.2
+    assert p.headline == "Skip: poor reward vs risk" and p.line == "Skip: poor reward vs risk (1.20)"
+    assert p.entry == pytest.approx(100.1) and p.stop == pytest.approx(95.1) and p.target == pytest.approx(106.1)
+    assert p.rule.endswith("Reward:risk is 1.20, under the 1.25 minimum, so skip.")
 
 
 def test_dip_plan_no_room_to_the_20_day():
@@ -426,3 +431,105 @@ def test_dip_plan_missing_input():
 def test_dip_plan_stop_not_below_the_entry_is_no_plan():
     p = dip_plan("DIPX", day_high=100.0, low_10d=101.0, atr=0.0, ma20=110.1)
     assert p.status == "no_plan" and p.headline == "No valid plan" and "would not be below the entry" in p.rule
+
+
+def test_dip_plan_targets_half_the_fall_back_up():
+    p = dip_plan("DIPX", day_high=100.0, low_10d=97.1, atr=4.0, ma20=101.0, drop_high=125.1)
+    assert p.status == "ok" and p.target == pytest.approx(111.1) and p.reward_risk == pytest.approx(2.2)
+    assert p.inputs["drop_high"] == 125.1
+    assert "Target $111.10, 50% of the fall back up from the 10-day low ($97.10) to where it started ($125.10)" in p.rule
+    assert p.line == "Dip buy above $100.10 · stop $95.10 · target $111.10"
+
+
+def test_dip_plan_without_a_usable_drop_high_targets_the_20_day():
+    for high in (None, float("nan"), 90.0):
+        p = dip_plan("DIPX", day_high=100.0, low_10d=97.1, atr=4.0, ma20=110.1, drop_high=high)
+        assert p.target == pytest.approx(110.1) and "drop_high" not in p.inputs
+
+
+def test_dip_plan_retrace_with_no_room_says_so():
+    p = dip_plan("DIPX", day_high=100.0, low_10d=97.1, atr=4.0, ma20=101.0, drop_high=101.0)
+    assert p.status == "skip" and p.line == "Skip: no room up to $99.05"
+
+
+# --- Discount ladders ---------------------------------------------------------------------------
+
+
+def test_discount_ladder_one_tranche_now():
+    p = discount_plan("DISC", price=75.0, high_52w=100.0, atr=3.0, quality=(True, "quality 90"))
+    assert (p.style, p.kind, p.status, p.order) == ("discount", "discount", "ok", "market")
+    assert [(t["n"], t["level"], t["now"]) for t in p.ladder] == [(1, 80.0, True), (2, 70.0, False), (3, 60.0, False)]
+    # planned average (75 + 70 + 60) / 3 = 68.33; the stop 25% under it; sell half halfway back to 100
+    assert p.inputs["average"] == pytest.approx(68.3333, abs=1e-4)
+    assert p.stop == pytest.approx(51.25) and p.target == pytest.approx(84.1667, abs=1e-4)
+    assert p.entry == 75.0 and p.risk_pct == pytest.approx(0.25) and p.reward_risk == pytest.approx(0.927, abs=0.001)
+    assert p.headline == "Discount buy: 1st tranche now, more at $70.00 and $60.00"
+    assert p.line == "Discount buy: 1st tranche now, more at $70.00 and $60.00 · stop $51.25 · sell half at $84.17"
+    for words in ("25% under its 52-week high ($100.00), and quality 90", "$80.00 (20% under), $70.00 (30% under), "
+                  "$60.00 (40% under)", "the first is above the price ($75.00)", "trails 3.5 typical day's ranges",
+                  "after 252 trading days"):
+        assert words in p.rule
+    json.dumps(asdict(p), allow_nan=False)
+
+
+def test_discount_ladder_two_and_three_tranches_now():
+    two = discount_plan("DISC", price=65.0, high_52w=100.0, atr=3.0)
+    assert two.headline == "Discount buy: 2 tranches now, the last at $60.00"
+    assert [t["now"] for t in two.ladder] == [True, True, False]
+    three = discount_plan("DISC", price=50.0, high_52w=100.0, atr=3.0)
+    assert three.headline == "Discount buy: all 3 tranches now" and three.stop == pytest.approx(37.5)
+
+
+def test_discount_names_the_all_time_high_when_higher():
+    p = discount_plan("DISC", price=75.0, high_52w=100.0, atr=3.0, high_all=180.0)
+    assert p.inputs["high_all"] == 180.0 and "highest price in the history held is $180.00" in p.rule
+
+
+def test_discount_no_buy_cases():
+    near = discount_plan("DISC", price=85.0, high_52w=100.0, atr=3.0)
+    assert near.status == "no_buy" and near.headline == "No discount yet: first buy at $80.00" and near.stop is None
+    knife = discount_plan("DISC", price=35.0, high_52w=100.0, atr=3.0)
+    assert knife.status == "no_buy" and knife.headline == "No buy: 65% under its high, a falling knife"
+    assert "back above $40.00" in knife.rule
+    weak = discount_plan("DISC", price=70.0, high_52w=100.0, atr=3.0, quality=(False, "quality is 33, under 60"))
+    assert weak.status == "no_buy" and weak.headline == "No discount buy: fails the quality check"
+    assert weak.rule == "30% under its 52-week high ($100.00), but quality is 33, under 60, so no discount ladder."
+    assert discount_plan("DISC", price=70.0, high_52w=float("nan"), atr=3.0).status == "no_plan"
+
+
+def best_with(**scores):
+    return {"total": scores.pop("total", 60.0),
+            "components": [{"key": key, "score": score} for key, score in scores.items()]}
+
+
+def test_discount_quality_gate():
+    assert discount_quality("stock", best_with(quality=100, analysts=87), {"profit_margin": 0.31}) == (
+        True, "quality 100, profit margin 31%, analysts 87")
+    assert discount_quality("stock", best_with(quality=33, analysts=85), {"profit_margin": 0.26}) == (
+        False, "quality is 33, under 60")
+    assert discount_quality("stock", best_with(quality=67, analysts=55), {"profit_margin": -0.2}) == (
+        False, "it loses money (profit margin -20%)")
+    assert discount_quality("stock", best_with(quality=80, analysts=None), {})[0] is True  # no coverage: not judged
+    assert discount_quality("stock", best_with(quality=80, analysts=40), {})[1] == "analysts score 40, under 50"
+    assert discount_quality("stock", best_with(), {}) == (False, "there is no quality data")
+    assert discount_quality("etf", best_with(total=39.4), {}) == (
+        False, "as an ETF with no fundamentals, its Best buys score is 39 (< 50)")
+    assert discount_quality("etf", best_with(total=55), {})[0] is True
+    assert discount_quality("etf", None, {})[0] is False
+
+
+TREND_INPUTS = dict(price=110, ma50=100, ma200=90, atr=4, low_20d=95)
+
+
+def test_choose_plan_prefers_trend_then_dip_then_discount():
+    ok_trend = trend_plan("X", "Uptrend", **TREND_INPUTS)
+    no_buy = trend_plan("X", "Downtrend", **TREND_INPUTS)
+    dip = dip_plan("X", day_high=100.0, low_10d=97.1, atr=4.0, ma20=110.1)
+    disc = discount_plan("X", price=75.0, high_52w=100.0, atr=3.0)
+    assert choose_plan({"trend": ok_trend, "dip": dip, "discount": disc}) == {
+        "style": "trend", "alternates": ["dip", "discount"]}
+    assert choose_plan({"trend": no_buy, "dip": dip, "discount": disc}) == {"style": "dip", "alternates": ["discount"]}
+    assert choose_plan({"trend": no_buy, "dip": None, "discount": disc}) == {"style": "discount", "alternates": []}
+    weak = discount_plan("X", price=75.0, high_52w=100.0, atr=3.0, quality=(False, "no"))
+    assert choose_plan({"trend": no_buy, "discount": weak}) == {"style": "trend", "alternates": []}
+    assert choose_plan({}) == {"style": None, "alternates": []}

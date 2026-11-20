@@ -70,8 +70,31 @@ RSI_DAYS = 14; DIP_RSI_MAX = 35; DIP_RSI_FULL = 20; DIP_STRETCH_ATR = 1.5
 DIP_MA200_LOOKBACK = 20; DIP_MA200_FLOOR = 0.85; DIP_MA200_FULL = 0.15
 DIP_POINTS = {"oversold": 40, "long_term": 30, "news": 15, "bounce": 15}
 DIP_PICKS = 5; DIP_MA_DAYS = 20; DIP_LOW_DAYS = 10
-DIP_ENTRY_FACTOR = 1.001; DIP_STOP_ATR = 0.5; DIP_MIN_REWARD_RISK = 1.5; DIP_TIME_STOP_DAYS = 10
+DIP_ENTRY_FACTOR = 1.001; DIP_STOP_ATR = 0.5; DIP_TIME_STOP_DAYS = 10
 DIP_RISK_FRACTION = 0.075   # the Rules account's dip buys: half the shared 15% (Task 20)
+# The rebound upgrade of the dip plan (scripts/backtest_plans.py chose these; README "Trade plans"): a sharp fall
+# arms it for DIP_ARMED_DAYS sessions, the target is a share of the fall back up, and a plan needs this reward:risk.
+DIP_DROP_DAYS = 5; DIP_DROP_ATR = 3.0; DIP_DROP_PCT = 0.12; DIP_ARMED_DAYS = 5
+DIP_RETRACE = 0.5; DIP_DROP_HIGH_DAYS = 10
+DIP_MIN_REWARD_RISK = 1.25
+
+# Discount ladders (tracker/plans.py discount_plan): quality names well off their 52-week high, bought in three
+# equal tranches, with one wide stop under the planned average cost. Backtested in scripts/backtest_plans.py.
+HIGH_52W_DAYS = 252
+DISCOUNT_LEVELS = (0.20, 0.30, 0.40)       # the tranches, below the 52-week high; the first is the eligibility line
+DISCOUNT_MAX_DEPTH = 0.60                  # deeper than this below the high: a falling knife, no ladder
+DISCOUNT_STOP = 0.25                       # the stop, under the planned average cost
+DISCOUNT_TAKE_PART_AT = 0.5                # sell part this share of the way from the average back to the high
+DISCOUNT_PART_SOLD = 0.5                   # ... this share of each tranche; the stop then rises to the entry
+DISCOUNT_TRAIL_ATR = 3.5                   # the rest trails this many ATRs under the highest close since
+DISCOUNT_TIME_STOP_DAYS = 252              # a long horizon: sold at the close after a year
+DISCOUNT_COOLDOWN_DAYS = 20                # no new ladder in a name for this many sessions after one ends
+DISCOUNT_NAME_CAP = 0.25                   # at most this share of equity in one name, across its tranches
+DISCOUNT_RISK_FRACTION = 0.15              # the whole ladder's risk budget before the market's scaling, in thirds
+DISCOUNT_MIN_QUALITY = 60                  # Best buys Quality part, 0-100
+DISCOUNT_MIN_ANALYSTS = 50                 # Best buys Analysts part, when there is coverage
+DISCOUNT_ETF_MIN_BEST = 50                 # an ETF has no fundamentals: its Best buys total instead
+DISCOUNT_PICKS = 5
 
 # Regime sizing (tracker/regime.py), for the Rules account and the regime-aware Traders personas; Claude's orders
 # keep their own sizing. The risk per trade is the base risk × the mood's factor × the ticker's volatility factor.

@@ -5,6 +5,9 @@ import pytest
 from tests.series import daily_frame
 from tracker.config import Ticker
 from tracker.scoring import (
+    drop_high,
+    highs,
+    sharp_drop,
     TrendResult,
     momentum_percentiles,
     momentum_ranks,
@@ -311,3 +314,41 @@ def test_unranked_rows_have_no_dip_inputs():
     daily = {"YOUNG": daily_frame(rising(0.003, bars=150)), "LEV": daily_frame(rising(0.003))}
     for r in score_trend(tickers, daily, {}, {}, TODAY):
         assert (r.rsi, r.ma20, r.ma200_prev, r.low_10d, r.last_close, r.prior_close) == (None,) * 6
+
+
+# --- Rebound and discount inputs ------------------------------------------------------------------
+
+
+def test_highs_are_the_52_week_and_the_highest_held():
+    closes = [150.0] + [100.0] * 260 + [120.0] * 20 + [90.0]
+    (r,) = score_trend([ticker("HI")], {"HI": daily_frame(closes)}, {}, {}, TODAY)
+    assert r.high_52w == pytest.approx(121.2)  # 120 × 1.01, inside the last 252 bars
+    assert r.high_all == pytest.approx(151.5) and r.high_all_date == daily_frame(closes).index[0].date().isoformat()
+
+
+def test_highs_use_the_adjusted_scale():
+    frame = daily_frame([100.0] * 230)
+    frame["adj_close"] = frame["close"] * 0.9  # a dividend-adjusted history
+    assert highs(frame)["high_52w"] == pytest.approx(101.0 * 0.9)
+
+
+def test_sharp_drop_by_atr_or_percent():
+    flat = [100.0] * 30
+    assert sharp_drop(daily_frame(flat)) is None
+    # a 2% range is ATR $2: a fall of $8 in five days is 4 ATRs (8%, under the 12% line)
+    found = sharp_drop(daily_frame(flat + [98.0, 96.0, 94.0, 93.0, 92.0]))
+    assert found["days_ago"] == 0 and found["pct"] == pytest.approx(-0.08) and found["atr_multiple"] < -3
+    # a slow 13% slide on a wide range still counts by percent
+    wide = daily_frame(flat + [97.0, 94.0, 91.0, 89.0, 87.0], spread=0.30)
+    assert sharp_drop(wide)["pct"] == pytest.approx(-0.13)
+
+
+def test_sharp_drop_stays_armed_for_five_sessions():
+    fall = [100.0] * 30 + [96.0, 92.0, 88.0, 85.0, 84.0]
+    assert sharp_drop(daily_frame(fall + [85.0] * 5))["days_ago"] == 5
+    assert sharp_drop(daily_frame(fall + [85.0] * 6 + [86.0] * 10)) is None
+
+
+def test_drop_high_is_where_the_fall_started():
+    closes = [100.0] * 30 + [110.0, 108.0, 104.0, 99.0, 95.0, 96.0]
+    assert drop_high(daily_frame(closes)) == pytest.approx(111.1)  # the 110 bar's high, before the 95 low

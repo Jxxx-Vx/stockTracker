@@ -1,4 +1,9 @@
-"""Rule-based trade plans (A9, dips A21) and which day trades are actionable picks (A10). Pure functions."""
+"""Rule-based trade plans and which day trades are actionable picks (A10). Pure functions.
+
+Four kinds: day plans (A9), trend plans for uptrends and names near the 200-day (A9), dip plans that buy the
+rebound after a sharp fall (A21, upgraded), and discount ladders for quality names well off their 52-week high.
+choose_plan picks the one that fits a ranked name best.
+"""
 
 import math
 from collections.abc import Collection, Iterable, Mapping
@@ -14,8 +19,19 @@ from tracker.config import (
     DIP_LOW_DAYS,
     DIP_MA_DAYS,
     DIP_MIN_REWARD_RISK,
+    DIP_RETRACE,
     DIP_STOP_ATR,
     DIP_TIME_STOP_DAYS,
+    DISCOUNT_ETF_MIN_BEST,
+    DISCOUNT_LEVELS,
+    DISCOUNT_MAX_DEPTH,
+    DISCOUNT_MIN_ANALYSTS,
+    DISCOUNT_MIN_QUALITY,
+    DISCOUNT_PART_SOLD,
+    DISCOUNT_STOP,
+    DISCOUNT_TAKE_PART_AT,
+    DISCOUNT_TIME_STOP_DAYS,
+    DISCOUNT_TRAIL_ATR,
     ON_DECK_LOW_DAYS,
     ON_DECK_MAX_RISK,
     ON_DECK_TRIGGER_FACTOR,
@@ -66,13 +82,14 @@ DIP_INPUT_WORDS = {
     "atr": "the typical day's range",
     "ma20": f"the {DIP_MA_DAYS}-day average",
 }
+DISCOUNT_INPUT_WORDS = {"price": "the price", "high_52w": "the 52-week high", "atr": "the typical day's range"}
 
 
 @dataclass
 class Plan:
     symbol: str
-    style: Literal["day", "trend", "dip"]
-    kind: Literal["up", "down", "sideways", "buy_now", "buy_zone", "on_deck", "dip", "none"]
+    style: Literal["day", "trend", "dip", "discount"]
+    kind: Literal["up", "down", "sideways", "buy_now", "buy_zone", "on_deck", "dip", "discount", "none"]
     status: Literal["ok", "skip", "wait", "no_plan", "no_buy"]
     order: Literal["market", "limit", "trigger", "close_above"] | None = None
     entry: float | None = None
@@ -85,6 +102,7 @@ class Plan:
     rule: str = ""  # the rule in words
     inputs: dict = field(default_factory=dict)  # the numbers the rule used
     for_next_session: bool = False
+    ladder: list[dict] | None = None  # a discount plan's tranches: {"n", "below", "level", "now"}
 
 
 def money(value: float) -> str:
@@ -417,10 +435,14 @@ def _session_plan(
 # --- Dip plans (A21) ------------------------------------------------------------
 
 
-def dip_plan(symbol: str, *, day_high: float, low_10d: float, atr: float, ma20: float) -> Plan:
-    """A21's dip-buy plan: a trigger just above today's high, a stop under the 10-day low, the 20-day as target.
+def dip_plan(
+    symbol: str, *, day_high: float, low_10d: float, atr: float, ma20: float, drop_high: float | None = None
+) -> Plan:
+    """The dip (rebound) plan: a trigger just above today's high, a stop under the 10-day low, and a target
+    DIP_RETRACE of the fall back up, from the 10-day low to `drop_high` where the fall started (the 20-day average
+    when there is no such high).
 
-    No plan when any input is missing or not finite; a skip when the 20-day leaves too little reward for the risk.
+    No plan when any input is missing or not finite; a skip when the target leaves too little reward for the risk.
     """
     inputs = {"day_high": day_high, "low_10d": low_10d, "atr": atr, "ma20": ma20}
     if rule := _missing_rule(inputs, DIP_INPUT_WORDS):
@@ -428,7 +450,18 @@ def dip_plan(symbol: str, *, day_high: float, low_10d: float, atr: float, ma20: 
     inputs = {name: float(value) for name, value in inputs.items()} | {"time_stop_days": DIP_TIME_STOP_DAYS}
     entry = day_high * DIP_ENTRY_FACTOR
     stop = low_10d - DIP_STOP_ATR * atr
-    target = float(ma20)
+    if drop_high is not None and math.isfinite(drop_high) and drop_high > low_10d:
+        inputs["drop_high"] = float(drop_high)
+        target = float(low_10d + DIP_RETRACE * (drop_high - low_10d))
+        target_words = (
+            f"Target {money(target)}, {DIP_RETRACE:.0%} of the fall back up from the {DIP_LOW_DAYS}-day low "
+            f"({money(low_10d)}) to where it started ({money(drop_high)})."
+        )
+        room = f"Skip: no room up to {money(target)}"
+    else:
+        target = float(ma20)
+        target_words = f"Target the {DIP_MA_DAYS}-day average ({money(target)}), the usual snap-back level."
+        room = f"Skip: no room up to the {DIP_MA_DAYS}-day ({money(target)})"
     if stop >= entry:
         rule = f"The stop ({money(stop)}) would not be below the entry ({money(entry)}), so there is no valid plan."
         return _no_plan(symbol, "dip", rule, inputs, "dip")
@@ -436,15 +469,13 @@ def dip_plan(symbol: str, *, day_high: float, low_10d: float, atr: float, ma20: 
     rule = (
         f"Buy on a move above {money(entry)}, today's high ({money(day_high)}) × {DIP_ENTRY_FACTOR:g}, as confirmation "
         f"of the bounce. Stop at {money(stop)}, the {DIP_LOW_DAYS}-day low ({money(low_10d)}) less "
-        f"{_day_ranges(DIP_STOP_ATR)} ({money(atr)}). Target the {DIP_MA_DAYS}-day average ({money(target)}), the "
-        f"usual snap-back level. Sell at the close after {DIP_TIME_STOP_DAYS} trading days if neither the stop nor "
-        "the target has hit."
+        f"{_day_ranges(DIP_STOP_ATR)} ({money(atr)}). {target_words} Sell at the close after {DIP_TIME_STOP_DAYS} "
+        "trading days if neither the stop nor the target has hit."
     )
     reward_risk = (target - entry) / (entry - stop)
     if target <= entry:
-        status, headline = "skip", POOR_REWARD
-        line = f"Skip: no room up to the {DIP_MA_DAYS}-day ({money(target)})"
-        rule += f" The {DIP_MA_DAYS}-day average is not above the entry, so there is no room to the target: skip."
+        status, headline, line = "skip", POOR_REWARD, room
+        rule += " The target is not above the entry, so there is no room: skip."
     elif reward_risk < DIP_MIN_REWARD_RISK - _EPS:
         status, headline, line = "skip", POOR_REWARD, f"{POOR_REWARD} ({reward_risk:.2f})"
         rule += f" Reward:risk is {reward_risk:.2f}, under the {DIP_MIN_REWARD_RISK:g} minimum, so skip."
@@ -466,6 +497,185 @@ def dip_plan(symbol: str, *, day_high: float, low_10d: float, atr: float, ma20: 
         rule=rule,
         inputs=inputs,
     )
+
+
+# --- Discount ladders -----------------------------------------------------------
+
+
+def _part(best: Mapping | None, key: str) -> float | None:
+    """A Best buys part's 0-100 score; None when it has none."""
+    for part in (best or {}).get("components") or []:
+        if part.get("key") == key:
+            score = part.get("score")
+            ok = isinstance(score, int | float) and not isinstance(score, bool) and math.isfinite(score)
+            return float(score) if ok else None
+    return None
+
+
+def discount_quality(kind: str, best: Mapping | None, fundamentals: Mapping | None) -> tuple[bool, str]:
+    """The discount ladder's quality gate, from what Best buys already worked out: (passes, the reason in words).
+
+    A stock needs a Quality part of DISCOUNT_MIN_QUALITY or more, a positive profit margin when Yahoo gives one,
+    and (when analysts cover it) an Analysts part of DISCOUNT_MIN_ANALYSTS or more. An ETF has no fundamentals, so
+    it needs a Best buys total of DISCOUNT_ETF_MIN_BEST or more.
+    """
+    if kind != "stock":
+        total = (best or {}).get("total")
+        if isinstance(total, bool) or not isinstance(total, int | float) or not math.isfinite(total):
+            return False, "there is no Best buys score to judge it by"
+        ok = total >= DISCOUNT_ETF_MIN_BEST - _EPS
+        return ok, f"as an ETF with no fundamentals, its Best buys score is {total:.0f} ({'≥' if ok else '<'} " \
+                   f"{DISCOUNT_ETF_MIN_BEST})"
+    quality, analysts = _part(best, "quality"), _part(best, "analysts")
+    margin = (fundamentals or {}).get("profit_margin")
+    problems, good = [], []
+    if quality is None:
+        problems.append("there is no quality data")
+    elif quality < DISCOUNT_MIN_QUALITY - _EPS:
+        problems.append(f"quality is {quality:.0f}, under {DISCOUNT_MIN_QUALITY}")
+    else:
+        good.append(f"quality {quality:.0f}")
+    if isinstance(margin, int | float) and not isinstance(margin, bool) and math.isfinite(margin):
+        if margin <= 0:
+            problems.append(f"it loses money (profit margin {margin:.0%})")
+        else:
+            good.append(f"profit margin {margin:.0%}")
+    if analysts is not None:
+        if analysts < DISCOUNT_MIN_ANALYSTS - _EPS:
+            problems.append(f"analysts score {analysts:.0f}, under {DISCOUNT_MIN_ANALYSTS}")
+        else:
+            good.append(f"analysts {analysts:.0f}")
+    if problems:
+        return False, " and ".join(problems)
+    return True, ", ".join(good)
+
+
+def _upper(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def discount_plan(
+    symbol: str,
+    *,
+    price: float,
+    high_52w: float,
+    atr: float,
+    quality: tuple[bool, str] = (True, "quality not checked"),
+    high_all: float | None = None,
+) -> Plan:
+    """A discount ladder: three equal tranches at DISCOUNT_LEVELS under the 52-week high. A tranche whose level is
+    at or above the price is buyable now (at market); the rest wait as limits at their levels. One stop for all of
+    them, DISCOUNT_STOP under the planned average cost (the levels, with the price for those already passed). Sell
+    DISCOUNT_PART_SOLD at DISCOUNT_TAKE_PART_AT of the way from that average back to the high, then the stop rises
+    to the entry and the rest trails DISCOUNT_TRAIL_ATR ATRs under the highest close.
+
+    "No buy" when the price is less than the first level under the high, deeper than DISCOUNT_MAX_DEPTH (a falling
+    knife), or when `quality` (discount_quality) fails; no plan when an input is missing.
+    """
+    inputs = {"price": price, "high_52w": high_52w, "atr": atr}
+    if rule := _missing_rule(inputs, DISCOUNT_INPUT_WORDS):
+        return _no_plan(symbol, "discount", rule, inputs)
+    inputs = {name: float(value) for name, value in inputs.items()}
+    if high_all is not None and math.isfinite(high_all):
+        inputs["high_all"] = float(high_all)
+    depth = 1 - price / high_52w
+    inputs |= {"depth": depth, "time_stop_days": DISCOUNT_TIME_STOP_DAYS}
+    ladder = [
+        {"n": n, "below": below, "level": float((1 - below) * high_52w), "now": bool((1 - below) * high_52w >= price)}
+        for n, below in enumerate(DISCOUNT_LEVELS, start=1)
+    ]
+    first = ladder[0]["level"]
+    off = f"{depth:.0%} under its 52-week high ({money(high_52w)})"
+    quality_ok, quality_words = quality
+    if depth < DISCOUNT_LEVELS[0] - _EPS:
+        headline = f"No discount yet: first buy at {money(first)}"
+        rule = (
+            f"Only {max(depth, 0.0):.0%} under its 52-week high ({money(high_52w)}). A discount ladder starts "
+            f"{DISCOUNT_LEVELS[0]:.0%} under it, at {money(first)}."
+        )
+        return _discount_no_buy(symbol, headline, rule, inputs, ladder)
+    if depth > DISCOUNT_MAX_DEPTH + _EPS:
+        headline = f"No buy: {depth:.0%} under its high, a falling knife"
+        rule = (
+            f"{_upper(off)}: deeper than {DISCOUNT_MAX_DEPTH:.0%} is treated as a falling knife, so no discount ladder. "
+            f"It becomes a candidate again back above {money((1 - DISCOUNT_MAX_DEPTH) * high_52w)}."
+        )
+        return _discount_no_buy(symbol, headline, rule, inputs, ladder)
+    if not quality_ok:
+        headline = "No discount buy: fails the quality check"
+        rule = f"{_upper(off)}, but {quality_words}, so no discount ladder."
+        return _discount_no_buy(symbol, headline, rule, inputs, ladder)
+
+    average = sum(min(t["level"], price) for t in ladder) / len(ladder)
+    stop = float((1 - DISCOUNT_STOP) * average)
+    target = float(average + DISCOUNT_TAKE_PART_AT * (high_52w - average))
+    now = [t for t in ladder if t["now"]]
+    later = [t for t in ladder if not t["now"]]
+    if not later:
+        headline = f"Discount buy: all {len(ladder)} tranches now"
+        buyable = f"all three are above the price ({money(price)}), so buyable now"
+    elif len(now) == 1:
+        headline = f"Discount buy: 1st tranche now, more at {' and '.join(money(t['level']) for t in later)}"
+        buyable = f"the first is above the price ({money(price)}), so buyable now"
+    else:
+        headline = f"Discount buy: {len(now)} tranches now, the last at {money(later[0]['level'])}"
+        buyable = f"{len(now)} are above the price ({money(price)}), so buyable now"
+    levels = ", ".join(f"{money(t['level'])} ({t['below']:.0%} under)" for t in ladder)
+    inputs |= {"average": average, "quality": quality_words}
+    rule = (
+        f"{_upper(off)}, and {quality_words}. Buy in three equal tranches at {levels}; {buyable}. One stop for all of "
+        f"them at {money(stop)}, {DISCOUNT_STOP:.0%} under the planned average cost ({money(average)}). Sell "
+        f"{DISCOUNT_PART_SOLD:.0%} at {money(target)}, {DISCOUNT_TAKE_PART_AT:.0%} of the way back to the high; then "
+        f"the stop rises to the entry and the rest trails {DISCOUNT_TRAIL_ATR:g} typical day's ranges ({money(atr)}) "
+        f"under the highest close. Sold after {DISCOUNT_TIME_STOP_DAYS} trading days at the latest."
+    )
+    if high_all is not None and math.isfinite(high_all) and high_all > high_52w * (1 + 1e-6):
+        rule += f" Its highest price in the history held is {money(high_all)}."
+    return Plan(
+        symbol,
+        "discount",
+        "discount",
+        "ok",
+        order="market",
+        entry=float(price),
+        stop=stop,
+        target=target,
+        risk_pct=(average - stop) / average,
+        reward_risk=(target - average) / (average - stop),
+        headline=headline,
+        line=f"{headline} · stop {money(stop)} · sell half at {money(target)}",
+        rule=rule,
+        inputs=inputs,
+        ladder=ladder,
+    )
+
+
+def _discount_no_buy(symbol: str, headline: str, rule: str, inputs: dict, ladder: list[dict]) -> Plan:
+    return Plan(
+        symbol, "discount", "discount", "no_buy", headline=headline, line=headline, rule=rule, inputs=inputs,
+        ladder=ladder,
+    )
+
+
+# --- The plan that fits best ----------------------------------------------------
+
+PLAN_STYLES = ("trend", "dip", "discount")  # choose_plan's order of preference among plans that are "ok"
+
+
+def choose_plan(plans: Mapping[str, Plan | None]) -> dict:
+    """The plan that fits a ranked name best, from its plans by style ("trend", "dip", "discount"), and the others
+    worth listing beside it.
+
+    An "ok" plan wins, in PLAN_STYLES order: a trend buy (uptrend, pullback or on-deck trigger), then a dip
+    (rebound) buy, then a discount ladder. With none, the trend plan stands: its "No buy" or "Wait" says what would
+    change it. Alternates are the other plans that are "ok" or "wait". Returns {"style", "alternates"}; style is
+    None when there is no plan at all.
+    """
+    present = {style: plan for style, plan in plans.items() if plan is not None}
+    ok = [style for style in PLAN_STYLES if style in present and present[style].status == "ok"]
+    style = ok[0] if ok else next((s for s in PLAN_STYLES if s in present), None)
+    alternates = [s for s in PLAN_STYLES if s != style and s in present and present[s].status in ("ok", "wait")]
+    return {"style": style, "alternates": alternates}
 
 
 # --- Actionable day picks (A10) -------------------------------------------------
