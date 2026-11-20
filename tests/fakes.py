@@ -1,5 +1,6 @@
 """Offline stand-ins for Yahoo and the news feeds, shaped like the real thing."""
 
+from collections.abc import Collection
 from datetime import date, datetime, time, timedelta, timezone
 from functools import partial
 from pathlib import Path
@@ -33,6 +34,10 @@ def _daily_closes(symbol: str, days: pd.DatetimeIndex) -> pd.Series | None:
     elif symbol == "NEWCO":
         closes = np.full(count, np.nan)
         closes[-30:] = 80.0
+    elif symbol in ("SPY", "QQQ"):
+        closes = 100 * 1.001 ** np.arange(count)
+    elif symbol == "^VIX":
+        closes = np.full(count, 15.0)
     else:
         return None
     return pd.Series(closes, index=days)
@@ -70,12 +75,14 @@ def _intraday(symbol: str, closes: pd.Series, today: date) -> pd.DataFrame:
     return pd.concat(frames)
 
 
-def fake_download(symbols: list[str], period: str, interval: str, prepost: bool, *, today: date) -> pd.DataFrame:
-    """Prices in yfinance's `group_by="ticker"` layout: MultiIndex columns (symbol, field)."""
+def fake_download(
+    symbols: list[str], period: str, interval: str, prepost: bool, *, today: date, omit: Collection[str] = ()
+) -> pd.DataFrame:
+    """Prices in yfinance's `group_by="ticker"` layout: MultiIndex columns (symbol, field); none for `omit`."""
     days = pd.bdate_range(end=today - timedelta(days=1), periods=DAILY_BARS)
     frames = {}
     for symbol in symbols:
-        closes = _daily_closes(symbol, days)
+        closes = None if symbol in omit else _daily_closes(symbol, days)
         if closes is None:
             continue
         frames[symbol] = _bars(closes, DAILY_VOLUME) if interval == "1d" else _intraday(symbol, closes, today)

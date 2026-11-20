@@ -28,7 +28,7 @@ def intraday_frame(
     close=100.0,
     until: dict[date, time] | None = None,
 ) -> pd.DataFrame:
-    """5-minute bars from 04:00 to 20:00 ET (192 a day); `until` cuts a day off before that time."""
+    """Flat 5-minute OHLC bars from 04:00 to 20:00 ET (192 a day); `until` cuts a day off before that time."""
     until = until or {}
     frames = []
     for day in days:
@@ -38,5 +38,6 @@ def intraday_frame(
         if day in until:
             bars = bars[bars.time < until[day]]
         volume = volume_per_bar[day] if isinstance(volume_per_bar, dict) else volume_per_bar
-        frames.append(pd.DataFrame({"close": float(close), "volume": float(volume)}, index=bars))
+        prices = dict.fromkeys(["open", "high", "low", "close"], float(close))
+        frames.append(pd.DataFrame(prices | {"volume": float(volume)}, index=bars))
     return pd.concat(frames)

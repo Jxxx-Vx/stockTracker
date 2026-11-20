@@ -80,7 +80,7 @@ def test_build_snapshot_meta_is_json_and_frames_are_long(home):
     assert meta["headlines"]["UPCO"][0]["published"] == minutes_ago(60)
 
     assert list(daily.columns) == ["symbol", "date", "open", "high", "low", "close", "adj_close", "volume"]
-    assert list(intraday.columns) == ["symbol", "ts", "close", "volume"]
+    assert list(intraday.columns) == ["symbol", "ts", "open", "high", "low", "close", "volume"]
     assert str(intraday["ts"].dt.tz) == "America/New_York"
     assert (daily["symbol"] == "NEWCO").sum() == 30
     assert daily["date"].max() == pd.Timestamp("2026-11-18")
@@ -127,6 +127,66 @@ def test_missing_symbol_is_no_data(home):
     assert meta["errors"] and all("MISSING" in error for error in meta["errors"])
     assert "MISSING" not in set(daily["symbol"]) | set(intraday["symbol"])
     assert meta["trend_picks"] == ["UPCO"]
+
+
+def test_benchmarks_are_fetched_but_not_scored(home):
+    meta, daily, intraday = build()
+    scored = {r["symbol"] for r in meta["trend"] + meta["day"]}
+    assert {"SPY", "QQQ", "^VIX"} <= set(daily["symbol"]) and not scored & {"SPY", "QQQ", "^VIX"}
+
+
+def test_extra_symbols_are_fetched_once(home):
+    asked = []
+
+    def download(symbols, period, interval, prepost):
+        asked.append(list(symbols))
+        return DOWNLOAD(symbols, period, interval, prepost)
+
+    meta, _, _ = build(download=download, extra_symbols=["UPCO", "GONE"])
+
+    assert asked == [[*SYMBOLS, "SPY", "QQQ", "^VIX", "GONE"]] * 2  # watchlist, benchmarks, held; each once
+    assert "GONE: no prices from Yahoo (held position)" in meta["errors"]
+
+
+def test_held_symbol_off_the_watchlist_is_saved_not_scored(home):
+    settings = load_settings()
+    settings = replace(settings, tickers=tuple(t for t in settings.tickers if t.symbol != "NEWCO"))
+
+    meta, daily, intraday = build_snapshot(
+        settings,
+        NOW,
+        None,
+        extra_symbols=["NEWCO"],
+        download=DOWNLOAD,
+        headlines_for=fake_headlines,
+        earnings_for=fake_earnings,
+    )
+
+    assert "NEWCO" in set(daily["symbol"]) and "NEWCO" in set(intraday["symbol"])
+    assert "NEWCO" not in {r["symbol"] for r in meta["trend"] + meta["day"]} | set(meta["headlines"])
+    assert meta["errors"] == []
+
+
+def test_missing_benchmark_is_an_error_not_a_failure(home):
+    meta, _, _ = build(download=partial(fake_download, today=NOW.date(), omit={"QQQ"}))
+    assert "QQQ: no prices from Yahoo (benchmark)" in meta["errors"]
+    assert meta["trend_picks"] == ["UPCO"]
+
+
+@pytest.mark.parametrize(
+    "missing_from, error",
+    [("5m", "^VIX: no intraday prices from Yahoo (benchmark)"), ("1d", "^VIX: no daily prices from Yahoo (benchmark)")],
+)
+def test_benchmark_missing_one_series_says_which(home, missing_from, error):
+    def download(symbols, period, interval, prepost):
+        omit = {"^VIX"} if interval == missing_from else set()
+        return fake_download(symbols, period, interval, prepost, today=NOW.date(), omit=omit)
+
+    assert build(download=download)[0]["errors"] == [error]
+
+
+def test_intraday_keeps_ohlc(home):
+    assert list(build()[2].columns) == ["symbol", "ts", "open", "high", "low", "close", "volume"]
 
 
 def test_news_cached_for_30_minutes(home):
@@ -260,6 +320,7 @@ def test_refresh_saves_a_loadable_snapshot(home):
     assert loaded.meta["trend_picks"] == ["UPCO"] and loaded.meta["session_date"] == "2026-11-19"
     assert len(loaded.daily_for("UPCO")) == 300
     assert len(loaded.intraday_for("LEVX")) == 10 * 192 + 57
+    assert len(loaded.daily_for("QQQ")) == 300 and len(loaded.intraday_for("QQQ")) == 10 * 192 + 57
 
 
 def test_main_skips_holiday(home):
@@ -294,6 +355,11 @@ def test_split_intraday_converts_to_et():
 
     assert set(frames) == set(SYMBOLS)
     upco = frames["UPCO"]
-    assert list(upco.columns) == ["close", "volume"]
+    assert list(upco.columns) == ["open", "high", "low", "close", "volume"]
     assert str(upco.index.tz) == "America/New_York"
     assert upco.index[-1] == pd.Timestamp("2026-11-19 08:40", tz="America/New_York")
+
+
+def test_split_intraday_leaves_out_a_symbol_without_full_ohlc():
+    raw = fake_download(["UPCO", "DOWNCO"], "1mo", "5m", True, today=NOW.date()).drop(columns=[("UPCO", "Open")])
+    assert set(split_intraday(raw, ["UPCO", "DOWNCO"])) == {"DOWNCO"}

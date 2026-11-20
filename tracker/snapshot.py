@@ -40,7 +40,7 @@ def atomic_write_parquet(path: Path, df: pd.DataFrame) -> None:
 class Loaded:
     meta: dict
     daily: pd.DataFrame  # long: symbol, date, open, high, low, close, adj_close, volume
-    intraday: pd.DataFrame  # long: symbol, ts (ET-aware), close, volume
+    intraday: pd.DataFrame  # long: symbol, ts (ET-aware), open, high, low, close, volume
 
     def daily_for(self, symbol: str) -> pd.DataFrame:
         """One symbol's daily bars on a tz-naive date index, as the scorers expect."""

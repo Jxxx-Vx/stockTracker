@@ -6,7 +6,7 @@ Both the scheduled morning job (`python -m tracker.fetch`) and the app's refresh
 import argparse
 import logging
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
@@ -15,7 +15,15 @@ from pathlib import Path
 import pandas as pd
 import yfinance as yf
 
-from tracker.config import SENTIMENT_WINDOW_HOURS, SLOW_REFRESH_SECONDS, Settings, Ticker, load_settings, paths
+from tracker.config import (
+    BENCHMARKS,
+    SENTIMENT_WINDOW_HOURS,
+    SLOW_REFRESH_SECONDS,
+    Settings,
+    Ticker,
+    load_settings,
+    paths,
+)
 from tracker.market import (
     ET,
     PT,
@@ -34,7 +42,7 @@ log = logging.getLogger("tracker.fetch")  # not __name__, which is "__main__" un
 Downloader = Callable[[list[str], str, str, bool], pd.DataFrame]  # (symbols, period, interval, prepost)
 
 DAILY_COLUMNS = ["open", "high", "low", "close", "adj_close", "volume"]
-INTRADAY_COLUMNS = ["close", "volume"]
+INTRADAY_COLUMNS = ["open", "high", "low", "close", "volume"]
 LOG_FILE = "fetch.log"
 LOGGED_PACKAGES = ("tracker", "yfinance")
 _file_logging_active = False
@@ -106,7 +114,7 @@ def split_daily(raw: pd.DataFrame, symbols: list[str]) -> dict[str, pd.DataFrame
 
 
 def split_intraday(raw: pd.DataFrame, symbols: list[str]) -> dict[str, pd.DataFrame]:
-    """5-minute close and volume per symbol on an ET-aware index."""
+    """5-minute OHLC and volume per symbol on an ET-aware index."""
     frames = _split(raw, symbols, INTRADAY_COLUMNS)
     for symbol, frame in frames.items():
         if frame.index.tz is None:
@@ -167,22 +175,48 @@ def _earnings(
     }
 
 
+def _download_roles(watchlist: list[str], extra_symbols: Iterable[str]) -> dict[str, str | None]:
+    """Every symbol to download, de-duplicated in order: the watchlist, the benchmarks, then the held symbols.
+
+    Each maps to the label its missing-prices error carries; watchlist symbols have none (they keep their own lines).
+    """
+    roles: dict[str, str | None] = dict.fromkeys(watchlist)
+    for label, group in (("benchmark", BENCHMARKS), ("held position", extra_symbols)):
+        for symbol in group:
+            roles.setdefault(symbol, label)
+    return roles
+
+
+def _missing_prices(symbol: str, daily: dict, intraday: dict) -> str | None:
+    """What Yahoo left out for a symbol: both price series, one of them, or None when both came back."""
+    if symbol in daily and symbol in intraday:
+        return None
+    if symbol in daily:
+        return "no intraday prices"
+    return "no daily prices" if symbol in intraday else "no prices"
+
+
 def build_snapshot(
     settings: Settings,
     now: datetime,
     previous: Loaded | None,
     *,
     force: bool = False,
+    extra_symbols: Iterable[str] = (),
     download: Downloader = yf_download,
     headlines_for: Callable[[Ticker], list[Headline]] = fetch_headlines,
     earnings_for: Callable[[str], list[date]] = yf_earnings,
 ) -> tuple[dict, pd.DataFrame, pd.DataFrame]:
     """Fetch and score everything: (meta, daily long frame, intraday long frame).
 
+    The market benchmarks and `extra_symbols` (held positions) are downloaded and saved with the watchlist,
+    in the same two calls, but only watchlist tickers are scored.
     Raises FetchError when Yahoo gives no prices. `force` skips the headline cache.
     """
     tickers = settings.tickers
-    symbols = [t.symbol for t in tickers]
+    watchlist = [t.symbol for t in tickers]
+    roles = _download_roles(watchlist, extra_symbols)
+    symbols = list(roles)
     previous_meta = previous.meta if previous else {}
     now_utc = now.astimezone(timezone.utc).isoformat()
     today = now.astimezone(ET).date()
@@ -213,8 +247,13 @@ def build_snapshot(
 
     trend = score_trend(tickers, daily, compounds, next_earnings, today)
     day = score_day(tickers, daily, intraday, catalysts, now)
-    errors = [f"{s}: no daily prices from Yahoo" for s in symbols if s not in daily]
-    errors += [f"{s}: no intraday prices from Yahoo" for s in symbols if s not in intraday]
+    errors = [f"{s}: no daily prices from Yahoo" for s in watchlist if s not in daily]
+    errors += [f"{s}: no intraday prices from Yahoo" for s in watchlist if s not in intraday]
+    errors += [
+        f"{s}: {missing} from Yahoo ({label})"
+        for s, label in roles.items()
+        if label and (missing := _missing_prices(s, daily, intraday))
+    ]
 
     meta = {
         "fetched_at": now_utc,

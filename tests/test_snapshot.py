@@ -14,6 +14,7 @@ from tracker.snapshot import (
 
 NOW = datetime(2026, 11, 19, 5, 45, tzinfo=PT)
 DAILY_COLUMNS = ["open", "high", "low", "close", "adj_close", "volume"]
+INTRADAY_COLUMNS = ["open", "high", "low", "close", "volume"]
 
 
 def _long_frames():
@@ -34,7 +35,8 @@ def test_snapshot_roundtrip_preserves_et(tmp_path):
     assert loaded.meta == meta
     assert str(loaded.intraday["ts"].dt.tz) == "America/New_York"
     assert loaded.intraday["ts"].tolist() == intraday["ts"].tolist()
-    assert loaded.intraday[["symbol", "close", "volume"]].equals(intraday[["symbol", "close", "volume"]])
+    kept = ["symbol", *INTRADAY_COLUMNS]
+    assert loaded.intraday[kept].equals(intraday[kept])
     pd.testing.assert_frame_equal(loaded.daily, daily, check_dtype=False, check_freq=False)
 
 
@@ -49,7 +51,7 @@ def test_loaded_frames_meet_the_scoring_contracts(tmp_path):
     assert upco_daily["close"].tolist() == [100.0, 101.0, 102.0]
 
     upco_intraday = loaded.intraday_for("UPCO")
-    assert list(upco_intraday.columns) == ["close", "volume"]
+    assert list(upco_intraday.columns) == INTRADAY_COLUMNS
     assert str(upco_intraday.index.tz) == "America/New_York"
     assert len(upco_intraday) == 192
 
