@@ -1,6 +1,11 @@
-"""The research run: Claude Code headless rewrites the analysis, and a bad run changes nothing."""
+"""The research run: Claude Code headless rewrites the analysis and decides the Claude account's orders.
+
+A bad run changes nothing: the old analysis and events stay, and so do the Claude account's orders. The run never
+writes the accounts database; it hands validated orders to the server's loop in data/orders.pending.json.
+"""
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -12,9 +17,15 @@ from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from tracker import fetch
+from tracker.accounts import DB_FILE, account_view, connect_readonly
 from tracker.config import (
+    ACCOUNT_START_CASH,
+    CLAUDE_TRADES_IN_PROMPT,
     MIN_ANALYSIS_CHARS,
-    RESEARCH_LOCK_STALE_MINUTES,
+    RESEARCH_DEFAULT_TIMEOUT_MINUTES,
+    RESEARCH_LOCK_STALE_EXTRA_MINUTES,
+    RESEARCH_REFRESH_IF_OLDER_MINUTES,
     ROOT,
     Paths,
     Settings,
@@ -22,25 +33,42 @@ from tracker.config import (
     paths,
 )
 from tracker.events import Event, earnings_events, load_events, merge_events, parse_events_toml, upcoming
-from tracker.market import PT
-from tracker.snapshot import atomic_write_text, load_snapshot
+from tracker.market import ET, PT, is_trading_day
+from tracker.mood import NO_DATA_LINE
+from tracker.notes import DAY_NOTES_HEADING, TICKER_NOTES_HEADING
+from tracker.orders import (
+    ACCOUNT,
+    BAD_FILE,
+    TOO_MANY,
+    orders_session_date,
+    parse_orders_text,
+    validate_orders,
+    write_pending,
+)
+from tracker.plans import money
+from tracker.simulate import market_view
+from tracker.snapshot import Loaded, atomic_write_text, load_snapshot
 
 REQUIRED_HEADINGS = (
     "## Big picture",
     "## Stories behind the news",
     "## My view on the trend picks",
-    "## Day-trade notes for today",
+    DAY_NOTES_HEADING,
     "## Risks and what I'm watching",
+    TICKER_NOTES_HEADING,
 )
+CURLY_APOSTROPHE = "’"
 
 LOCK_FILE = "research.lock"
 STATUS_FILE = "research_status.json"
 ANALYSIS_NEXT_FILE = "analysis.next.md"
 EVENTS_NEXT_FILE = "events_research.next.toml"
 EVENTS_FILE = "events_research.toml"
+ORDERS_NEXT_FILE = "orders.next.json"
+NEXT_FILES = (ANALYSIS_NEXT_FILE, EVENTS_NEXT_FILE, ORDERS_NEXT_FILE)
 
 # The only files the headless run may write, relative to the home folder it runs in.
-WRITABLE_FILES = (f"data/{ANALYSIS_NEXT_FILE}", f"data/{EVENTS_NEXT_FILE}")
+WRITABLE_FILES = tuple(f"data/{name}" for name in NEXT_FILES)
 # The built-in tools the run gets at all; everything else, MCP servers included, is switched off.
 BUILTIN_TOOLS = "WebSearch,WebFetch,Read,Write,Edit"
 # Reads stay inside the folder the run starts in, so it cannot open credentials or other projects.
@@ -63,6 +91,14 @@ MODEL_REJECTION_MARKERS = (
 )
 HEADLINES_PER_TICKER = 8
 MESSAGE_MAX_CHARS = 300
+# How long to wait for the CLI to exit once its process tree has been killed, before giving up on it.
+KILL_WAIT_SECONDS = 10
+
+ORDERS_NOT_FINISHED = "run did not finish; previous orders kept"
+ORDERS_NOT_WRITTEN = "no orders file was written; previous orders kept"
+ORDERS_NOT_A_LIST = f"{ORDERS_NEXT_FILE} is not a JSON list; previous orders kept"
+BAD_HANDOVER_NOTE = f"; an earlier hand-over could not be read and was set aside as data/{BAD_FILE}"
+STALE_PLAN_NOTE = " (stale: from an earlier session)"
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 DETACHED_PROCESS = getattr(subprocess, "DETACHED_PROCESS", 0)
@@ -73,10 +109,14 @@ Runner = Callable[[list[str], str, Path, float], tuple[int, str, str]]
 # --- Checking what the run wrote ---------------------------------------------
 
 
+def _straight_apostrophes(text: str) -> str:
+    return text.replace(CURLY_APOSTROPHE, "'")
+
+
 def validate_analysis(text: str) -> list[str]:
-    """What is wrong with an analysis: each required heading must be a line of its own."""
-    lines = {line.strip() for line in text.splitlines()}
-    problems = [f"missing heading: {h}" for h in REQUIRED_HEADINGS if h not in lines]
+    """What is wrong with an analysis: each required heading must be a line of its own (’ counts as ')."""
+    lines = {_straight_apostrophes(line.strip()) for line in text.splitlines()}
+    problems = [f"missing heading: {h}" for h in REQUIRED_HEADINGS if _straight_apostrophes(h) not in lines]
     if len(text) < MIN_ANALYSIS_CHARS:
         problems.append("too short")
     return problems
@@ -90,16 +130,31 @@ def validate_events_text(text: str) -> list[str]:
 # --- One run at a time -------------------------------------------------------
 
 
-def _lock_is_fresh(lock: Path, now: datetime, stale_minutes: float) -> bool:
+def stale_lock_minutes(settings: Settings | None = None) -> int:
+    """How old a lock gets before it counts as left behind by a run that died: the run's timeout plus
+    RESEARCH_LOCK_STALE_EXTRA_MINUTES. Without settings it reads them, falling back to the default timeout when
+    the watchlist can't be read."""
+    if settings is None:
+        try:
+            settings = load_settings()
+        except Exception:  # any unreadable watchlist; the page asks this on every poll, so it must not raise
+            return RESEARCH_DEFAULT_TIMEOUT_MINUTES + RESEARCH_LOCK_STALE_EXTRA_MINUTES
+    return settings.research_timeout_minutes + RESEARCH_LOCK_STALE_EXTRA_MINUTES
+
+
+def _lock_is_fresh(lock: Path, now: datetime, stale_minutes: float | None) -> bool:
     try:
         held_since = lock.stat().st_mtime
     except FileNotFoundError:
         return False
+    if stale_minutes is None:
+        stale_minutes = stale_lock_minutes()
     return now.timestamp() - held_since <= stale_minutes * 60
 
 
-def acquire_lock(lock: Path, now: datetime, stale_minutes: float = RESEARCH_LOCK_STALE_MINUTES) -> bool:
-    """Take the lock as of `now`; False if another run holds it. A stale lock is reclaimed."""
+def acquire_lock(lock: Path, now: datetime, stale_minutes: float | None = None) -> bool:
+    """Take the lock as of `now`; False if another run holds it. A lock older than `stale_minutes` (by default
+    `stale_lock_minutes()`) is reclaimed."""
     if _lock_is_fresh(lock, now, stale_minutes):
         return False
     lock.unlink(missing_ok=True)
@@ -117,12 +172,18 @@ def release_lock(lock: Path) -> None:
     lock.unlink(missing_ok=True)
 
 
-def is_running(data_dir: Path, now: datetime) -> bool:
-    """Whether a research run holds the lock and the lock isn't stale."""
-    return _lock_is_fresh(Path(data_dir) / LOCK_FILE, now, RESEARCH_LOCK_STALE_MINUTES)
+def is_running(data_dir: Path, now: datetime, stale_minutes: int | None = None) -> bool:
+    """Whether a research run holds the lock and the lock isn't stale (by default, `stale_lock_minutes()`)."""
+    return _lock_is_fresh(Path(data_dir) / LOCK_FILE, now, stale_minutes)
 
 
 # --- Status ------------------------------------------------------------------
+
+
+def _orders_status(state: str | None, message: str, accepted: int = 0, dropped: list | None = None) -> dict:
+    """What became of a run's orders file: "applied" (handed to the loop), "kept" (the previous orders stay), or
+    None before the first run."""
+    return {"state": state, "message": message, "accepted": accepted, "dropped": dropped or []}
 
 
 def _blank_status() -> dict:
@@ -135,6 +196,7 @@ def _blank_status() -> dict:
         "cost_usd": None,
         "message": None,
         "log": None,
+        "orders": _orders_status(None, ""),
     }
 
 
@@ -155,11 +217,17 @@ def _write_status(data_dir: Path, status: dict) -> None:
 
 
 def _score_line(result: dict, score_field: str) -> str:
+    """One score with its status, setup (ranked trend rows only), reason and flags."""
     score = result.get(score_field)
     scored = f"{score:.0f}" if score is not None else "not scored"
-    line = f"- {result['symbol']}: {scored} ({result.get('status')}) - {result.get('reason', '')}"
+    label = ", ".join(str(part) for part in (result.get("status"), result.get("setup")) if part)
+    line = f"- {result['symbol']}: {scored} ({label}) - {result.get('reason', '')}"
     flags = result.get("flags")
     return f"{line} | flags: {', '.join(flags)}" if flags else line
+
+
+def _symbols(symbols: list[str] | None) -> str:
+    return ", ".join(symbols or []) or "none"
 
 
 def _headline_lines(headlines: dict) -> list[str]:
@@ -176,16 +244,20 @@ def _headline_lines(headlines: dict) -> list[str]:
 
 
 def summarize_snapshot(meta: dict | None) -> str:
-    """The snapshot as text for the prompt: picks, every score with its reason and flags, top headlines."""
+    """The snapshot as text for the prompt: the market mood, picks, every score with its reason, flags and setup,
+    and the top headlines."""
     if not meta:
         return "No price snapshot is available yet, so there are no scores or picks to react to."
     lines = [
+        (meta.get("mood") or {}).get("line") or NO_DATA_LINE,
         f"Market session: {meta.get('session')} (session date {meta.get('session_date')}); "
         f"prices fetched {meta.get('fetched_at')} UTC.",
-        f"Trend picks: {', '.join(meta.get('trend_picks', [])) or 'none'}",
-        f"Day-trade picks: {', '.join(meta.get('day_picks', [])) or 'none'}",
+        f"Trend picks: {_symbols(meta.get('trend_picks'))}",
+        f"On deck (close to a trend buy): {_symbols(meta.get('on_deck'))}",
+        f"In play today: {_symbols(meta.get('most_in_play'))}",
+        f"Day-trade picks (in play, with a plan to act on): {_symbols(meta.get('day_picks'))}",
         "",
-        "Trend scores (0-100, for holding weeks to months):",
+        "Trend scores (0-100, for holding weeks to months), with each ranked ticker's setup:",
         *(_score_line(r, "total") for r in meta.get("trend", [])),
         "",
         "Day-trade scores (0-100, today only):",
@@ -197,6 +269,95 @@ def summarize_snapshot(meta: dict | None) -> str:
     if meta.get("errors"):
         lines += ["", "Data problems in this snapshot:", *(f"- {e}" for e in meta["errors"])]
     return "\n".join(lines)
+
+
+def _plan_lines(plans: dict | None) -> list[str]:
+    if not plans:
+        return ["- none"]
+    return [
+        f"- {symbol}: {plan.get('line') or plan.get('headline')}{STALE_PLAN_NOTE if plan.get('stale') else ''}"
+        for symbol, plan in plans.items()
+    ]
+
+
+def summarize_plans(meta: dict | None) -> str:
+    """The app's rule-based trade plans as text for the prompt: every trend and day plan line, by symbol."""
+    if not meta:
+        return "No trade plans: there is no price snapshot yet."
+    return "\n".join([
+        "Trend plans (from daily prices, for holding weeks to months):",
+        *_plan_lines(meta.get("trend_plans")),
+        "",
+        "Day-trade plans (from 5-minute bars, for one session):",
+        *_plan_lines(meta.get("day_plans")),
+    ])
+
+
+def _signed_money(value: float) -> str:
+    return f"{'-' if round(value, 2) < 0 else '+'}{money(abs(value))}"
+
+
+def _shares(count: int) -> str:
+    return f"{count:,} share" if count == 1 else f"{count:,} shares"
+
+
+def _pt_day(stored: str) -> str:
+    """A time as the accounts store it (ISO 8601), as its PT date."""
+    return datetime.fromisoformat(stored).astimezone(PT).date().isoformat()
+
+
+def _style(row: dict) -> str:
+    return f" ({row['style']})" if row.get("style") else ""
+
+
+def _position_line(position: dict) -> str:
+    target = f", target {money(position['target'])}" if position.get("target") is not None else ""
+    return (
+        f"- {position['symbol']}{_style(position)}: {_shares(position['shares'])}, entry {money(position['entry'])}, "
+        f"stop {money(position['stop'])}{target}, now {money(position['price'])}, "
+        f"P&L {_signed_money(position['pnl'])} ({position['pnl_pct']:+.1%}), opened {_pt_day(position['entry_at'])}"
+    )
+
+
+def _order_line(order: dict) -> str:
+    levels = [order["type"] if order.get("price") is None else f"{order['type']} {money(order['price'])}"]
+    levels += [f"{name} {money(order[name])}" for name in ("stop", "target") if order.get(name) is not None]
+    status = "" if order["status"] == "open" else f", {order['status']}"
+    reason = f"; reason: {order['reason']}" if order.get("reason") else ""
+    return (
+        f"- {order['side']} {order['symbol']}{_style(order)}: {', '.join(levels)}, expires {order['expires']}"
+        f"{status}{reason}"
+    )
+
+
+def _trade_line(trade: dict) -> str:
+    change = f" ({trade['pnl_pct']:+.1%})" if trade.get("pnl_pct") is not None else ""
+    return (
+        f"- {trade['symbol']}{_style(trade)}: {_shares(trade['shares'])}, entry {money(trade['entry_price'])}, "
+        f"exit {money(trade['exit_price'])} on {_pt_day(trade['exit_at'])} ({trade['exit_reason']}), "
+        f"P&L {_signed_money(trade['pnl'])}{change}"
+    )
+
+
+def summarize_account(view: dict | None) -> str:
+    """The Claude account as text for the prompt: cash, equity, open positions, live orders and the last
+    CLAUDE_TRADES_IN_PROMPT closed trades. `view` is `accounts.account_view`; None before the database exists."""
+    if not view or view.get("started_on") is None:
+        return f"The Claude account has not started yet: {money(ACCOUNT_START_CASH)} cash, no positions."
+    trades = view["trades"][:CLAUDE_TRADES_IN_PROMPT]
+    return "\n".join([
+        f"Cash {money(view['cash'])}; equity {money(view['equity'])} "
+        f"({view['total_return']:+.1%} since it started on {view['started_on'].isoformat()}).",
+        "",
+        "Open positions (prices as of the snapshot):",
+        *([_position_line(p) for p in view["positions"]] or ["- none"]),
+        "",
+        "Live orders (your orders file replaces all of them):",
+        *([_order_line(o) for o in view["orders"]] or ["- none"]),
+        "",
+        f"Closed trades, newest first (at most {CLAUDE_TRADES_IN_PROMPT}):",
+        *([_trade_line(t) for t in trades] or ["- none yet"]),
+    ])
 
 
 def _event_line(event: Event) -> str:
@@ -217,8 +378,11 @@ def build_prompt(
     analysis_text: str,
     research_events_text: str,
     now: datetime,
+    account_text: str,
+    plans_text: str,
 ) -> str:
-    """The research prompt: the template with the time, snapshot, events and previous outputs filled in."""
+    """The research prompt: the template with the time, snapshot, events, previous outputs, the Claude account
+    and the trade plans filled in."""
     moment = now.astimezone(PT)
     clock = moment.strftime("%I:%M %p").lstrip("0")
     values = {
@@ -227,6 +391,8 @@ def build_prompt(
         "EVENTS": "\n".join(_event_line(e) for e in events) or "(no events in the window)",
         "ANALYSIS": analysis_text.strip() or "(none yet: this is the first analysis)",
         "RESEARCH_EVENTS": research_events_text.strip() or "(none yet)",
+        "ACCOUNT": account_text.strip(),
+        "PLANS": plans_text.strip(),
     }
     # One pass, so a placeholder that appears inside an input is left as it is.
     return re.sub(r"\{\{([A-Z_]+)\}\}", lambda m: values.get(m.group(1), m.group(0)), template)
@@ -250,11 +416,46 @@ def _upcoming_events(p: Paths, settings: Settings, meta: dict | None, today: dat
     return upcoming(merge_events(manual, research, earnings_events(earnings_dates, names)), today)
 
 
+def _is_old(meta: dict, started: datetime) -> bool:
+    """Whether a snapshot was fetched more than RESEARCH_REFRESH_IF_OLDER_MINUTES before the run started."""
+    try:
+        age = started - datetime.fromisoformat(meta["fetched_at"])
+    except (KeyError, TypeError, ValueError):
+        return True
+    return age > timedelta(minutes=RESEARCH_REFRESH_IF_OLDER_MINUTES)
+
+
+def _fresh_snapshot(p: Paths, started: datetime, refresh: Callable[..., bool], log: Path) -> Loaded | None:
+    """The snapshot, refreshed first when there is none or it is old, so a run before the server is up still has
+    today's numbers. A failed refresh leaves the run with what there was."""
+    snapshot = load_snapshot(p.data)
+    if snapshot is not None and not _is_old(snapshot.meta, started):
+        return snapshot
+    try:
+        saved = refresh(now=started)
+    except Exception:  # the refresh is a courtesy: never let it stop the research
+        _append_log(log, "refresh error", traceback.format_exc())
+        saved = False
+    _append_log(log, "refresh", "fresh snapshot saved" if saved else f"refresh failed; see logs/{fetch.LOG_FILE}")
+    return load_snapshot(p.data) if saved else snapshot
+
+
+def _claude_account(p: Paths, prices: dict[str, float]) -> dict | None:
+    """The Claude account as the Accounts tab shows it, read-only; None before the database exists."""
+    conn = connect_readonly(p.data / DB_FILE)
+    if conn is None:
+        return None
+    try:
+        return account_view(conn, ACCOUNT, prices)
+    finally:
+        conn.close()
+
+
 # --- Running Claude ----------------------------------------------------------
 
 
 def claude_command(model: str | None, claude_path: str) -> list[str]:
-    """The headless command: web search and fetch, reads inside the run's folder, writes to the two next files.
+    """The headless command: web search and fetch, reads inside the run's folder, writes to the three next files.
 
     The user's own Claude Code settings, hooks, plugins and MCP servers are all kept out of the run.
     """
@@ -309,7 +510,10 @@ def run_claude(cmd: list[str], prompt: str, cwd: Path, timeout_s: float) -> tupl
     except subprocess.TimeoutExpired:
         # claude.cmd starts node underneath; killing only the shell would leave the run going.
         _kill_tree(process.pid)
-        process.communicate()
+        try:
+            process.communicate(timeout=KILL_WAIT_SECONDS)
+        except subprocess.TimeoutExpired:
+            process.kill()  # the tree kill didn't take; stop waiting rather than hang the run
         raise TimeoutError(f"claude ran longer than {timeout_s:.0f} s") from None
     return process.returncode, stdout, stderr
 
@@ -360,7 +564,8 @@ def _events_problems(events_next: Path) -> list[str]:
 def _check_and_swap(p: Paths) -> tuple[list[str], list[str]]:
     """Swap in what is sound; returns (analysis problems, events problems).
 
-    A bad analysis changes nothing. A good one goes in even when the events file has to be left behind.
+    A bad analysis changes nothing. A good one goes in first, and stays even when the events file has to be left
+    behind, whether it is invalid or can't be swapped in.
     """
     analysis_next = p.data / ANALYSIS_NEXT_FILE
     events_next = p.data / EVENTS_NEXT_FILE
@@ -372,16 +577,71 @@ def _check_and_swap(p: Paths) -> tuple[list[str], list[str]]:
     events_problems = _events_problems(events_next)
     os.replace(analysis_next, p.analysis)
     if events_next.exists() and not events_problems:
-        os.replace(events_next, p.data / EVENTS_FILE)
+        try:
+            os.replace(events_next, p.data / EVENTS_FILE)
+        except OSError as err:
+            events_problems = [str(err)]
     return [], events_problems
 
 
-def _research(
-    p: Paths, settings: Settings, model: str, started: datetime, now, runner: Runner, claude_path, log: Path
+def _status_drops(dropped: list[dict]) -> list[dict]:
+    """The dropped entries as the status lists them: those past the entry limit become one summary entry."""
+    listed = [drop for drop in dropped if drop["reason"] != TOO_MANY]
+    if overflow := len(dropped) - len(listed):
+        listed.append({"entry": None, "reason": f"{overflow:,} more entries dropped: {TOO_MANY}"})
+    return listed
+
+
+def _hand_over_orders(
+    p: Paths, settings: Settings, meta: dict | None, account: dict | None, prices: dict[str, float],
+    started: datetime, model: str,
 ) -> dict:
-    """Steps 3 to 9 of a run; returns the status fields it settles."""
-    snapshot = load_snapshot(p.data)
+    """Judge the orders file of a run that finished, on its own (A11): a JSON list is validated against the
+    watchlist, the Claude account's positions and the latest prices, and handed to the loop; anything else keeps
+    the previous orders. Returns the status's "orders"."""
+    orders_next = p.data / ORDERS_NEXT_FILE
+    if not orders_next.exists():
+        return _orders_status("kept", ORDERS_NOT_WRITTEN)
+    # Bytes that aren't UTF-8 can't be JSON outside a string, and inside one they are only text.
+    raw = parse_orders_text(orders_next.read_bytes().decode("utf-8", errors="replace"))
+    if raw is None:
+        return _orders_status("kept", ORDERS_NOT_A_LIST)
+    held = {position["symbol"]: position["stop"] for position in (account or {}).get("positions", [])}
+    tickers = {ticker.symbol: ticker for ticker in settings.tickers}
+    valid, dropped = validate_orders(raw, tickers=tickers, held=held, prices=prices)
+    plans = {"trend": (meta or {}).get("trend_plans") or {}, "day": (meta or {}).get("day_plans") or {}}
+    write_pending(
+        p.data, valid=valid, dropped=dropped, started_at=started, model=model,
+        session_date=orders_session_date(started), plans=plans,
+    )
+    with contextlib.suppress(OSError):  # handed over already; the next run deletes it before it starts anyway
+        orders_next.unlink()
+    accepted = f"{len(valid):,} order{'' if len(valid) == 1 else 's'} accepted"
+    return _orders_status("applied", f"{accepted}, {len(dropped):,} dropped", len(valid), _status_drops(dropped))
+
+
+def _blocked_note(result: dict) -> str:
+    """How many tool calls the CLI's permissions refused during the run, for the status message."""
+    denials = result.get("permission_denials")
+    count = len(denials) if isinstance(denials, list) else 0
+    if not count:
+        return ""
+    return f"; {count} tool call{' was' if count == 1 else 's were'} blocked (see the log)"
+
+
+def _research(
+    p: Paths, settings: Settings, status: dict, started: datetime, now, runner: Runner, claude_path,
+    refresh: Callable[..., bool], log: Path,
+) -> dict:
+    """Steps 3 to 9 of a run; returns its state and message.
+
+    The model, cost and orders go into `status` as soon as each is known, so they stand even if a later step
+    raises (say, orders handed over before the analysis swap failed).
+    """
+    snapshot = _fresh_snapshot(p, started, refresh, log)
     meta = snapshot.meta if snapshot else None
+    prices = market_view(snapshot, started).prices if snapshot else {}
+    account = _claude_account(p, prices)
     prompt = build_prompt(
         p.prompt.read_text(encoding="utf-8"),
         meta,
@@ -389,6 +649,8 @@ def _research(
         _read_text_or_empty(p.analysis),
         _read_text_or_empty(p.data / EVENTS_FILE),
         started,
+        summarize_account(account),
+        summarize_plans(meta),
     )
     _append_log(log, "prompt", prompt)
 
@@ -397,11 +659,11 @@ def _research(
         return {"state": "failed", "message": "the claude command was not found on PATH"}
     if not SETTINGS_FILE.exists():
         return {"state": "failed", "message": f"{SETTINGS_FILE} is missing, so the run would not be isolated"}
-    for name in (ANALYSIS_NEXT_FILE, EVENTS_NEXT_FILE):
+    for name in NEXT_FILES:
         (p.data / name).unlink(missing_ok=True)
 
+    model = status["model"]
     timeout_s = settings.research_timeout_minutes * 60
-    outcome = {}
     fallback_note = ""
     try:
         attempt_started = now()
@@ -410,25 +672,28 @@ def _research(
         rejected_fast = now() - attempt_started <= timedelta(seconds=MODEL_REJECTED_WITHIN_SECONDS)
         if code != 0 and rejected_fast and _model_was_rejected(stdout, stderr):
             fallback_note = f"; {model} was rejected, so the CLI's default model was used"
-            outcome["model"] = CLI_DEFAULT_MODEL
+            status["model"] = CLI_DEFAULT_MODEL
             _append_log(log, "fallback", f"{model} was rejected; running again on the CLI's default model")
             code, stdout, stderr = runner(claude_command(None, claude_path), prompt, p.home, timeout_s)
             _append_log(log, f"claude (default model): exit code {code}", f"stdout:\n{stdout}\n\nstderr:\n{stderr}")
     except TimeoutError:
-        return outcome | {"state": "failed", "message": f"timed out after {settings.research_timeout_minutes} min"}
+        return {"state": "failed", "message": f"timed out after {settings.research_timeout_minutes} min"}
 
     result = _cli_result(stdout)
     if isinstance(result.get("total_cost_usd"), (int, float)):
-        outcome["cost_usd"] = result["total_cost_usd"]
+        status["cost_usd"] = result["total_cost_usd"]
+    blocked_note = _blocked_note(result)
     if code != 0 or result.get("is_error"):
         detail = _last_line(str(result.get("result") or ""), stderr, stdout)
-        return outcome | {"state": "failed", "message": f"claude failed (exit code {code}): {detail}"}
+        return {"state": "failed", "message": f"claude failed (exit code {code}): {detail}{blocked_note}"}
 
+    # The run finished, so its orders count whatever the analysis checks say.
+    status["orders"] = _hand_over_orders(p, settings, meta, account, prices, started, status["model"])
     problems, events_problems = _check_and_swap(p)
     if problems:
-        return outcome | {"state": "failed", "message": "; ".join(problems)}
+        return {"state": "failed", "message": "; ".join(problems) + blocked_note}
     events_note = f"; events file kept: {'; '.join(events_problems)}"[:MESSAGE_MAX_CHARS] if events_problems else ""
-    return outcome | {"state": "done", "message": f"analysis updated{fallback_note}{events_note}"}
+    return {"state": "done", "message": f"analysis updated{fallback_note}{events_note}{blocked_note}"}
 
 
 def run_research(
@@ -438,25 +703,37 @@ def run_research(
     now: Callable[[], datetime] = lambda: datetime.now(PT),
     runner: Runner = run_claude,
     claude_path: str | None = None,
+    refresh: Callable[..., bool] = fetch.refresh,
 ) -> dict:
-    """Run one research pass and return its status. Never raises; a failed run leaves the old files alone."""
+    """Run one research pass and return its status. Never raises; a failed run leaves the old files alone, and
+    the Claude account's previous orders too."""
     p = paths()
     lock = p.data / LOCK_FILE
     started = now()
-    if not acquire_lock(lock, started):
+    try:
+        settings = settings or load_settings()
+        unreadable = None
+    except Exception as exc:  # recorded as the run's failure once the lock is held
+        settings, unreadable = None, exc
+    if not acquire_lock(lock, started, stale_lock_minutes(settings)):
         return read_status(p.data) | {"state": "running", "message": "already running"}
 
     log = p.logs / f"research-{started.astimezone(PT):%Y%m%d-%H%M}.log"
     status = _blank_status() | {"state": "running", "started_at": started.isoformat(), "log": str(log)}
     try:
         try:
-            settings = settings or load_settings()
+            if unreadable is not None:
+                raise unreadable
             status["model"] = model or settings.research_model
             _write_status(p.data, status)
-            status |= _research(p, settings, status["model"], started, now, runner, claude_path, log)
+            status |= _research(p, settings, status, started, now, runner, claude_path, refresh, log)
         except Exception as exc:
             _append_log(log, "error", traceback.format_exc())
             status |= {"state": "failed", "message": f"{type(exc).__name__}: {exc}"[:MESSAGE_MAX_CHARS]}
+        if status["orders"]["state"] is None:
+            status["orders"] = _orders_status("kept", ORDERS_NOT_FINISHED)
+        if (p.data / BAD_FILE).exists():
+            status["orders"]["message"] += BAD_HANDOVER_NOTE
         finished = now()
         status |= {
             "finished_at": finished.isoformat(),
@@ -478,10 +755,16 @@ def launch_background(model: str | None = None) -> None:
     )
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Research the news and rewrite analysis.md.")
+def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Research the news, rewrite analysis.md and hand over the Claude account's orders."
+    )
     parser.add_argument("--model", help="run this once on another model, without changing watchlist.toml")
+    parser.add_argument("--scheduled", action="store_true", help="the weekday morning task: skip market holidays")
     args = parser.parse_args(argv)
+    if args.scheduled and not is_trading_day((now or datetime.now(PT)).astimezone(ET).date()):
+        print("Not a trading day; skipping.")
+        return 0
     status = run_research(model=args.model)
     print(f"{status['state']}: {status['message']}")
     return 0 if status["state"] == "done" else 1

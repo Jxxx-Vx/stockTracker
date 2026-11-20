@@ -20,8 +20,31 @@ I agree with UPCO at the top: it is above its 50-day and 200-day averages and th
 
 Levx Ultra Silver (LEVX) is the only name in play, up 4% before the open on three times its usual volume. It is a 2x leveraged fund that resets daily, so it loses value over time in a choppy market: it suits a same-day trade, not a holding.
 
+### LEVX
+
+Silver is up 2% overnight on a weaker dollar. The move has a cause, but it would end if the dollar turns.
+
 ## Risks and what I'm watching
 
 - The Fed decision on December 9 at 11:00 AM PT.
 - Upco's earnings on November 24: a miss would hurt NEWCO too.
 - Thin trading around Thanksgiving, when small news moves prices more than usual.
+
+## Ticker notes
+
+### UPCO
+
+**Case for** The raised forecast and share gains from Downco.
+
+**Case against** Earnings on November 24 could swing the price either way.
+
+**Verdict** Buy on a pullback.
+
+**My entry** I agree with the rule plan: a limit at the 50-day, stop just under it.
+
+**Key headlines**
+- [Upco shares gain after upbeat forecast](https://example.com/UPCO/1)
+
+### DOWNCO
+
+**Verdict** Stay away until a new finance chief is named.

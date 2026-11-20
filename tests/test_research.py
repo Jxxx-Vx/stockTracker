@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 import sys
 import time
 from datetime import datetime, timedelta
@@ -10,6 +11,7 @@ import pytest
 from tests.conftest import FIXTURES
 from tests.fakes import make_home_snapshot
 from tracker import research
+from tracker.accounts import connect, ensure_started, place_order
 from tracker.config import paths
 from tracker.events import parse_events_toml
 from tracker.market import PT
@@ -23,6 +25,9 @@ from tracker.research import (
     read_status,
     run_claude,
     run_research,
+    stale_lock_minutes,
+    summarize_account,
+    summarize_plans,
     summarize_snapshot,
     validate_analysis,
     validate_events_text,
@@ -33,6 +38,16 @@ NOW = datetime(2026, 11, 19, 5, 45, tzinfo=PT)
 GOOD = (FIXTURES / "analysis_good.md").read_text(encoding="utf-8")
 OLD = "## Big picture\n\nThe old analysis.\n"
 OK_STDOUT = '{"total_cost_usd": 1.23, "is_error": false, "result": "ok"}'
+OTHER_MODEL = "claude-other-model"
+NOT_STARTED = "The Claude account has not started yet: $100,000.00 cash, no positions."
+GOOD_ORDERS = json.dumps([
+    {"symbol": "UPCO", "action": "buy", "style": "trend", "order": "market", "stop": 1, "expires": "gtc",
+     "reason": "r"},
+    {"symbol": "NOPE", "action": "buy"},
+])
+NO_ORDERS_FILE = {"state": "kept", "message": "no orders file was written; previous orders kept", "accepted": 0,
+                  "dropped": []}
+NOT_FINISHED = {"state": "kept", "message": "run did not finish; previous orders kept", "accepted": 0, "dropped": []}
 EVENTS_TOML = """[[event]]
 date = 2026-11-24
 time = "after close"
@@ -57,12 +72,28 @@ def home(home):
     return home
 
 
+@pytest.fixture(autouse=True)
+def no_refresh(monkeypatch):
+    """No test here reaches Yahoo: run_research's default refresh does nothing; a test that cares passes its own."""
+    calls = []
+
+    def refresh(**kwargs):
+        calls.append(kwargs)
+        return False
+
+    monkeypatch.setitem(research.run_research.__kwdefaults__, "refresh", refresh)
+    return calls
+
+
 def now():
     return NOW
 
 
-def writing_runner(analysis, events=EVENTS_TOML, result=(0, OK_STDOUT, "")):
-    """A fake runner that writes the next files into the run's data folder and records its calls."""
+def writing_runner(analysis, events=EVENTS_TOML, result=(0, OK_STDOUT, ""), orders=None):
+    """A fake runner that writes the next files into the run's data folder and records its calls.
+
+    `orders` is the text written to data/orders.next.json; None writes no orders file.
+    """
     calls = []
 
     def runner(cmd, prompt, cwd, timeout_s):
@@ -70,6 +101,8 @@ def writing_runner(analysis, events=EVENTS_TOML, result=(0, OK_STDOUT, "")):
         (cwd / "data" / "analysis.next.md").write_text(analysis, encoding="utf-8")
         if events is not None:
             (cwd / "data" / "events_research.next.toml").write_text(events, encoding="utf-8")
+        if orders is not None:
+            (cwd / "data" / "orders.next.json").write_text(orders, encoding="utf-8")
         return result
 
     runner.calls = calls
@@ -78,6 +111,24 @@ def writing_runner(analysis, events=EVENTS_TOML, result=(0, OK_STDOUT, "")):
 
 def analysis_text(home):
     return (home / "analysis.md").read_text(encoding="utf-8")
+
+
+def pending(home):
+    """The hand-over file the run wrote for the loop, or None."""
+    path = home / "data" / "orders.pending.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+def set_timeout(home, minutes):
+    watchlist = home / "watchlist.toml"
+    text = watchlist.read_text(encoding="utf-8")
+    watchlist.write_text(text.replace("timeout_minutes = 20", f"timeout_minutes = {minutes}"), encoding="utf-8")
+
+
+def age_lock(lock, minutes):
+    """Make the lock look `minutes` old as of NOW."""
+    then = (NOW - timedelta(minutes=minutes)).timestamp()
+    os.utime(lock, (then, then))
 
 
 def log_text(status):
@@ -97,6 +148,17 @@ def test_validate_analysis_needs_headings_on_their_own_lines():
     assert validate_analysis(inline) == ["missing heading: ## Big picture"]
 
 
+def test_validate_analysis_needs_ticker_notes():
+    assert REQUIRED_HEADINGS[-1] == "## Ticker notes" and len(REQUIRED_HEADINGS) == 6
+    assert validate_analysis(GOOD.replace("## Ticker notes\n", "")) == ["missing heading: ## Ticker notes"]
+
+
+def test_curly_apostrophe_heading_is_accepted():
+    curly = GOOD.replace("## Risks and what I'm watching", "## Risks and what I’m watching")
+    assert curly != GOOD
+    assert validate_analysis(curly) == []
+
+
 def test_validate_events_text():
     assert validate_events_text(EVENTS_TOML) == []
     assert validate_events_text("") == []
@@ -110,18 +172,60 @@ def test_lock_blocks_second_run(home):
     assert acquire_lock(lock, NOW) and not acquire_lock(lock, NOW)
 
 
-def test_stale_lock_is_reclaimed(home):
+def test_stale_lock_is_reclaimed(home):  # timeout 20 → stale after 30 minutes
     data = paths().data
     lock = data / "research.lock"
     assert acquire_lock(lock, NOW - timedelta(minutes=5))
     assert is_running(data, NOW)
 
-    stale = (NOW - timedelta(minutes=31)).timestamp()
-    os.utime(lock, (stale, stale))
+    age_lock(lock, 31)
 
     assert not is_running(data, NOW)
     assert acquire_lock(lock, NOW)
     assert is_running(data, NOW)
+
+
+def test_lock_goes_stale_ten_minutes_after_the_timeout(home):
+    lock = paths().data / "research.lock"
+    assert stale_lock_minutes() == 30
+    assert acquire_lock(lock, NOW)
+
+    age_lock(lock, 29)
+    assert not acquire_lock(lock, NOW)
+
+    age_lock(lock, 31)
+    assert acquire_lock(lock, NOW)
+
+
+def test_is_running_uses_the_configured_timeout(home):
+    set_timeout(home, 40)
+    data = paths().data
+    assert stale_lock_minutes() == 50
+    assert acquire_lock(data / "research.lock", NOW)
+
+    age_lock(data / "research.lock", 45)
+    assert is_running(data, NOW)
+    assert not is_running(data, NOW, stale_minutes=44)
+
+    age_lock(data / "research.lock", 51)
+    assert not is_running(data, NOW)
+
+
+def test_unreadable_settings_still_take_the_lock(home):
+    (home / "watchlist.toml").write_text("[[ticker", encoding="utf-8")
+    lock = paths().data / "research.lock"
+    assert stale_lock_minutes() == 40  # the default 30-minute timeout, plus 10
+    assert acquire_lock(lock, NOW)
+    age_lock(lock, 35)
+
+    st = run_research(runner=writing_runner(GOOD), claude_path="claude", now=now)
+    assert st["state"] == "running" and st["message"] == "already running"
+
+    age_lock(lock, 41)
+    st = run_research(runner=writing_runner(GOOD), claude_path="claude", now=now)
+    assert st["state"] == "failed" and st["message"].startswith("ConfigError: ")
+    assert st["orders"] == NOT_FINISHED
+    assert not lock.exists() and analysis_text(home) == OLD
 
 
 def test_is_running_false_without_lock(home):
@@ -146,8 +250,9 @@ def test_success_swaps_files(home):
 
     assert read_status(home / "data") == st
     assert set(st) == {
-        "state", "started_at", "finished_at", "duration_seconds", "model", "cost_usd", "message", "log",
+        "state", "started_at", "finished_at", "duration_seconds", "model", "cost_usd", "message", "log", "orders",
     }  # fmt: skip
+    assert st["message"] == "analysis updated" and st["orders"] == NO_ORDERS_FILE
     assert st["started_at"] == NOW.isoformat() and st["finished_at"] == NOW.isoformat()
     assert st["duration_seconds"] == 0
     assert os.path.basename(st["log"]) == "research-20261119-0545.log"
@@ -182,6 +287,23 @@ def test_stale_next_files_are_deleted_before_the_run(home):
     assert st["state"] == "failed" and "analysis.next.md was not written" in st["message"]
     assert analysis_text(home) == OLD
     assert not (data / "events_research.toml").exists()
+
+
+def test_stale_orders_next_file_is_deleted_before_the_run(home):
+    data = paths().data
+    (data / "orders.next.json").write_text(GOOD_ORDERS, encoding="utf-8")
+    seen = []
+    ok = writing_runner(GOOD)
+
+    def runner(cmd, prompt, cwd, timeout_s):
+        seen.append((data / "orders.next.json").exists())
+        return ok(cmd, prompt, cwd, timeout_s)
+
+    st = run_research(runner=runner, claude_path="claude", now=now)
+
+    assert seen == [False]
+    assert st["state"] == "done" and st["orders"] == NO_ORDERS_FILE
+    assert pending(home) is None
 
 
 def test_invalid_output_keeps_old_analysis(home):
@@ -225,6 +347,60 @@ def test_invalid_analysis_keeps_old_events_too(home):
     assert analysis_text(home) == OLD and old_events.read_text(encoding="utf-8") == "# old"
 
 
+def test_analysis_is_swapped_before_events(home, monkeypatch):
+    swapped = []
+    real_replace = os.replace
+
+    def replace(src, dst):
+        if Path(dst).name in ("analysis.md", "events_research.toml"):
+            swapped.append(Path(dst).name)
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(research.os, "replace", replace)
+
+    st = run_research(runner=writing_runner(GOOD), claude_path="claude", now=now)
+
+    assert st["state"] == "done"
+    assert swapped == ["analysis.md", "events_research.toml"]
+
+
+def test_events_swap_failure_after_the_analysis_is_a_note(home, monkeypatch):
+    old_events = paths().data / "events_research.toml"
+    old_events.write_text("# old", encoding="utf-8")
+    real_replace = os.replace
+
+    def replace(src, dst):
+        if Path(dst).name == "events_research.toml":
+            raise PermissionError("the events file is open in another program")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(research.os, "replace", replace)
+
+    st = run_research(runner=writing_runner(GOOD, orders="[]"), claude_path="claude", now=now)
+
+    assert st["state"] == "done"
+    assert st["message"] == "analysis updated; events file kept: the events file is open in another program"
+    assert analysis_text(home) == GOOD and old_events.read_text(encoding="utf-8") == "# old"
+    assert st["orders"]["state"] == "applied"
+
+
+def test_analysis_swap_failure_keeps_the_orders_status(home, monkeypatch):
+    real_replace = os.replace
+
+    def replace(src, dst):
+        if Path(dst).name == "analysis.md":
+            raise PermissionError("analysis.md is open in another program")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(research.os, "replace", replace)
+
+    st = run_research(runner=writing_runner(GOOD, orders="[]"), claude_path="claude", now=now)
+
+    assert st["state"] == "failed" and "analysis.md is open in another program" in st["message"]
+    assert st["cost_usd"] == 1.23 and st["orders"]["state"] == "applied"
+    assert pending(home)["valid"] == [] and analysis_text(home) == OLD
+
+
 def test_runner_failure_keeps_old_analysis(home):
     calls = []
 
@@ -264,6 +440,155 @@ def test_timeout_reports_minutes(home):
     assert st["state"] == "failed" and st["message"] == "timed out after 20 min"
     assert analysis_text(home) == OLD
     assert not (home / "data" / "research.lock").exists()
+
+
+# --- Claude's orders --------------------------------------------------------------
+
+
+def test_good_orders_file_becomes_the_pending_file(home):
+    assert make_home_snapshot(home, NOW)
+    meta = load_snapshot(paths().data).meta
+
+    st = run_research(runner=writing_runner(GOOD, orders=GOOD_ORDERS), claude_path="claude", now=now)
+
+    assert st["state"] == "done"
+    orders = st["orders"]
+    assert orders["state"] == "applied" and orders["accepted"] == 1
+    assert orders["message"] == "1 order accepted, 1 dropped"
+    assert orders["dropped"] == [{"entry": {"symbol": "NOPE", "action": "buy"}, "reason": "unknown symbol"}]
+    handover = pending(home)
+    assert len(handover["valid"]) == 1 and handover["valid"][0]["symbol"] == "UPCO"
+    assert len(handover["dropped"]) == 1 and handover["dropped"][0]["reason"] == "unknown symbol"
+    assert handover["model"] == "claude-opus-5-5" and handover["session_date"] == "2026-11-19"
+    assert handover["started_at"] == "2026-11-19T08:45:00-05:00"
+    assert handover["plans"]["trend"]["UPCO"]["line"] == meta["trend_plans"]["UPCO"]["line"]
+    assert not (home / "data" / "orders.next.json").exists()
+    assert read_status(home / "data") == st
+
+
+def test_empty_orders_list_is_applied(home):
+    st = run_research(runner=writing_runner(GOOD, orders="[]"), claude_path="claude", now=now)
+    assert st["orders"] == {"state": "applied", "message": "0 orders accepted, 0 dropped", "accepted": 0,
+                            "dropped": []}
+    assert pending(home)["valid"] == [] and pending(home)["dropped"] == []
+
+
+def test_orders_apply_even_when_the_analysis_is_rejected(home):
+    st = run_research(runner=writing_runner("too short", orders=GOOD_ORDERS), claude_path="claude", now=now)
+    assert st["state"] == "failed" and "too short" in st["message"]
+    assert analysis_text(home) == OLD
+    assert st["orders"]["state"] == "applied" and pending(home)["valid"][0]["symbol"] == "UPCO"
+
+
+@pytest.mark.parametrize("text", ['{"orders": []}', "not json"])
+def test_orders_file_that_is_not_a_list_keeps_previous_orders(home, text):
+    st = run_research(runner=writing_runner(GOOD, orders=text), claude_path="claude", now=now)
+    assert st["state"] == "done" and analysis_text(home) == GOOD
+    assert st["orders"] == {
+        "state": "kept", "message": "orders.next.json is not a JSON list; previous orders kept", "accepted": 0,
+        "dropped": [],
+    }
+    assert pending(home) is None
+
+
+def test_no_orders_file_keeps_previous_orders(home):
+    earlier = paths().data / "orders.pending.json"
+    earlier.write_text('{"from": "an earlier run"}', encoding="utf-8")
+
+    st = run_research(runner=writing_runner(GOOD), claude_path="claude", now=now)
+
+    assert st["state"] == "done" and st["orders"] == NO_ORDERS_FILE
+    assert earlier.read_text(encoding="utf-8") == '{"from": "an earlier run"}'
+
+
+def raises_timeout(cmd, prompt, cwd, timeout_s):
+    (cwd / "data" / "orders.next.json").write_text(GOOD_ORDERS, encoding="utf-8")
+    raise TimeoutError
+
+
+@pytest.mark.parametrize(
+    "runner",
+    [
+        writing_runner(GOOD, orders=GOOD_ORDERS, result=(1, "", "crashed at the end")),
+        writing_runner(GOOD, orders=GOOD_ORDERS, result=(0, '{"is_error": true, "result": "Credit balance"}', "")),
+        raises_timeout,
+    ],
+    ids=["exit code 1", "is_error", "timeout"],
+)
+def test_failed_or_timed_out_run_writes_no_pending_file(home, runner):
+    st = run_research(runner=runner, claude_path="claude", now=now)
+    assert st["state"] == "failed" and st["orders"] == NOT_FINISHED
+    assert pending(home) is None and analysis_text(home) == OLD
+
+
+def test_crashed_run_keeps_previous_orders(home):
+    def runner(cmd, prompt, cwd, timeout_s):
+        raise OSError("disk on fire")
+
+    st = run_research(runner=runner, claude_path="claude", now=now)
+    assert st["state"] == "failed" and st["orders"] == NOT_FINISHED and pending(home) is None
+
+
+def test_orders_are_checked_against_the_claude_account(home):
+    assert make_home_snapshot(home, NOW)
+    conn = connect(paths().data / "accounts.db")
+    ensure_started(conn, NOW)
+    conn.execute(
+        "INSERT INTO positions (account, symbol, style, shares, entry_price, entry_at, stop, initial_stop, status) "
+        "VALUES ('claude', 'UPCO', 'trend', 10, 100.0, ?, 90.0, 90.0, 'open'), "
+        "('rules', 'NEWCO', 'trend', 10, 70.0, ?, 60.0, 60.0, 'open')",
+        (NOW.isoformat(), NOW.isoformat()),
+    )
+    conn.commit()
+    conn.close()
+    orders = json.dumps([
+        {"symbol": "UPCO", "action": "update_stop", "stop": 95, "reason": "lock in"},
+        {"symbol": "UPCO", "action": "sell", "order": "market", "reason": "done"},
+        {"symbol": "UPCO", "action": "buy", "style": "trend", "order": "market", "stop": 1, "expires": "gtc"},
+        {"symbol": "NEWCO", "action": "sell", "order": "market"},
+    ])
+
+    st = run_research(runner=writing_runner(GOOD, orders=orders), claude_path="claude", now=now)
+
+    assert st["orders"]["accepted"] == 2
+    assert [d["reason"] for d in st["orders"]["dropped"]] == ["already held", "no open position to sell"]
+
+
+def test_orders_past_the_limit_are_summarised(home):
+    orders = json.dumps([{"symbol": "NOPE", "action": "buy"}] * 53)
+
+    st = run_research(runner=writing_runner(GOOD, orders=orders), claude_path="claude", now=now)
+
+    dropped = st["orders"]["dropped"]
+    assert st["orders"]["message"] == "0 orders accepted, 53 dropped"
+    assert len(dropped) == 51 and all(d["reason"] == "unknown symbol" for d in dropped[:50])
+    assert dropped[-1] == {"entry": None, "reason": "3 more entries dropped: too many entries (limit 50)"}
+    assert len(pending(home)["dropped"]) == 53  # the loop records the overflow itself
+
+
+def test_bad_hand_over_file_is_mentioned(home):
+    (paths().data / "orders.pending.bad.json").write_text("{", encoding="utf-8")
+
+    st = run_research(runner=writing_runner(GOOD, orders="[]"), claude_path="claude", now=now)
+
+    assert st["orders"]["state"] == "applied"
+    assert st["orders"]["message"] == (
+        "0 orders accepted, 0 dropped; an earlier hand-over could not be read and was set aside as "
+        "data/orders.pending.bad.json"
+    )
+
+
+def test_blocked_tool_calls_are_counted(home):
+    stdout = json.dumps({
+        "is_error": False, "result": "ok", "total_cost_usd": 0.5,
+        "permission_denials": [{"tool_name": "Write"}, {"tool_name": "Bash"}],
+    })
+    st = run_research(runner=writing_runner(GOOD, result=(0, stdout, "")), claude_path="claude", now=now)
+    assert st["state"] == "done" and st["message"] == "analysis updated; 2 tool calls were blocked (see the log)"
+
+    one = stdout.replace(', {"tool_name": "Bash"}', "")
+    st = run_research(runner=writing_runner("too short", result=(0, one, "")), claude_path="claude", now=now)
+    assert st["state"] == "failed" and st["message"].endswith("too short; 1 tool call was blocked (see the log)")
 
 
 def test_unexpected_error_is_recorded_and_releases_lock(home):
@@ -390,11 +715,22 @@ def test_slow_failure_mentioning_model_is_not_retried(home):
     assert st["duration_seconds"] == 61
 
 
+def test_fallback_model_is_recorded_in_the_hand_over(home):
+    ok = writing_runner(GOOD, orders="[]")
+
+    def runner(cmd, prompt, cwd, timeout_s):
+        return (1, "Error: invalid model", "") if "--model" in cmd else ok(cmd, prompt, cwd, timeout_s)
+
+    st = run_research(runner=runner, claude_path="claude", now=now)
+
+    assert st["model"] == "cli-default" and pending(home)["model"] == "cli-default"
+
+
 def test_model_override_is_used_and_recorded(home):
     fake_ok = writing_runner(GOOD)
-    st = run_research(model="claude-fable-5-2", runner=fake_ok, claude_path="claude", now=now)
+    st = run_research(model=OTHER_MODEL, runner=fake_ok, claude_path="claude", now=now)
     cmd = fake_ok.calls[0]["cmd"]
-    assert cmd[cmd.index("--model") + 1] == "claude-fable-5-2" and st["model"] == "claude-fable-5-2"
+    assert cmd[cmd.index("--model") + 1] == OTHER_MODEL and st["model"] == OTHER_MODEL
 
 
 def test_already_running_does_not_call_runner(home):
@@ -437,6 +773,10 @@ def test_claude_command_permissions():
     assert "WebSearch" in allowed and "WebFetch" in allowed and not any(a.startswith("Bash") for a in allowed)
     assert "Read(./**)" in allowed and "Read" not in allowed
     assert any("analysis.next.md" in a for a in allowed) and any("events_research.next.toml" in a for a in allowed)
+    assert "Write(data/orders.next.json)" in allowed and "Edit(data/orders.next.json)" in allowed
+    write_rules = [a for a in allowed if a.startswith(("Write", "Edit"))]
+    assert len(write_rules) == 6 and all(".next." in rule for rule in write_rules)
+    assert not any("pending" in a or "accounts.db" in a for a in allowed)
     assert "Write" not in allowed and "Edit" not in allowed
     assert cmd[cmd.index("--output-format") + 1] == "json"
     assert "Bash" in cmd[cmd.index("--disallowedTools") + 1 :]
@@ -490,12 +830,61 @@ def test_run_claude_kills_the_process_on_timeout(tmp_path):
     assert time.monotonic() - began < 30
 
 
+def test_run_claude_does_not_hang_after_the_kill(tmp_path, monkeypatch):
+    class Stuck:
+        """A child that outlives the kill: every wait for it times out."""
+
+        pid = 4242
+        waits = []
+        killed = []
+
+        def __init__(self, cmd, **kwargs):
+            pass
+
+        def communicate(self, prompt=None, timeout=None):
+            self.waits.append(timeout)
+            raise subprocess.TimeoutExpired("claude", timeout)
+
+        def kill(self):
+            self.killed.append(True)
+
+    monkeypatch.setattr(research, "_kill_tree", lambda pid: None)
+    monkeypatch.setattr(research.subprocess, "Popen", Stuck)
+
+    with pytest.raises(TimeoutError):
+        run_claude(["claude"], "the prompt", tmp_path, 1)
+    assert Stuck.waits == [1, 10] and Stuck.killed == [True]
+
+
 def test_summarize_snapshot(home):
     assert make_home_snapshot(home, NOW)
     summary = summarize_snapshot(load_snapshot(paths().data).meta)
+    assert summary.startswith("Market: Risk-on · ")
     assert "UPCO" in summary and "LEVX" in summary
+    assert "- UPCO: 90 (ranked, Uptrend) - " in summary and "- DOWNCO: 10 (ranked, Downtrend) - " in summary
+    assert "In play today: LEVX" in summary and "Day-trade picks (in play, with a plan to act on): none" in summary
     assert "Upco shares gain after upbeat forecast" in summary and "https://example.com/UPCO/1" in summary
     assert "snapshot" in summarize_snapshot(None).lower()
+
+
+def test_summarize_plans(home):
+    assert make_home_snapshot(home, NOW)
+    meta = load_snapshot(paths().data).meta
+    meta["day_plans"]["NEWCO"]["stale"] = True
+
+    plans = summarize_plans(meta)
+
+    assert f"- UPCO: {meta['trend_plans']['UPCO']['line']}" in plans
+    assert f"- DOWNCO: {meta['trend_plans']['DOWNCO']['line']}" in plans
+    assert f"- LEVX: {meta['day_plans']['LEVX']['line']}" in plans
+    assert f"- NEWCO: {meta['day_plans']['NEWCO']['line']} (stale: from an earlier session)" in plans
+    assert plans.index("Trend plans") < plans.index("- UPCO: Buy zone") < plans.index("Day-trade plans")
+    assert "no price snapshot" in summarize_plans(None).lower()
+
+
+def test_summarize_account_before_the_start():
+    assert summarize_account(None) == NOT_STARTED
+    assert summarize_account({"started_on": None, "cash": 100_000.0}) == NOT_STARTED
 
 
 def test_build_prompt_includes_inputs(home):
@@ -503,21 +892,151 @@ def test_build_prompt_includes_inputs(home):
     meta = load_snapshot(paths().data).meta
     events, errors = parse_events_toml(EVENTS_TOML, "test")
     assert errors == []
-    template = "Now: {{NOW}}\n{{SNAPSHOT}}\n{{EVENTS}}\n{{ANALYSIS}}\n{{RESEARCH_EVENTS}}\n"
+    template = "Now: {{NOW}}\n{{SNAPSHOT}}\n{{EVENTS}}\n{{ANALYSIS}}\n{{RESEARCH_EVENTS}}\n{{ACCOUNT}}\n{{PLANS}}\n"
 
-    result = build_prompt(template, meta, events, "The old analysis text.", EVENTS_TOML, NOW)
+    result = build_prompt(
+        template, meta, events, "The old analysis text.", EVENTS_TOML, NOW, "The account text.", "The plans text."
+    )
 
     assert "The old analysis text." in result
     assert "UPCO" in summarize_snapshot(meta) and summarize_snapshot(meta) in result
     assert "Upco product launch" in result
     assert "5:45 AM" in result and "November 19, 2026" in result
     assert 'source = "https://example.com/launch"' in result
+    assert "The account text.\nThe plans text.\n" in result
     assert "{{" not in result
 
 
 def test_build_prompt_leaves_placeholders_inside_inputs_alone(home):
-    result = build_prompt("{{ANALYSIS}}|{{EVENTS}}", None, [], "I wrote {{EVENTS}} once.", "", NOW)
+    result = build_prompt("{{ANALYSIS}}|{{EVENTS}}", None, [], "I wrote {{EVENTS}} once.", "", NOW, "", "")
     assert result.startswith("I wrote {{EVENTS}} once.|")
+    result = build_prompt("{{ANALYSIS}}|{{PLANS}}|{{ACCOUNT}}", None, [], "x", "", NOW, "I wrote {{PLANS}}.", "p")
+    assert result == "x|p|I wrote {{PLANS}}."
+
+
+# --- Fresh data and the prompt's inputs ----------------------------------------------
+
+
+def recording_refresh(events, saves=True):
+    """A refresh that records its call in `events` and, if `saves`, writes a fresh snapshot."""
+
+    def refresh(**kwargs):
+        events.append(("refresh", kwargs))
+        return make_home_snapshot(paths().home, kwargs["now"]) if saves else False
+
+    return refresh
+
+
+def recording_runner(events):
+    ok = writing_runner(GOOD)
+
+    def runner(cmd, prompt, cwd, timeout_s):
+        events.append(("runner", prompt))
+        return ok(cmd, prompt, cwd, timeout_s)
+
+    return runner
+
+
+def test_refreshes_first_when_the_snapshot_is_old(home):
+    assert make_home_snapshot(home, NOW - timedelta(minutes=31))
+    events = []
+
+    st = run_research(runner=recording_runner(events), refresh=recording_refresh(events), claude_path="claude",
+                      now=now)
+
+    assert st["state"] == "done"
+    assert [name for name, _ in events] == ["refresh", "runner"]
+    assert events[0][1] == {"now": NOW}
+    assert load_snapshot(paths().data).meta["fetched_at"] == "2026-11-19T13:45:00+00:00"
+
+
+def test_does_not_refresh_a_fresh_snapshot(home):
+    assert make_home_snapshot(home, NOW - timedelta(minutes=29))
+    events = []
+
+    run_research(runner=recording_runner(events), refresh=recording_refresh(events), claude_path="claude", now=now)
+
+    assert [name for name, _ in events] == ["runner"]
+
+
+def test_refreshes_when_there_is_no_snapshot(home):
+    events = []
+
+    st = run_research(runner=recording_runner(events), refresh=recording_refresh(events), claude_path="claude",
+                      now=now)
+
+    assert st["state"] == "done" and [name for name, _ in events] == ["refresh", "runner"]
+    assert "Upco shares gain after upbeat forecast" in events[1][1]  # the prompt used the new snapshot
+
+
+def test_failed_refresh_does_not_stop_the_run(home):
+    events = []
+
+    st = run_research(runner=recording_runner(events), refresh=recording_refresh(events, saves=False),
+                      claude_path="claude", now=now)
+
+    assert st["state"] == "done" and [name for name, _ in events] == ["refresh", "runner"]
+    assert "No price snapshot is available yet" in events[1][1]
+    assert "refresh" in log_text(st)
+
+
+def test_prompt_has_account_plans_and_mood(home):
+    assert make_home_snapshot(home, NOW)
+    meta = load_snapshot(paths().data).meta
+    fake_ok = writing_runner(GOOD)
+
+    run_research(runner=fake_ok, claude_path="claude", now=now)
+    prompt = fake_ok.calls[0]["prompt"]
+
+    assert NOT_STARTED in prompt
+    assert "Market: Risk-on" in prompt
+    assert f"- UPCO: {meta['trend_plans']['UPCO']['line']}" in prompt
+    assert "{{" not in prompt
+
+
+def test_prompt_shows_positions_orders_and_recent_trades(home):
+    assert make_home_snapshot(home, NOW)
+    conn = connect(paths().data / "accounts.db")
+    ensure_started(conn, NOW)
+    conn.execute(
+        "INSERT INTO positions (account, symbol, style, shares, entry_price, entry_at, stop, initial_stop, status) "
+        "VALUES ('claude', 'UPCO', 'trend', 10, 100.0, ?, 90.0, 90.0, 'open')",
+        (NOW.isoformat(),),
+    )
+    conn.execute(
+        "INSERT INTO positions (account, symbol, style, shares, entry_price, entry_at, stop, initial_stop, status, "
+        "exit_price, exit_at, exit_reason, pnl) "
+        "VALUES ('claude', 'DOWNCO', 'day', 20, 80.0, ?, 78.0, 78.0, 'closed', 78.0, ?, 'stop', -40.0)",
+        ("2026-11-18T10:00:00-05:00", "2026-11-18T11:30:00-05:00"),
+    )
+    conn.execute(
+        "INSERT INTO positions (account, symbol, style, shares, entry_price, entry_at, stop, initial_stop, status) "
+        "VALUES ('rules', 'NEWCO', 'trend', 5, 70.0, ?, 60.0, 60.0, 'open')",
+        (NOW.isoformat(),),
+    )
+    conn.execute("UPDATE accounts SET cash = 99000.0 WHERE name = 'claude'")
+    conn.commit()
+    place_order(
+        conn, "claude", symbol="LEVX", side="buy", style="day", type="limit", price=120.0, stop=118.0, target=125.0,
+        expires="today", session_date=NOW.date(), reason="silver bounce", source="research", why=[], where=[],
+        now=NOW,
+    )
+    conn.close()
+    price = next(row["price"] for row in load_snapshot(paths().data).meta["day"] if row["symbol"] == "UPCO")
+    fake_ok = writing_runner(GOOD)
+
+    run_research(runner=fake_ok, claude_path="claude", now=now)
+    prompt = fake_ok.calls[0]["prompt"]
+
+    assert NOT_STARTED not in prompt
+    assert "Cash $99,000.00" in prompt
+    assert f"- UPCO (trend): 10 shares, entry $100.00, stop $90.00, now ${price:,.2f}" in prompt
+    assert "- DOWNCO (day): 20 shares, entry $80.00, exit $78.00 on 2026-11-18 (stop), P&L -$40.00 (-2.5%)" in prompt
+    assert "- buy LEVX (day): limit $120.00, stop $118.00, target $125.00, expires today; reason: silver bounce" in (
+        prompt
+    )
+    assert "NEWCO (trend)" not in prompt  # the Rules account's position isn't Claude's
+
 
 
 def test_prompt_sent_to_claude_has_snapshot_and_upcoming_events(home):
@@ -542,11 +1061,21 @@ def test_prompt_sent_to_claude_has_snapshot_and_upcoming_events(home):
 
 def test_prompt_template_states_the_contract():
     template = paths().prompt.read_text(encoding="utf-8")
-    for placeholder in ("{{NOW}}", "{{SNAPSHOT}}", "{{EVENTS}}", "{{ANALYSIS}}", "{{RESEARCH_EVENTS}}"):
+    placeholders = ("{{NOW}}", "{{SNAPSHOT}}", "{{EVENTS}}", "{{ANALYSIS}}", "{{RESEARCH_EVENTS}}", "{{ACCOUNT}}",
+                    "{{PLANS}}")
+    for placeholder in placeholders:
         assert template.count(placeholder) == 1
-    for heading in REQUIRED_HEADINGS:
-        assert heading in template
+    assert "<trade_plans>\n{{PLANS}}\n</trade_plans>" in template
+    assert "<claude_account>\n{{ACCOUNT}}\n</claude_account>" in template
+    headings_block = "```\n" + "\n".join(REQUIRED_HEADINGS) + "\n```"
+    assert headings_block in template
     assert "data/analysis.next.md" in template and "data/events_research.next.toml" in template
+    assert "data/orders.next.json" in template and "update_stop" in template
+    assert "You can write exactly three files" in template
+    for label in ("**Case for**", "**Case against**", "**Verdict**", "**My entry**", "**Key headlines**"):
+        assert label in template
+    assert "This file replaces all your unfilled orders. Write `[]` to cancel them and place none." in template
+    assert "Your stops don't trail automatically: raise them with `update_stop`." in template
     assert "macro | earnings | ipo | company | other" in template
     assert "high | medium | low" in template
     assert "single source" in template
@@ -562,8 +1091,30 @@ def test_main_passes_model_override(home, monkeypatch):
 
     monkeypatch.setattr(research, "run_research", fake_run)
 
-    assert main(["--model", "claude-fable-5-2"]) == 0
-    assert seen["model"] == "claude-fable-5-2"
+    assert main(["--model", OTHER_MODEL]) == 0
+    assert seen["model"] == OTHER_MODEL
+
+
+def test_scheduled_run_skips_a_holiday(home, monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(research, "run_research", lambda **kwargs: calls.append(kwargs))
+
+    assert main(["--scheduled"], now=datetime(2026, 11, 26, 6, 10, tzinfo=PT)) == 0  # Thanksgiving
+
+    assert calls == [] and capsys.readouterr().out == "Not a trading day; skipping.\n"
+
+
+def test_scheduled_run_runs_on_a_trading_day(home, monkeypatch):
+    calls = []
+
+    def fake_run(settings=None, **kwargs):
+        calls.append(kwargs)
+        return {"state": "done", "message": "analysis updated"}
+
+    monkeypatch.setattr(research, "run_research", fake_run)
+
+    assert main(["--scheduled"], now=datetime(2026, 11, 27, 6, 10, tzinfo=PT)) == 0  # an early close still trades
+    assert calls == [{"model": None}]
 
 
 def test_main_without_model_and_failed_run(home, monkeypatch):
@@ -584,10 +1135,11 @@ def test_launch_background_starts_detached_module(home, monkeypatch):
     monkeypatch.setattr(research.subprocess, "Popen", lambda cmd, **kwargs: started.append((cmd, kwargs)))
 
     research.launch_background()
-    research.launch_background("claude-fable-5-2")
+    research.launch_background(OTHER_MODEL)
 
     (plain, kwargs), (override, _) = started
     assert plain[1:] == ["-m", "tracker.research"]
-    assert override[1:] == ["-m", "tracker.research", "--model", "claude-fable-5-2"]
+    assert override[1:] == ["-m", "tracker.research", "--model", OTHER_MODEL]
+    assert "--scheduled" not in plain + override
     assert kwargs["cwd"] == home
     assert kwargs["creationflags"] == research.CREATE_NO_WINDOW | research.DETACHED_PROCESS
