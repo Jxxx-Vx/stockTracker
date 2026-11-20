@@ -80,7 +80,7 @@ CLOSE_DONE_NOTE = "traders_close_done"  # the ET date whose after-the-close step
 RISK_OFF = "Risk-off"
 SIT_OUT_CANCEL = "cancelled: this trader sits out Risk-off days"
 ARMED_TO_MARKET = "closed above the trigger at the last close; fill = first regular bar seen"
-STYLE_WORDS = {"day": "Day-trade plan", "trend": "Trend plan", "dip": "Dip-buy plan"}
+STYLE_WORDS = {"day": "Day-trade plan", "trend": "Trend plan", "dip": "Dip-buy plan", "discount": "Discount ladder"}
 
 
 
@@ -138,6 +138,23 @@ def _ranked(meta: dict, n: int, score: Callable[[dict], float | None], words: st
     return picked
 
 
+def _discounts(meta: dict, n: int) -> list[Candidate]:
+    """The value strategy: the top `n` names with a discount ladder that is a go, by the Best buys value score
+    (a name with no value score ranks after those with one, by its Best buys total)."""
+    plans = meta.get("discount_plans") or {}
+    rows = [row for row in meta.get("trend") or [] if (plans.get(row["symbol"]) or {}).get("status") == "ok"]
+    def key(row):
+        value = _component(row, "value")
+        total = rules_account._finite((row.get("best") or {}).get("total"))
+        return (value is None, -(value or 0.0), -(total or 0.0))
+    picked = []
+    for i, row in enumerate(sorted(rows, key=key)[:n], start=1):
+        value = _component(row, "value")
+        score = "no value score" if value is None else f"value score {value:.0f}"
+        picked.append(Candidate(row["symbol"], plans[row["symbol"]], f"discount ladder, {score}, #{i} of the top {n}"))
+    return picked
+
+
 def pick(meta: dict, strategy: str, n: int) -> list[Candidate]:
     """What a strategy would buy now from the snapshot, best first, before the persona's universe and limits."""
     if strategy == "trend":
@@ -152,7 +169,7 @@ def pick(meta: dict, strategy: str, n: int) -> list[Candidate]:
         return _ranked(meta, n, lambda row: rules_account._finite((row.get("best") or {}).get("total")),
                        "Best buys score")
     if strategy == "value":
-        return _ranked(meta, n, lambda row: _component(row, "value"), "value score")
+        return _discounts(meta, n)
     if strategy == "resilience":
         return _ranked(meta, n, lambda row: _component(row, "resilience"), "resilience score")
     if strategy == "leveraged_day":
@@ -305,13 +322,32 @@ def place_orders(conn: Connection, p: Persona, c: Cycle) -> int:
     live = live_orders(conn, p.account)
     taken = {row["symbol"] for row in held} | {row["symbol"] for row in live}
     taken |= {row["symbol"] for row in session_orders(conn, p.account, c.today) if row["side"] == "buy"}
-    slots = p.max_positions - len(held) - sum(row["side"] == "buy" for row in live)
+    # a name counts once, however many discount tranches of it are held or ordered
+    slots = p.max_positions - len({row["symbol"] for row in held} | {row["symbol"] for row in live if row["side"] == "buy"})
     placed = 0
+    ladders = {row["symbol"] for row in held if row["style"] == "discount"}
     for strategy in p.strategies:
-        for candidate in c.candidates(strategy, p.top_n):
+        candidates = c.candidates(strategy, p.top_n)
+        if strategy == "value":  # a ladder it holds keeps buying its tranches after the name leaves the top
+            listed = {cand.symbol for cand in candidates}
+            plans = c.meta.get("discount_plans") or {}
+            candidates = candidates + [Candidate(s, plans.get(s) or {"style": "discount"}, "a ladder it holds")
+                                       for s in sorted(ladders - listed)]
+        for candidate in candidates:
+            if candidate.plan.get("style") == "discount":
+                if candidate.symbol in ladders:
+                    if candidate.symbol not in {row["symbol"] for row in live}:
+                        placed += _ladder(conn, p, c, strategy, candidate)
+                    continue
             if slots <= 0:
                 return placed
             if candidate.symbol in taken or not in_universe(p, candidate.symbol, c.levered):
+                continue
+            if candidate.plan.get("style") == "discount":
+                if (n := _ladder(conn, p, c, strategy, candidate)):
+                    taken.add(candidate.symbol)
+                    slots -= 1
+                    placed += n
                 continue
             try:
                 ok = _order(conn, p, c, strategy, candidate)
@@ -379,6 +415,66 @@ def _order(conn: Connection, p: Persona, c: Cycle, strategy: str, candidate: Can
         heat_cap=heat_cap,
     )
     return True
+
+
+def _ladder(conn: Connection, p: Persona, c: Cycle, strategy: str, candidate: Candidate) -> int:
+    """The persona's orders for a discount ladder: one per tranche still to buy (rules_account.ladder_orders).
+    A new ladder's stop is the persona's stop_mult × the plan's distance under the planned average; its part-sale
+    target is always the plan's (the ladder needs it). Each tranche risks a third of the persona's risk, takes at
+    most a third of its position cap, and is regime-scaled when the persona is. Returns how many it placed."""
+    plan = rules_account._plan(candidate.plan) if candidate.plan.get("status") else None
+    price = rules_account._positive(c.market.prices.get(candidate.symbol))
+    ladder, tranches, _ = rules_account.ladder_orders(conn, p.account, candidate.symbol, plan, price, c.today)
+    if ladder is None or not tranches:
+        return 0
+    held = any(row["symbol"] == candidate.symbol for row in open_positions(conn, p.account))
+    if not held and p.stop_mult != 1:
+        stop = round(ladder["average"] - p.stop_mult * (ladder["average"] - ladder["stop"]), 2)
+        if not 0 < stop < min(t["level"] for t in tranches):
+            return 0
+        ladder = ladder | {"stop": stop}
+    count = len(ladder["levels"])
+    fraction, heat_cap = p.risk_fraction, None
+    why_tail = []
+    if p.regime_aware:
+        scale = regime.risk_scale(c.meta, candidate.symbol, p.risk_fraction)
+        fraction, heat_cap = scale.fraction, HEAT_CAP
+        why_tail.append(f"Regime-aware: {scale.line}")
+    fraction = round(fraction / count, 6)
+    reason = f"{p.name} · {STRATEGY_LABELS[strategy]}: {candidate.plan.get('rule', 'its discount ladder')}"
+    placed = 0
+    for tranche in tranches:
+        market = tranche["order"] == "market"
+        level = tranche["level"]
+        if heat_cap is not None:
+            why_not = heat_skip(conn, p.account, c.market.prices, price=price if market else level,
+                                stop=ladder["stop"], risk_fraction=fraction)
+            if why_not is not None:
+                entry = {"order": tranche["order"], "price": level, "stop": ladder["stop"],
+                         "target": ladder["target"], "expires": "today"}
+                record_rejected(conn, p.account, symbol=candidate.symbol, reason=reason, source=p.account,
+                                why_not=why_not, now=c.now, style="discount", entry=entry)
+                continue
+        place_order(
+            conn, p.account, symbol=candidate.symbol, side="buy", style="discount", type=tranche["order"],
+            price=None if market else level, stop=ladder["stop"], target=ladder["target"], expires="today",
+            session_date=c.today, reason=reason, source=p.account,
+            why=[
+                f"{p.name} ({p.id}), {STRATEGY_LABELS[strategy]} rule: {candidate.why}",
+                f"Discount ladder, tranche {tranche['n']} of {count} at {money(level)}",
+                rules_account._context_line(c.meta, candidate.symbol),
+                f"{p.name}'s modifiers: a third of its {pct_words(p.risk_fraction)} risk and of its "
+                f"{pct_words(p.max_position_pct)} position cap per tranche · stop {p.stop_mult:g}× the plan's "
+                f"distance ({money(ladder['stop'])}) · the plan's part-sale target",
+                *why_tail,
+            ],
+            where=[f"tranche {tranche['n']}: " + ("at or above the price, so buy now" if market
+                                                   else f"limit = its level {money(level)}")],
+            now=c.now, risk_fraction=fraction, levels=["the ladder's stop", "the ladder's part-sale target"],
+            heat_cap=heat_cap, position_cap=p.max_position_pct / count, ladder=ladder | {"tranche": tranche["n"]},
+        )
+        placed += 1
+    return placed
 
 
 def _start(conn: Connection, p: Persona, c: Cycle) -> bool:

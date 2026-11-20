@@ -269,10 +269,10 @@ def load_personas(path: Path | None = None) -> tuple[list[Persona], list[str]]:
 _STRATEGY_WORDS = {
     "trend": "the top {n} trend picks (uptrends above the 200-day), on the trend plan",
     "best_top": "the top {n} Best buys by the combined score, on the trend plan",
-    "dip": "the top {n} dip buys (oversold quality stocks starting to bounce), on the dip plan",
+    "dip": "the top {n} dip buys (sharp drops or oversold names starting to bounce), on the rebound plan",
     "day": "the top {n} day-trade picks, on the day plan",
     "on_deck": "the first {n} on-deck names, on a close above 1.01 × the 200-day",
-    "value": "the {n} cheapest names by the Best buys value score, when their trend plan is a go",
+    "value": "the {n} cheapest names by the Best buys value score that have a discount ladder, in three tranches",
     "resilience": "the {n} most resilient names by the Best buys resilience score, when their trend plan is a go",
     "leveraged_day": "day plans for SQQQ, AGQ and UGL only",
 }

@@ -24,6 +24,7 @@ from tests.test_simulate import (
 from tracker import traders
 from tracker.accounts import connect, live_orders, open_positions, place_order, process_fills
 from tracker.config import ROOT
+from tracker.plans import discount_plan
 from tracker.personas import (
     STRATEGIES,
     Persona,
@@ -217,10 +218,46 @@ def test_best_top_ranks_by_the_combined_score_and_needs_a_go_plan():
     assert [c.symbol for c in traders.pick(ranked_meta(), "best_top", 3)] == ["BBB", "CCC"]
 
 
-def test_value_and_resilience_rank_by_their_component():
-    assert [c.symbol for c in traders.pick(ranked_meta(), "value", 3)] == ["CCC", "BBB"]
+def test_resilience_ranks_by_its_component():
     assert [c.symbol for c in traders.pick(ranked_meta(), "resilience", 2)] == ["AAA"]
-    assert "value score 95" in traders.pick(ranked_meta(), "value", 3)[0].why
+
+
+def value_meta():
+    """ranked_meta with discount ladders: AAA and CCC go, DDD fails its quality check."""
+    m = ranked_meta()
+    m["discount_plans"] = {
+        "AAA": asdict(discount_plan("AAA", price=75.0, high_52w=100.0, atr=3.0)),
+        "CCC": asdict(discount_plan("CCC", price=65.0, high_52w=100.0, atr=3.0)),
+        "DDD": asdict(discount_plan("DDD", price=65.0, high_52w=100.0, atr=3.0, quality=(False, "no"))),
+    }
+    return m
+
+
+def test_value_buys_discount_ladders_by_the_value_score():
+    # the value strategy now trades discount ladders (it bought trend plans before); DDD's ladder isn't a go
+    picks = traders.pick(value_meta(), "value", 3)
+    assert [c.symbol for c in picks] == ["CCC", "AAA"] and picks[0].plan["style"] == "discount"
+    assert picks[0].why == "discount ladder, value score 95, #1 of the top 3"
+    assert traders.pick(ranked_meta(), "value", 3) == []
+
+
+def test_a_value_persona_orders_every_tranche_and_keeps_its_ladder(conn):
+    p = persona(strategy="value", risk_fraction=0.03, max_position_pct=0.3, stop_mult=1.0, top_n=1)
+    m = value_meta()
+    prices = {"CCC": 65.0, "QQQ": 500.0}
+    traders.run(conn, pt(7, 0), m, view({s: flat(pt(7, 0), v) for s, v in prices.items()}), [p])
+    orders = account_orders(conn, p.account)
+    assert [(o["symbol"], o["style"], o["type"], o["price"]) for o in orders] == [
+        ("CCC", "discount", "market", None), ("CCC", "discount", "market", None), ("CCC", "discount", "limit", 60.0)]
+    assert {o["risk_fraction"] for o in orders} == {0.01} and all(o["position_cap"] == pytest.approx(0.1) for o in orders)
+    traders.run(conn, pt(7, 5), m, view({s: flat(pt(7, 5), v) for s, v in prices.items()}), [p])
+    assert sorted(pos["symbol"] for pos in open_positions(conn, p.account)) == ["CCC", "CCC"]
+    # the next session CCC is no longer listed, but the ladder it holds still orders its last tranche
+    m2 = ranked_meta()
+    traders.run(conn, pt(7, 0, day=20), m2, view({s: flat(pt(7, 0, day=20), v) for s, v in prices.items()}), [p])
+    later = [o for o in account_orders(conn, p.account) if o["session_date"] == "2026-11-20"]
+    assert [(o["symbol"], o["type"], o["price"]) for o in later] == [("CCC", "limit", 60.0)]
+    assert "a ladder it holds" in _lines(later[0], 1)[0]
 
 
 def test_day_buys_fresh_day_picks_only():
