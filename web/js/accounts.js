@@ -111,6 +111,17 @@ function claudeCaption(payload) {
   return `<div class="acap warn">⚠ ${esc(orders.message || 'No research run has handed over orders yet.')}</div>`;
 }
 
+/** The Rules account's portfolio heat as the server worked it out: open and pending risk as a share of equity,
+    against the cap its buys are sized under. */
+function heatLine(h) {
+  if (!h || !Number.isFinite(h.fraction)) return '';
+  const share = v => `${(v * 100).toFixed(1)}%`;
+  const near = h.cap_fraction != null && h.fraction >= h.cap_fraction * 0.8;
+  const title = `Open positions ${wholeMoney(h.open)} + pending buys ${wholeMoney(h.pending)} at risk if every stop is hit`;
+  return `<div class="ln heat c-hide" title="${esc(title)}"><span class="k">Heat</span><b class="${near ? 'hot' : ''}">${esc(share(h.fraction))}</b>`
+    + `${h.cap_fraction != null ? `<span class="k">of a ${esc(`${Math.round(h.cap_fraction * 100)}%`)} cap</span>` : ''}</div>`;
+}
+
 function card(payload, name) {
   const a = (payload.accounts ?? []).find(x => x.name === name);
   if (!a) {
@@ -131,7 +142,8 @@ function card(payload, name) {
       <div class="ln today">${dayChange(a.today)}</div>
       <div class="ln">${upDown(a.vs_qqq, pct(a.vs_qqq))}<span class="k">vs QQQ</span></div>
       <div class="ln c-hide"><span class="k">Cash</span><b>${money(a.cash)}</b></div>
-      <div class="ln c-hide"><span class="k">Max drawdown</span>${upDown(a.max_drawdown, pct(a.max_drawdown))}</div></div>
+      <div class="ln c-hide"><span class="k">Max drawdown</span>${upDown(a.max_drawdown, pct(a.max_drawdown))}</div>
+      ${name === 'rules' ? heatLine(a.heat) : ''}</div>
     <table class="astats c-hide"><thead><tr><th></th><th>Trades</th><th>Win rate</th><th>Avg win</th><th>Avg loss</th></tr></thead>
       <tbody>${row('All', s.all)}${row('Day', s.day)}${row('Trend', s.trend)}${row('Dip', s.dip)}</tbody></table></div><div class="c-hide">${caption}</div>`;
 }
@@ -256,6 +268,7 @@ function sizingTable(lines) {
   const risk = get(/^risk per share = entry − stop = (.*) = (\S+) → the risk limit allows (.*)$/);
   const cap = get(/^position cap: (\S+) of equity = (\S+) → (.*)$/);
   const cash = get(/^cash available: (\S+) → (.*)$/);
+  const heat = get(/^portfolio heat cap: (\S+) of equity = (\S+), less (\S+) open and pending risk = (\S+) room → (.*)$/);
   const chosen = get(/^chosen: (.*), limited by (.*)$/);
   const atRisk = get(/^at risk: (\S+) \((.*)\)$/);
   if (!equity || !risk || !cap || !cash || !chosen) return null;
@@ -263,9 +276,10 @@ function sizingTable(lines) {
   const bind = chosen[2];
   const tr = (key, label, how, n) => `<tr class="${bind === key ? 'bind' : ''}"><td>${label}${bind === key ? '<span class="bindtag">binding</span>' : ''}</td>`
     + `<td class="how">${how}</td><td><b>${esc(n)}</b></td></tr>`;
+  const limits = heat ? 'four' : 'three';
   const result = /^0 share/.test(chosen[1])
-    ? `<b>0 shares: nothing could be bought</b><span>the smallest of the three is ${esc(bind)}, so the order was rejected</span>`
-    : `<b>${esc(cap1(chosen[1]))}</b><span>the smallest of the three, limited by ${esc(bind)}`
+    ? `<b>0 shares: nothing could be bought</b><span>the smallest of the ${limits} is ${esc(bind)}, so the order was rejected</span>`
+    : `<b>${esc(cap1(chosen[1]))}</b><span>the smallest of the ${limits}, limited by ${esc(bind)}`
       + `${atRisk ? ` · at risk if stopped: <b class="inline">${esc(atRisk[1])}</b>, ${esc(atRisk[2])}` : ''}</span>`;
   return `<div class="sizing"><div class="eqline"><span>Equity at the time <b>${esc(equity[1])}</b></span>`
     + `<span>Risk budget, ${esc(budget?.[1] ?? '')} of equity <b>${esc(budget?.[2] ?? '—')}</b></span></div>
@@ -273,6 +287,7 @@ function sizingTable(lines) {
     ${tr('the risk budget', 'Risk', `${esc(budget?.[2] ?? '')} ÷ risk per share <b>${esc(risk[2])}</b> <span class="muted">(entry ${esc(risk[1])})</span>`, risk[3])}
     ${tr('the position cap', 'Position cap', `${esc(cap[1])} of equity ${esc(cap[2])} ÷ entry ${esc(entry)}`, cap[3])}
     ${tr('available cash', 'Cash', `cash available ${esc(cash[1])} ÷ entry ${esc(entry)}`, cash[2])}
+    ${heat ? tr('the portfolio heat cap', 'Heat cap', `${esc(heat[1])} of equity ${esc(heat[2])} − ${esc(heat[3])} already at risk = ${esc(heat[4])} ÷ risk per share <b>${esc(risk[2])}</b>`, heat[5]) : ''}
     </tbody></table><div class="chosen">${result}</div></div>`;
 }
 

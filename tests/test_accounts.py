@@ -22,10 +22,12 @@ from tracker.accounts import (
     equity_series,
     exit_fill,
     get_note,
+    heat_skip,
     live_orders,
     open_positions,
     open_symbols,
     place_order,
+    portfolio_heat,
     process_fills,
     raise_stop,
     record_equity,
@@ -860,8 +862,9 @@ def test_old_database_gains_the_risk_fraction_and_levels_columns(tmp_path):
     upgraded = connect(path)
     try:
         columns = [row["name"] for row in upgraded.execute("PRAGMA table_info(orders)")]
-        assert columns[-3:] == ["risk_fraction", "levels_lines", "in_play"]
+        assert columns[-4:] == ["risk_fraction", "levels_lines", "in_play", "heat_cap"]
         assert upgraded.execute("SELECT in_play FROM orders WHERE symbol = 'OLD'").fetchone()[0] is None
+        assert upgraded.execute("SELECT heat_cap FROM orders WHERE symbol = 'OLD'").fetchone()[0] is None
         assert upgraded.execute("SELECT levels_lines FROM orders WHERE symbol = 'OLD'").fetchone()[0] == "[]"
         assert upgraded.execute("SELECT risk_fraction FROM orders WHERE symbol = 'OLD'").fetchone()[0] is None
         _place(upgraded, "rules", style="dip", risk_fraction=0.075)
@@ -905,3 +908,84 @@ def test_step_4_says_where_the_stop_and_target_came_from(conn):
         "target $293.65 = the session high, the nearest level above the entry",
     ]
     assert _lines(_log(msft), 4) == ["initial stop $280.00 = Claude's stop", "no target"]
+
+
+# --- Portfolio heat ---------------------------------------------------------------
+
+
+def _open_position(conn, account, symbol, *, shares, entry, stop):
+    conn.execute(
+        "INSERT INTO positions (account, symbol, style, shares, entry_price, entry_at, entry_bar_ts, stop, "
+        "initial_stop, status) VALUES (?, ?, 'trend', ?, ?, ?, ?, ?, ?, 'open')",
+        (account, symbol, shares, entry, NOW.isoformat(), NOW.isoformat(), stop, stop),
+    )
+    conn.execute("UPDATE accounts SET cash = cash - ? WHERE name = ?", (shares * entry, account))
+    conn.commit()
+
+
+def test_heat_is_open_risk_plus_pending_buys_over_equity(conn):
+    ensure_started(conn, NOW)
+    _open_position(conn, "rules", "MSFT", shares=100, entry=100.0, stop=90.0)  # $1,000 at risk
+    _open_position(conn, "rules", "NVDA", shares=10, entry=100.0, stop=105.0)  # a stop above the entry risks nothing
+    # a pending trigger at $200, stop $190: 15% of $100,000 allows 1,500 shares, the cash ($89,000) 445 → $4,450
+    _rules_order(conn, symbol="AMD", price=200.0, stop=190.0, target=None)
+    heat = portfolio_heat(conn, "rules", {})
+    assert heat["open"] == pytest.approx(1_000.0) and heat["pending"] == pytest.approx(4_450.0)
+    assert heat["equity"] == pytest.approx(100_000.0) and heat["fraction"] == pytest.approx(0.0545)
+    assert heat["cap"] == pytest.approx(30_000.0) and heat["room"] == pytest.approx(30_000.0 - 5_450.0)
+
+
+def test_pending_buys_share_the_cash_oldest_first(conn):
+    ensure_started(conn, NOW)
+    _rules_order(conn, symbol="AAA", price=100.0, stop=90.0, target=None)  # all the cash: 1,000 shares, $10,000
+    _rules_order(conn, symbol="BBB", price=100.0, stop=90.0, target=None)  # no cash left: nothing pending
+    assert portfolio_heat(conn, "rules", {})["pending"] == pytest.approx(10_000.0)
+
+
+def test_a_fill_under_the_heat_cap_is_sized_down_to_fit(conn):
+    ensure_started(conn, NOW)
+    _open_position(conn, "rules", "WIDE", shares=300, entry=100.0, stop=20.0)  # $24,000 at risk: $6,000 room
+    _rules_order(conn, symbol="MSFT", heat_cap=0.30, price=100.0, stop=90.0, target=None)
+    process_fills(conn, NOW, {"MSFT": Bar(NOW, 100.0, 100.0, 100.0, 100.0)}, {})
+    [msft] = [p for p in open_positions(conn) if p["symbol"] == "MSFT"]
+    lines = _lines(_log(msft), 3)
+    # fill $100.05: the risk allows 1,492 shares, the cash 699, the heat cap $6,000 ÷ $10.05 = 597
+    assert msft["shares"] == 597
+    assert ("portfolio heat cap: 30% of equity = $30,000.00, less $24,000.00 open and pending risk = $6,000.00 "
+            "room → 597 shares") in lines
+    assert lines[-2] == "chosen: 597 shares, limited by the portfolio heat cap"
+
+
+def test_a_buy_with_too_little_room_under_the_heat_cap_is_rejected(conn):
+    ensure_started(conn, NOW)
+    _open_position(conn, "rules", "WIDE", shares=330, entry=100.0, stop=10.0)  # $29,700 at risk: $300 room
+    order = _rules_order(conn, heat_cap=0.30, stop=280.0)  # 41 shares fit of the 233 the cash allows
+    process_fills(conn, NOW, {"AAPL": BAR}, {})
+    row = _row(conn, "orders", order)
+    assert row["status"] == "rejected"
+    assert row["status_reason"].startswith("portfolio heat 29.7% of equity leaves $300.00 of risk under the 30% cap")
+    assert "under the 25% a buy needs" in row["status_reason"]
+
+
+def test_an_order_without_a_heat_cap_ignores_the_heat(conn):
+    ensure_started(conn, NOW)
+    _open_position(conn, "rules", "WIDE", shares=330, entry=100.0, stop=10.0)
+    _rules_order(conn, stop=280.0)
+    process_fills(conn, NOW, {"AAPL": BAR}, {})
+    [aapl] = [p for p in open_positions(conn) if p["symbol"] == "AAPL"]
+    assert aapl["shares"] == 233 and not any("heat" in line for line in _lines(_log(aapl), 3))
+
+
+def test_heat_skip_before_placing(conn):
+    ensure_started(conn, NOW)
+    assert heat_skip(conn, "rules", {}, price=100.0, stop=90.0, risk_fraction=0.15) is None
+    _open_position(conn, "rules", "WIDE", shares=330, entry=100.0, stop=10.0)
+    why = heat_skip(conn, "rules", {}, price=100.0, stop=90.0, risk_fraction=0.15)
+    assert why is not None and "room for 30 shares of 670" in why
+
+
+def test_the_account_view_carries_the_heat(conn):
+    ensure_started(conn, NOW)
+    _open_position(conn, "rules", "MSFT", shares=100, entry=100.0, stop=90.0)
+    heat = account_view(conn, "rules", {"MSFT": 100.0})["heat"]
+    assert heat["fraction"] == pytest.approx(0.01) and heat["cap_fraction"] == 0.30

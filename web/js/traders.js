@@ -6,8 +6,9 @@
    orders and places rows by values the payload holds. Persona names and bios are hand-edited text and go through
    esc, like every other string.
 
-   Left: highlights (top strip), the strategy scoreboard and the crowd (collapsible), the controls (period, group
-   by, strategy and risk chips, holding / traded-today toggles), and the leaderboard: sortable by any column
+   Left: highlights (top strip), the strategy scoreboard with its regime-aware / not split and the crowd
+   (collapsible), the controls (period, group by, strategy, risk and regime chips, holding / traded-today toggles),
+   and the leaderboard: sortable by any column
    (return, descending, by default), searchable from the header box, with ☆ pins (kept in the browser, always
    first) and checkboxes to compare. Middle: the selected trader (or the comparison). Right: the decision log of
    the selected position, order or trade, drawn by the Accounts tab's own components.
@@ -26,7 +27,8 @@ const MINUS = '−';
 const COMPARE_MAX = 4;
 // One warm, palette-safe colour per compared trader (CSS tokens), QQQ stays grey and dashed.
 const COMPARE_COLORS = ['--cmp-1', '--cmp-2', '--cmp-3', '--cmp-4'];
-const GROUP_BYS = [['none', 'None'], ['strategy', 'Strategy'], ['risk', 'Risk level'], ['universe', 'Universe']];
+const GROUP_BYS = [['none', 'None'], ['strategy', 'Strategy'], ['risk', 'Risk level'], ['universe', 'Universe'], ['regime', 'Regime-aware']];
+const REGIME_TITLE = 'regime-aware traders scale their risk with the market and with each ticker’s volatility, under a heat cap';
 const COLUMNS = [
   ['rank', 'Rank', 'asc', '#'], ['move', 'Move', 'desc', '±'], ['name', 'Trader', 'asc'], ['strategy', 'Strategy', 'asc'],
   ['ret', 'Return', 'desc'], ['today', 'Today', 'desc'], ['vs', 'vs QQQ', 'desc'], ['win', 'Win rate', 'desc', 'Win'],
@@ -39,7 +41,7 @@ const NAMES = { pos: 'positions', ord: 'orders', trade: 'trades', not: 'rejected
 // The latest payloads, the fetch counters and what the user has chosen on this tab.
 const local = { board: null, error: null, detail: null, detailError: null, compare: null, seq: 0, dseq: 0, cseq: 0, open: new Set() };
 const ui = {
-  period: 'all', groupBy: 'none', strategies: new Set(), bands: new Set(), holding: false, today: false, ticker: null,
+  period: 'all', groupBy: 'none', strategies: new Set(), bands: new Set(), regimes: new Set(), holding: false, today: false, ticker: null,
   checked: new Set(), comparing: false, collapsed: new Set(), item: null,
   pins: new Set(readList('traders.pins')), panels: !readFlag('traders.panels-hidden'),
 };
@@ -69,13 +71,14 @@ const periodLabel = () => (local.board?.periods ?? []).find(p => p.key === ui.pe
 // --- filters, order and groups ---------------------------------------------------------------------
 
 function active() {
-  return ui.strategies.size > 0 || ui.bands.size > 0 || ui.holding || ui.today || ui.ticker != null;
+  return ui.strategies.size > 0 || ui.bands.size > 0 || ui.regimes.size > 0 || ui.holding || ui.today || ui.ticker != null;
 }
 
 function visible(r, query) {
   if (query && ![r.name, r.id, r.label].some(t => String(t ?? '').toLowerCase().includes(query))) return false;
   if (ui.strategies.size && !ui.strategies.has(r.strategy)) return false;
   if (ui.bands.size && !ui.bands.has(r.risk_band)) return false;
+  if (ui.regimes.size && !ui.regimes.has(r.regime)) return false;
   if (ui.holding && !(r.holding > 0)) return false;
   if (ui.today && !(r.trades_today > 0)) return false;
   if (ui.ticker != null && !(r.held ?? []).includes(ui.ticker)) return false;
@@ -106,13 +109,18 @@ function member(m) {
   return m ? `<span class="mem" title="${esc(m.name)}">${esc(m.name)} ${signed(m.ret)}</span>` : dash;
 }
 
-function scoreboardHtml(groups) {
+/** The strategy scoreboard, then the regime split (regime-aware against the rest) under a rule. Each row filters
+    the leaderboard to its group. */
+function scoreboardHtml(groups, regimes) {
   if (!groups?.length) return '<div class="aempty">No traders yet.</div>';
   const head = '<tr><th>Strategy</th><th>N</th><th>Avg</th><th>Median</th><th>In profit</th><th>Best</th><th>Worst</th></tr>';
-  const rows = groups.map(g => `<tr class="${ui.strategies.size === 1 && ui.strategies.has(g.key) ? 'on' : ''}" data-strategy="${esc(g.key)}" role="button" tabindex="0">`
+  const line = (g, attr, on) => `<tr class="${on ? 'on' : ''}" ${attr}="${esc(g.key)}" role="button" tabindex="0">`
     + `<th>${esc(g.label)}</th><td>${esc(g.count)}</td><td>${signed(g.avg)}</td><td>${signed(g.median)}</td>`
-    + `<td>${g.in_profit == null ? dash : esc(`${Math.round(g.in_profit * 100)}%`)}</td><td>${member(g.best)}</td><td>${member(g.worst)}</td></tr>`).join('');
-  return `<table class="trscore"><thead>${head}</thead><tbody>${rows}</tbody></table>`;
+    + `<td>${g.in_profit == null ? dash : esc(`${Math.round(g.in_profit * 100)}%`)}</td><td>${member(g.best)}</td><td>${member(g.worst)}</td></tr>`;
+  const rows = groups.map(g => line(g, 'data-strategy', ui.strategies.size === 1 && ui.strategies.has(g.key))).join('');
+  const split = (regimes ?? []).map(g => line(g, 'data-regime', ui.regimes.size === 1 && ui.regimes.has(g.key))).join('');
+  const splitHead = split ? `<tr class="trsplit"><th colspan="7" title="${esc(REGIME_TITLE)}">Regime-aware or not</th></tr>` : '';
+  return `<table class="trscore"><thead>${head}</thead><tbody>${rows}${splitHead}${split}</tbody></table>`;
 }
 
 function crowdHtml(crowd) {
@@ -135,10 +143,11 @@ function controlsHtml(board) {
   const groupBy = `<label class="grp">Group by <select id="tr-groupby">${GROUP_BYS.map(([k, l]) => `<option value="${k}"${ui.groupBy === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>`;
   const strategies = (board.strategies ?? []).map(s => chip('fstrategy', s.key, s.label, ui.strategies.has(s.key))).join('');
   const bands = (board.risk_bands ?? []).map(b => chip('fband', b.key, `${b.label} ${b.range}`, ui.bands.has(b.key), 'risk per trade')).join('');
+  const regimes = (board.regimes ?? []).map(g => chip('fregime', g.key, g.label, ui.regimes.has(g.key), REGIME_TITLE)).join('');
   const toggles = chip('ftoggle', 'holding', 'Holding positions now', ui.holding) + chip('ftoggle', 'today', 'Traded today', ui.today)
     + (ui.ticker ? chip('ftoggle', 'ticker', `Holding ${ui.ticker} ×`, true, 'clear the crowd filter') : '');
   return `<div class="trow"><div class="segs" role="group" aria-label="Period">${periods}</div>${groupBy}<span class="spacer"></span>${toggles}</div>`
-    + `<div class="trow c-hide">${strategies}<span class="sep"></span>${bands}</div>`;
+    + `<div class="trow c-hide">${strategies}<span class="sep"></span>${bands}<span class="sep"></span>${regimes}</div>`;
 }
 
 // --- the leaderboard ----------------------------------------------------------------------------------
@@ -201,7 +210,7 @@ function drawBoard() {
     }
   }
   $('tr-list').innerHTML = html || `<div class="aempty">${rows.length ? 'No trader matches.' : 'No traders: personas.toml is missing or empty.'}</div>`;
-  $('tr-score').innerHTML = scoreboardHtml(board.groups?.[ui.period]?.strategy);
+  $('tr-score').innerHTML = scoreboardHtml(board.groups?.[ui.period]?.strategy, board.groups?.[ui.period]?.regime);
   $('tr-score-sub').textContent = `${periodLabel()} · click a row to filter`;
   $('tr-crowd').innerHTML = crowdHtml(board.crowd);
   const compare = $('tr-compare');
@@ -255,7 +264,8 @@ function detailHtml(d) {
     + tile('Today', signed(r.ret?.today)) + tile('vs QQQ', signed(r.vs_qqq)) + tile('Max drawdown', r.max_drawdown == null ? dash : esc(pct(r.max_drawdown)))
     + tile('Sharpe-like', ratio(r.sharpe)) + tile('Profit factor', ratio(r.profit_factor))
     + tile('Win rate', r.win_rate == null ? dash : esc(`${Math.round(r.win_rate * 100)}%`)) + tile('Trades', esc(r.trades ?? 0));
-  return `<div class="head"><h2>${esc(d.name)}</h2><span class="tag">${esc(d.label)}</span><div class="spacer"></div>`
+  const regime = d.regime_aware ? `<span class="tag rgaware" title="${esc(REGIME_TITLE)}">Regime-aware</span>` : '';
+  return `<div class="head"><h2>${esc(d.name)}</h2><span class="tag">${esc(d.label)}</span>${regime}<div class="spacer"></div>`
     + `<span class="sub">#${esc(r.rank?.all)} of ${esc(d.of)} ${move(r.rank_move)}</span></div>
     <div class="pbody scroll" id="tr-body">
       <p class="trbio">${esc(d.bio)}</p>
@@ -461,6 +471,14 @@ $('v-traders').addEventListener('click', event => {
   } else if ((el = hit('[data-fband]'))) {
     toggle(ui.bands, el.dataset.fband);
     drawBoard();
+  } else if ((el = hit('[data-fregime]'))) {
+    toggle(ui.regimes, el.dataset.fregime);
+    drawBoard();
+  } else if ((el = hit('tr[data-regime]'))) {
+    const key = el.dataset.regime;
+    const only = ui.regimes.size === 1 && ui.regimes.has(key);
+    ui.regimes = only ? new Set() : new Set([key]);
+    drawBoard();
   } else if ((el = hit('[data-ftoggle]'))) {
     const key = el.dataset.ftoggle;
     if (key === 'ticker') ui.ticker = null;
@@ -499,7 +517,7 @@ $('v-traders').addEventListener('click', event => {
 
 $('v-traders').addEventListener('keydown', event => {
   if (event.key !== 'Enter' && event.key !== ' ') return;
-  const el = event.target.closest('.trrow[data-trader], tr[data-strategy], .arow[data-item]');
+  const el = event.target.closest('.trrow[data-trader], tr[data-strategy], tr[data-regime], .arow[data-item]');
   if (el && el === event.target) {
     event.preventDefault();
     el.click();

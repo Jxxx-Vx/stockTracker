@@ -89,6 +89,7 @@ FROM_META = {  # dashboard keys passed straight through from the snapshot's meta
     "dip": [],
     "dip_picks": [],
     "dip_plans": {},
+    "volatility": {},  # each ticker's ATR(14) % of price, its label and risk factor (tracker.regime)
     "errors": [],
 }
 DIP_PARTS = {  # the dip score's parts as shown, by their DIP_POINTS key
@@ -221,6 +222,7 @@ def ticker_detail(symbol: str, now: datetime) -> dict | None:
         "dip": dip,
         "dip_plan": meta.get("dip_plans", {}).get(symbol),
         "dip_breakdown": _dip_breakdown(dip),
+        "volatility": (meta.get("volatility") or {}).get(symbol),
     }
     return _strict(payload)
 

@@ -280,13 +280,14 @@ def test_rules_day_entry_log_names_the_plan_and_the_checks(conn):
         "Day-trade plan, Up case: last 2 h slope +0.6%/h, price above VWAP $286.10",
         "Setup: Uptrend · trend score 81 · in-play score 76 · Market: Risk-on",
         "In-play gate ✓ · plan valid ✓ · reward:risk 2.7 ✓ · buy level within 0.5 × ATR of the price ✓",
+        "Risk-on market: risk 1.0× · volatility unknown: risk 1.0× → 15% risk per trade",
     ]
     assert json.loads(order["where_lines"]) == ["limit = the higher of VWAP $286.10 and the 2-hour low $285.50"]
     assert order["reason"] == "AAPL: the day plan's rule"
 
 
 def test_day_entry_log_for_a_sideways_plan_on_a_short_window_without_a_trend_rank(conn):
-    plan = day_plan("LEVX", kind="sideways", entry=51.05, stop=49.50, target=53.50, vwap=50.0, slope=-0.001,
+    plan = day_plan("LEVX", kind="sideways", entry=51.05, stop=49.50, target=54.00, vwap=50.0, slope=-0.001,
                     window_high=51.0, window_bars=6)
     day = [{"symbol": "LEVX", "status": "ranked", "price": 50.6, "atr": 2.0, "score": 70.0, "passes_gate": True}]
     run(conn, pt(7, 0), meta(mood="Mixed", day=day, day_picks=["LEVX"], day_plans={"LEVX": plan}),
@@ -471,12 +472,13 @@ def test_rules_places_a_dip_order_in_the_window_even_when_risk_off(conn):
     assert (order["style"], order["type"], order["price"], order["stop"], order["target"], order["expires"]) == (
         "dip", "trigger", pytest.approx(100.1), pytest.approx(95.1), pytest.approx(110.1), "today",
     )
-    assert order["risk_fraction"] == 0.075 and order["reason"] == DIP_PLAN["rule"]
+    assert order["risk_fraction"] == pytest.approx(0.03) and order["reason"] == DIP_PLAN["rule"]
     assert _lines(order, 1) == [
         "Dip-buy rule, against the trend: dip score 54 (oversold 20 + long-term 10 + news 9 + bounce 15)",
         "Oversold ✓ · long-term intact ✓ · news not negative ✓ · bounce ✓",
         "Market: Risk-off",
-        "Half size: 7.5% risk per trade; dip buys are allowed on Risk-off days",
+        "Half size: 7.5% risk per trade before the market's scaling; dip buys are allowed on Risk-off days",
+        "Risk-off market: risk 0.4× · volatility unknown: risk 1.0× → 7.5% × 0.4 = 3% risk per trade",
     ]
     assert json.loads(order["where_lines"]) == ["trigger = today's high $100.00 × 1.001"]
 
@@ -665,6 +667,7 @@ def test_rules_trend_orders_at_the_first_regular_cycle_only(conn):
     assert _lines(ccc, 1) == [
         "Trend plan, Buy only on a close above $101.00",
         "Setup: Near the 200-day · trend score 81 · Market: Risk-on",
+        "Risk-on market: risk 1.0× · volatility unknown: risk 1.0× → 15% risk per trade",
     ]
 
     run(conn, pt(6, 40), trend_meta(), view({s: replace(b, ts=pt(6, 40)) for s, b in bars.items()}))
@@ -976,3 +979,83 @@ def _evening_snapshot(home):
     is saved early on Friday) and none of Friday's."""
     assert make_home_snapshot(home, pt(5, 0, 20))
     return load_snapshot(paths().data)
+
+
+# --- Regime sizing and the heat cap (tracker.regime) ------------------------------------------------------------
+
+
+def test_a_mixed_market_scales_the_rules_day_risk_and_logs_why(conn):
+    run(conn, pt(7, 0), day_meta(["XYZ"], {"XYZ": day_plan("XYZ")}, mood="Mixed"), view({"XYZ": flat(pt(7, 0), 100.5)}))
+    [order] = _orders(conn, "XYZ")
+    assert order["risk_fraction"] == pytest.approx(0.09) and order["heat_cap"] == 0.30
+    assert _lines(order, 1)[-1] == (
+        "Mixed market: risk 0.6× · volatility unknown: risk 1.0× → 15% × 0.6 = 9% risk per trade"
+    )
+    run(conn, pt(7, 5), day_meta(["XYZ"], {"XYZ": day_plan("XYZ")}, mood="Mixed"),
+        view({"XYZ": bar(pt(7, 5), 100.5, 100.6, 99.9, 100.1)}))
+    [position] = _positions(conn, "XYZ")
+    assert _lines(position, 3)[1] == "risk budget: 9% = $9,000.00"
+
+
+def test_high_volatility_scales_the_risk_on_top_of_the_mood(conn):
+    m = day_meta(["XYZ"], {"XYZ": day_plan("XYZ")}, mood="Mixed")
+    m["volatility"] = {"XYZ": {"atr_pct": 0.042, "label": "High", "factor": 0.7}}
+    run(conn, pt(7, 0), m, view({"XYZ": flat(pt(7, 0), 100.5)}))
+    [order] = _orders(conn, "XYZ")
+    assert order["risk_fraction"] == pytest.approx(0.063)
+    assert _lines(order, 1)[-1] == (
+        "Mixed market: risk 0.6× · volatility High (ATR 4.2% of the price): risk 0.7× → 15% × 0.42 = 6.3% risk per trade"
+    )
+
+
+def test_risk_off_day_trades_go_on_at_04(conn):
+    run(conn, pt(7, 0), day_meta(["XYZ"], {"XYZ": day_plan("XYZ")}, mood="Risk-off"), view({"XYZ": flat(pt(7, 0), 100.5)}))
+    [order] = _orders(conn, "XYZ")
+    assert order["status"] == "open" and order["risk_fraction"] == pytest.approx(0.06)
+
+
+def test_a_mixed_market_skips_a_day_plan_short_of_the_tighter_reward_to_risk(conn):
+    plans = {"XYZ": day_plan("XYZ", target=101.6)}  # reward:risk 1.6: enough on Risk-on days, not on Mixed ones
+    run(conn, pt(7, 0), day_meta(["XYZ"], plans, mood="Mixed"), view({"XYZ": flat(pt(7, 0), 100.5)}))
+    [order] = _orders(conn, "XYZ")
+    assert (order["status"], order["style"]) == ("rejected", "day")
+    assert order["status_reason"] == "Mixed market: reward:risk 1.60 is below the 1.75 it needs"
+    run(conn, pt(7, 5), day_meta(["XYZ"], plans, mood="Mixed"), view({"XYZ": flat(pt(7, 5), 100.5)}))
+    assert len(_orders(conn, "XYZ")) == 1  # not tried again this session
+
+    run(conn, pt(7, 0, 20), day_meta(["XYZ"], plans), view({"XYZ": flat(pt(7, 0, 20), 100.5)}))
+    assert _orders(conn, "XYZ")[-1]["status"] == "open"  # Risk-on the next day: 1.6 is enough
+
+
+def test_risk_off_dips_need_a_reward_to_risk_of_two(conn):
+    dip = dict(DIP_PLAN, reward_risk=1.9)
+    run(conn, pt(7, 0), meta(mood="Risk-off", dip_picks=["DIPX"], dip_plans={"DIPX": dip}, dip=[DIP_ROW]),
+        view({"DIPX": flat(pt(7, 0), 99.0)}))
+    [order] = _orders(conn, "DIPX")
+    assert (order["status"], order["style"]) == ("rejected", "dip")
+    assert order["status_reason"] == "Risk-off market: reward:risk 1.90 is below the 2 it needs"
+
+
+def test_mixed_trend_orders_are_sized_down_too(conn):
+    run(conn, pt(6, 35), trend_meta(mood="Mixed", trend_picks=("BBB",), on_deck=()), view({"BBB": flat(pt(6, 35), 109.0)}))
+    [order] = _orders(conn, "BBB")
+    assert order["status"] == "open" and order["risk_fraction"] == pytest.approx(0.09) and order["heat_cap"] == 0.30
+
+
+def test_the_rules_account_skips_a_buy_with_no_room_under_the_heat_cap(conn):
+    # 10 shares of a $100 stock on a stop at -$3,500: $36,000 at risk, over the heat cap of $30,300
+    _insert_position(conn, "rules", "WIDE", "trend", stop=-3_500.0, at=pt(6, 35))
+    run(conn, pt(7, 0), day_meta(["XYZ"], {"XYZ": day_plan("XYZ")}), view({"XYZ": flat(pt(7, 0), 100.5)}))
+    [order] = _orders(conn, "XYZ")
+    assert order["status"] == "rejected" and order["status_reason"].startswith("portfolio heat 35.6% of equity")
+    assert account_view(conn, "rules", {})["heat"]["fraction"] == pytest.approx(36_000 / 101_000)
+
+
+def test_claude_orders_keep_their_own_sizing(conn):
+    ensure_started(conn, pt(7, 0))
+    place_order(conn, "claude", symbol="XYZ", side="buy", style="day", type="limit", price=100.0, stop=99.0,
+                target=None, expires="today", session_date=TODAY, reason="r", source="claude", why=["w"], where=[],
+                now=pt(7, 0))
+    run(conn, pt(7, 5), day_meta([], {}, mood="Risk-off"), view({"XYZ": bar(pt(7, 5), 100.5, 100.6, 99.9, 100.1)}))
+    [order] = _orders(conn, "XYZ")
+    assert order["heat_cap"] is None and order["risk_fraction"] is None

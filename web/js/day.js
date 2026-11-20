@@ -112,7 +112,7 @@ function paneHead(data, symbol, detail) {
 }
 
 function plan(data, symbol, d) {
-  if (d.day_plan) return planCard(d.day_plan);
+  if (d.day_plan) return planCard(d.day_plan, 'Trade plan', '', d.volatility);
   if (data.day_badges?.[symbol] === 'No plan (error)') {
     return '<div class="plan none"><div class="sechead"><h3>Trade plan</h3></div><div class="plan-call">No plan (error)</div>'
       + '<p class="plan-rule">The plan could not be worked out from the latest prices; the next refresh tries again.</p></div>';

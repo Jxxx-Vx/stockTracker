@@ -184,6 +184,25 @@ def test_groups_and_the_scoreboard(conn):
     assert universe == {"all", "no_leveraged"}
 
 
+def test_the_regime_grouping_compares_regime_aware_traders_with_the_others(conn):
+    a, b, c = board_setup(conn)
+    b = parse_persona(BASE | {"id": "b", "name": "Bo", "strategy": "dip", "risk_fraction": 0.06,
+                              "universe": "no_leveraged", "regime_aware": True})
+    board = tv.leaderboard(conn, [a, b, c], {"AAPL": 110.0}, NOW)
+    rows = {r["id"]: r for r in board["rows"]}
+    assert (rows["a"]["regime_aware"], rows["a"]["regime"]) == (False, "plain")
+    assert (rows["b"]["regime_aware"], rows["b"]["regime"]) == (True, "aware")
+    regime = board["groups"]["all"]["regime"]
+    assert [(g["key"], g["label"], g["ids"]) for g in regime] == [
+        ("aware", "Regime-aware", ["b"]), ("plain", "Not regime-aware", ["a", "c"]),
+    ]
+    assert regime[0]["avg"] == pytest.approx(0.001) and regime[1]["avg"] == pytest.approx(0.04)
+    assert board["regimes"] == [{"key": "aware", "label": "Regime-aware"}, {"key": "plain", "label": "Not regime-aware"}]
+    detail = tv.detail(conn, b, board, {"AAPL": 110.0}, NOW)
+    assert detail["regime_aware"] is True and detail["rules"][-1].startswith("Regime-aware: ")
+    assert detail["account"]["heat"]["cap_fraction"] == 0.30
+
+
 def test_highlights_and_crowd(conn):
     personas = board_setup(conn)
     board = tv.leaderboard(conn, list(personas), {"AAPL": 110.0}, NOW)

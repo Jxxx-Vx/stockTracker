@@ -908,3 +908,15 @@ body.compact .mood-bd { display: none; }
 .bp-th { color: var(--ink-3); font-size: .76rem; }
 .bp-reasons { margin: 0; padding: .45rem 0 0 1.05rem; border-top: 1px solid var(--line); color: var(--ink-2); font-size: .8rem; display: grid; gap: .1rem; }
 /* ---------- end Breadth */
+
+/* ---------- Regime sizing: the volatility chip on plan cards, the Rules account's heat, the regime-aware split */
+.tag.vol { color: var(--tc); border: 1px solid color-mix(in srgb, var(--tc) 50%, transparent);
+  background: color-mix(in srgb, var(--tc) 11%, transparent); font-size: .74rem; font-weight: 600; white-space: nowrap; }
+.tag.vol-low { --tc: var(--plan-skip); } .tag.vol-normal { --tc: var(--plan-wait); }
+.tag.vol-high { --tc: var(--style-dip); } .tag.vol-extreme { --tc: var(--warn); }
+.acct .ln.heat b.hot { color: var(--warn); }
+.tag.rgaware { color: var(--sec-traders); border-color: color-mix(in srgb, var(--sec-traders) 50%, transparent); }
+.trscore tbody tr.trsplit { cursor: default; }
+.trscore tbody tr.trsplit:hover { background: transparent; }
+.trscore tr.trsplit th { color: var(--ink-3); font-weight: 500; font-size: .74rem; padding-top: .45rem; border-bottom: 1px solid var(--line); }
+/* ---------- end Regime sizing */

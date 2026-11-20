@@ -4,8 +4,10 @@
     python scripts/make_personas.py out.toml   # or somewhere else
 
 Every strategy is covered, the whole risk range is used, a few personas are deliberately extreme (an all-in
-gambler, ultra-cautious ones), and no two share a name or a set of rules. Each bio says the persona's real rules
-in plain English. Hand edits to personas.toml are fine; running this again replaces them.
+gambler, ultra-cautious ones), and no two share a name or a set of rules. Exactly half are regime-aware, spread
+evenly across the strategies (assign_regime_aware), chosen after everything else so the rest of each persona is
+the same as before the trait existed. Each bio says the persona's real rules in plain English. Hand edits to
+personas.toml are fine; running this again replaces them.
 """
 
 import random
@@ -19,6 +21,7 @@ from tracker.personas import STRATEGIES, TECH, parse_persona, pct_words  # noqa:
 
 SEED = 20261120
 COUNT = 100
+REGIME_AWARE = 50  # how many personas size for the market and under the heat cap
 # How many personas trade each strategy alone; the rest mix two or three.
 ALONE = {"trend": 13, "best_top": 11, "dip": 11, "day": 11, "on_deck": 9, "value": 10, "resilience": 9,
          "leveraged_day": 8}
@@ -125,6 +128,8 @@ def bio(p: dict) -> str:
     if p["max_hold_days"] != "none":
         parts.append(f"sells after {p['max_hold_days']} days")
     parts.append("sits out Risk-off days" if p["sit_out_risk_off"] else "trades every day")
+    if p.get("regime_aware"):
+        parts.append("regime-aware")
     return ", ".join(parts) + "."
 
 
@@ -171,7 +176,36 @@ def generate() -> list[dict]:
         name = _name(rng, p, mix, used_names)
         used_names.add(name)
         personas.append(_with_identity(p, name.lower().replace(" ", "-"), name))
+    assign_regime_aware(personas)
     return personas
+
+
+def assign_regime_aware(personas: list[dict], count: int = REGIME_AWARE) -> None:
+    """Mark `count` of the personas regime-aware (half of them), spread evenly across the strategies: within each
+    strategy ("mixed" is one), every other persona in order of risk, so each takes half its members and both
+    groups span the risk range. A strategy with an odd number of members gets the odd one in turn, starting with
+    the first such strategy, so the total comes out exact. No random draw: the rest of the generator is untouched.
+    """
+    groups: dict[str, list[dict]] = {}
+    for p in personas:
+        groups.setdefault(p["strategy"], []).append(p)
+    odd_gets_extra = True
+    for strategy in sorted(groups, key=lambda s: ((*STRATEGIES, "mixed").index(s))):
+        members = sorted(groups[strategy], key=lambda p: (p["risk_fraction"], p["id"]))
+        first = 0
+        if len(members) % 2:
+            first = 0 if odd_gets_extra else 1
+            odd_gets_extra = not odd_gets_extra
+        aware = {id(p) for p in members[first::2]}
+        for p in members:
+            p["regime_aware"] = id(p) in aware
+    assert sum(p["regime_aware"] for p in personas) == count, "the strategies' sizes must allow an exact split"
+    hand_made = {p["id"]: p["bio"] for p in EXTREMES}
+    for p in personas:
+        if p["id"] in hand_made:
+            p["bio"] = hand_made[p["id"]] + (" Regime-aware." if p["regime_aware"] else "")
+        else:
+            p["bio"] = bio(p)
 
 
 def _rules(persona) -> tuple:
@@ -213,7 +247,7 @@ def _toml_value(value) -> str:
 
 
 ORDER = ("id", "name", "bio", "strategy", "mix", "risk_fraction", "max_position_pct", "max_positions", "stop_mult",
-         "target", "max_hold_days", "sit_out_risk_off", "universe", "top_n")
+         "target", "max_hold_days", "sit_out_risk_off", "regime_aware", "universe", "top_n")
 
 
 def to_toml(personas: list[dict]) -> str:

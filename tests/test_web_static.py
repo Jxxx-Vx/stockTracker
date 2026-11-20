@@ -533,3 +533,42 @@ def test_breadth_styles_keep_to_the_palette():
     assert re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(\s*\d", breadth) is None, "breadth styles use tokens only"
     for colour in ("blue", "purple", "violet", "cyan", "magenta", "neon"):
         assert colour not in breadth.lower(), colour
+
+
+# --- Regime sizing: volatility chip, heat, regime-aware traders ---------------------------------------------------
+
+
+def test_plan_cards_show_the_tickers_volatility_chip():
+    util = _read(WEB / "js" / "util.js")
+    assert "export function volChip(vol)" in util and "${volChip(vol)}" in util
+    assert "export function planCard(plan, title = 'Trade plan', more = '', vol = null)" in util
+    body = util[util.index("export function volChip(vol)"):util.index("export function planCard(")]
+    assert "esc(`${vol.label} volatility · ATR ${atr}`)" in body, "the label is escaped"
+    for word in ("Low", "Normal", "High", "Extreme"):
+        assert f"{word}: 'vol-{word.lower()}'" in util, word
+    assert "d.volatility" in _read(WEB / "js" / "day.js") and _read(WEB / "js" / "trend.js").count("d.volatility") == 4
+
+
+def test_the_rules_card_shows_its_heat_and_the_sizing_table_its_heat_row():
+    accounts = _read(WEB / "js" / "accounts.js")
+    assert "name === 'rules' ? heatLine(a.heat) : ''" in accounts
+    for field in ("h.fraction", "h.cap_fraction", "h.open", "h.pending"):
+        assert field in accounts, field
+    assert "tr('the portfolio heat cap', 'Heat cap'," in accounts
+
+
+def test_traders_filter_group_and_compare_by_regime_awareness():
+    text = _traders()
+    assert "['regime', 'Regime-aware']" in text
+    assert "data-fregime" in text and "ui.regimes.has(r.regime)" in text and "board.regimes" in text
+    assert "scoreboardHtml(board.groups?.[ui.period]?.strategy, board.groups?.[ui.period]?.regime)" in text
+    assert "d.regime_aware ?" in text
+
+
+def test_regime_styles_keep_to_the_palette():
+    css = _read(WEB / "styles.css")
+    block = css[css.index("/* ---------- Regime sizing") : css.index("/* ---------- end Regime sizing")]
+    assert ".tag.vol-extreme" in block and ".trsplit" in block
+    assert re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(\s*\d", block) is None, "tokens only"
+    for colour in ("blue", "purple", "violet", "cyan", "magenta", "neon"):
+        assert colour not in block.lower(), colour

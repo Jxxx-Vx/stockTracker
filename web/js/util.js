@@ -214,6 +214,17 @@ export function bestPlan(data, symbol) {
 }
 
 const FOOTNOTE = 'Rule-based levels from price data, not a guarantee.';
+const VOL_CLASSES = { Low: 'vol-low', Normal: 'vol-normal', High: 'vol-high', Extreme: 'vol-extreme' };
+
+/** A ticker's volatility chip from the payload's { atr_pct, label, factor }: "High volatility · ATR 4.2%", with the
+    risk factor it brings in the tooltip; '' when the ticker has none. */
+export function volChip(vol) {
+  if (!vol || !VOL_CLASSES[vol.label]) return '';
+  const atr = Number.isFinite(vol.atr_pct) ? `${(vol.atr_pct * 100).toFixed(1)}%` : 'n/a';
+  const risk = vol.factor != null && vol.factor !== 1 ? `, so the Rules account risks ${vol.factor}× on it` : '';
+  return `<span class="tag vol ${VOL_CLASSES[vol.label]}" title="${esc(`ATR(14) is ${atr} of the price${risk}`)}">`
+    + `${esc(`${vol.label} volatility · ATR ${atr}`)}</span>`;
+}
 const PLAN_CARD_CLASSES = { ok: '', wait: 'wait', skip: 'skip', no_buy: 'none', no_plan: 'none' };
 const ENTRY_LABELS = { market: 'Buy up to', limit: 'Buy at', trigger: 'Buy above', close_above: 'Buy on a close above' };
 
@@ -222,9 +233,10 @@ function cell(label, value, small = '') {
 }
 
 /** A trade-plan card from a plan as the server sends it: its call, the level cells, the rule in words and the
-    footnote. `title` heads it ("Trade plan", "Dip plan"); `more` is extra HTML after the rule. A skip greys its
-    cells; a stale plan and a plan for the next session say so. */
-export function planCard(plan, title = 'Trade plan', more = '') {
+    footnote. `title` heads it ("Trade plan", "Dip plan"); `more` is extra HTML after the rule; `vol` is the
+    ticker's volatility, shown as a chip beside the title. A skip greys its cells; a stale plan and a plan for the
+    next session say so. */
+export function planCard(plan, title = 'Trade plan', more = '', vol = null) {
   if (!plan) return '';
   const when = [plan.for_next_session ? 'for the next session' : '', plan.inputs?.session ? `from the ${dayLabel(plan.inputs.session)} session` : '']
     .filter(Boolean).join(', ');
@@ -242,7 +254,7 @@ export function planCard(plan, title = 'Trade plan', more = '') {
     cells.push(cell('Risk', esc(`${(plan.risk_pct * 100).toFixed(1)}%`), 'entry to stop'));
   }
   return `<div class="plan ${PLAN_CARD_CLASSES[plan.status] ?? 'none'}">
-    <div class="sechead"><h3>${esc(title)}</h3>${when ? `<span class="sub">${esc(when)}</span>` : ''}${plan.stale ? '<span class="stale-tag">stale: from an older session</span>' : ''}</div>
+    <div class="sechead"><h3>${esc(title)}</h3>${volChip(vol)}${when ? `<span class="sub">${esc(when)}</span>` : ''}${plan.stale ? '<span class="stale-tag">stale: from an older session</span>' : ''}</div>
     <div class="plan-main"><div class="plan-call">${esc(plan.headline)}</div><div class="levels">${cells.join('')}</div></div>
     <p class="plan-rule">${esc(plan.rule)}</p>${more}<p class="foot">${FOOTNOTE}</p></div>`;
 }

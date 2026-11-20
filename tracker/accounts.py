@@ -26,6 +26,8 @@ from tracker.config import (
     ACCOUNT_RISK_FRACTION,
     ACCOUNT_START_CASH,
     EQUITY_GAP_MINUTES,
+    HEAT_CAP,
+    HEAT_MIN_FIT,
     MARKET_BENCHMARK,
     MAX_DAY_POSITIONS,
     MAX_OPEN_POSITIONS,
@@ -65,7 +67,10 @@ STEP_TITLES = {
     6: "Never filled or rejected",
 }
 _NOT_FILLED_TITLES = {"rejected": "Rejected", "expired": "Expired", "cancelled": "Cancelled"}
-_BINDING_WORDS = {"risk": "the risk budget", "position cap": "the position cap", "cash": "available cash"}
+_BINDING_WORDS = {
+    "risk": "the risk budget", "position cap": "the position cap", "cash": "available cash",
+    "heat cap": "the portfolio heat cap",
+}
 _MINUS = "−"  # the minus sign shown to the user
 _EPS = 1e-9  # float tolerance when a share count divides out exactly
 
@@ -101,7 +106,8 @@ CREATE TABLE IF NOT EXISTS orders (
     log TEXT NOT NULL DEFAULT '[]',
     risk_fraction REAL,                      -- the risk budget it is sized on; NULL: ACCOUNT_RISK_FRACTION
     levels_lines TEXT NOT NULL DEFAULT '[]', -- where the stop and the target came from, written into step 4 at the fill
-    in_play TEXT                             -- a Rules day buy's in-play reason: move, volume, or move and volume
+    in_play TEXT,                            -- a Rules day buy's in-play reason: move, volume, or move and volume
+    heat_cap REAL                            -- the portfolio heat cap its fill is sized under; NULL: none
 );
 CREATE INDEX IF NOT EXISTS orders_by_status ON orders (status, account);
 CREATE TABLE IF NOT EXISTS positions (
@@ -163,7 +169,7 @@ class Bar:
 @dataclass(frozen=True)
 class Sizing:
     shares: int
-    binding: Literal["risk", "position cap", "cash"]
+    binding: Literal["risk", "position cap", "cash", "heat cap"]
     equity: float
     cash: float
     risk_budget: float
@@ -175,6 +181,13 @@ class Sizing:
     pct_at_risk: float
     risk_fraction: float = ACCOUNT_RISK_FRACTION
     position_cap: float = ACCOUNT_POSITION_CAP
+    heat: dict | None = None  # under a heat cap: {"cap", "used", "room"} in dollars of risk (portfolio_heat)
+    heat_shares: int | None = None  # the shares the heat cap's room allows
+
+    @property
+    def uncapped_shares(self) -> int:
+        """The shares the other three limits allow: what the buy would get without the heat cap."""
+        return min(self.risk_shares, self.cap_shares, self.cash_shares)
 
 
 # --- Small helpers ----------------------------------------------------------------
@@ -255,6 +268,7 @@ _ADDED_COLUMNS = (
     ("orders", "risk_fraction", "REAL"),
     ("orders", "levels_lines", "TEXT NOT NULL DEFAULT '[]'"),
     ("orders", "in_play", "TEXT"),
+    ("orders", "heat_cap", "REAL"),
     ("accounts", "position_cap", "REAL"),
     ("accounts", "max_positions", "INTEGER"),
 )
@@ -472,21 +486,25 @@ def _whole(amount: float, per_share: float) -> int:
 
 def size_position(
     equity: float, cash: float, entry: float, stop: float, risk_fraction: float = ACCOUNT_RISK_FRACTION,
-    position_cap: float = ACCOUNT_POSITION_CAP,
+    position_cap: float = ACCOUNT_POSITION_CAP, heat: dict | None = None,
 ) -> Sizing:
-    """A11's sizing: the fewest shares allowed by the risk budget, the position cap and the cash.
+    """A11's sizing: the fewest shares allowed by the risk budget, the position cap and the cash, and under a
+    portfolio heat cap (`heat`, from portfolio_heat with a cap) the shares its room leaves.
 
-    The risk budget is `risk_fraction` of equity: the shared 15%, or less for a half-size dip buy (A21) or a
-    persona's own risk. `position_cap` is the most of equity one position may take; a persona's may be less.
-    On a tie the binding limit is cash, then the position cap, then risk.
+    The risk budget is `risk_fraction` of equity: the shared 15%, or less for a half-size dip buy (A21), a
+    regime-scaled buy (tracker.regime) or a persona's own risk. `position_cap` is the most of equity one position
+    may take; a persona's may be less. On a tie the binding limit is cash, then the position cap, then the heat
+    cap, then risk.
     """
     risk_budget = risk_fraction * equity
     risk_per_share = entry - stop
     limits = {
         "cash": _whole(cash, entry),
         "position cap": _whole(position_cap * equity, entry),
-        "risk": _whole(risk_budget, risk_per_share),
     }
+    if heat is not None:
+        limits["heat cap"] = _whole(heat["room"], risk_per_share)
+    limits["risk"] = _whole(risk_budget, risk_per_share)
     binding = min(limits, key=limits.get)  # the first of equal limits wins: cash, then the cap, then risk
     shares = limits[binding]
     dollars_at_risk = shares * risk_per_share if shares else 0.0
@@ -504,11 +522,25 @@ def size_position(
         pct_at_risk=dollars_at_risk / equity if equity > 0 else 0.0,
         risk_fraction=risk_fraction,
         position_cap=position_cap,
+        heat=heat,
+        heat_shares=limits.get("heat cap"),
+    )
+
+
+def heat_line(s: Sizing) -> str | None:
+    """The heat cap's sizing line, or None when the buy had none."""
+    if s.heat is None:
+        return None
+    h = s.heat
+    return (
+        f"portfolio heat cap: {h['cap_fraction']:.0%} of equity = {money(h['cap'])}, less {money(h['used'])} open "
+        f"and pending risk = {money(h['room'])} room → {_shares(s.heat_shares or 0)}"
     )
 
 
 def sizing_lines(s: Sizing, entry: float, stop: float) -> list[str]:
     """Step 3 of the decision log: the sizing worked through, naming the binding limit."""
+    heat = heat_line(s)
     return [
         f"equity at the time: {money(s.equity)}",
         f"risk budget: {round(s.risk_fraction * 100, 2):g}% = {money(s.risk_budget)}",
@@ -517,9 +549,25 @@ def sizing_lines(s: Sizing, entry: float, stop: float) -> list[str]:
         f"position cap: {s.position_cap:.0%} of equity = {money(s.position_cap * s.equity)} "
         f"→ {_shares(s.cap_shares)}",
         f"cash available: {money(s.cash)} → {_shares(s.cash_shares)}",
+        *([heat] if heat else []),
         f"chosen: {_shares(s.shares)}, limited by {_BINDING_WORDS[s.binding]}",
         f"at risk: {money(s.dollars_at_risk)} ({s.pct_at_risk:.1%} of the account)",
     ]
+
+
+def heat_too_small(s: Sizing) -> str | None:
+    """Why a buy the heat cap cut down is skipped instead: what fits is under HEAT_MIN_FIT of what the other limits
+    allow (none at all included). None when the cap left it alone or enough fits."""
+    if s.heat is None or s.binding != "heat cap" or s.uncapped_shares == 0:
+        return None
+    if s.shares >= HEAT_MIN_FIT * s.uncapped_shares and s.shares > 0:
+        return None
+    h = s.heat
+    return (
+        f"portfolio heat {h['used'] / s.equity:.1%} of equity leaves {money(h['room'])} of risk under the "
+        f"{h['cap_fraction']:.0%} cap: room for {_shares(s.shares)} of {s.uncapped_shares:,}, under the "
+        f"{HEAT_MIN_FIT:.0%} a buy needs"
+    )
 
 
 # --- Fill rules -------------------------------------------------------------------
@@ -601,6 +649,7 @@ def place_order(
     risk_fraction: float | None = None,
     levels: Iterable[str] = (),
     in_play: str | None = None,
+    heat_cap: float | None = None,
 ) -> int:
     """A new open order; `why` is logged now as step 1, `where` goes into step 2 when it fills.
 
@@ -610,6 +659,8 @@ def place_order(
     `cap` makes a buy market order a buy-now order: it is rejected when the bar closes above the cap.
     `risk_fraction` sizes the buy on a smaller risk budget than the shared ACCOUNT_RISK_FRACTION (None).
     `in_play` records why a day buy was in play, for its later invalidation check.
+    `heat_cap` sizes the buy's fill under that portfolio heat cap (portfolio_heat): the Rules account's and a
+    regime-aware persona's.
     """
     _require(is_account(account), f"unknown account {account!r}")
     _require(side in SIDES, f"side must be buy or sell, got {side!r}")
@@ -619,6 +670,7 @@ def place_order(
         f"risk_fraction must be above 0 and at most {ACCOUNT_RISK_FRACTION:g}, got {risk_fraction!r}",
     )
     _require(expires in EXPIRES, f"expires must be today or gtc, got {expires!r}")
+    _require(heat_cap is None or (_number(heat_cap) is not None and heat_cap <= 1), f"bad heat cap {heat_cap!r}")
     if side == "buy":
         _require(type in ORDER_TYPES, f"unknown order type {type!r}")
         _require(stop is not None, "a buy needs a stop")
@@ -630,13 +682,13 @@ def place_order(
         _require(_account(conn, account) is not None, f"the {account} account has not started")
         cursor = conn.execute(
             "INSERT INTO orders (account, symbol, side, style, type, price, stop, target, cap, expires, session_date, "
-            "status, reason, source, created_at, where_lines, log, risk_fraction, levels_lines, in_play) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)",
+            "status, reason, source, created_at, where_lines, log, risk_fraction, levels_lines, in_play, heat_cap) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 account, symbol, side, style, type, price, stop, target, cap, expires, session_date.isoformat(),
                 reason, source, _iso(now), json.dumps(list(where), ensure_ascii=False),
                 json.dumps([_entry(1, why, now)] if why else [], ensure_ascii=False), risk_fraction,
-                json.dumps(list(levels), ensure_ascii=False), in_play,
+                json.dumps(list(levels), ensure_ascii=False), in_play, heat_cap,
             ),
         )
     return cursor.lastrowid
@@ -921,6 +973,62 @@ def _equity(conn: sqlite3.Connection, account: str, prices: Mapping[str, float])
     return value
 
 
+def _price_of(order: Mapping, prices: Mapping[str, float]) -> float | None:
+    """The price a live buy would fill near: its level, else (a market order) the latest price, else its cap."""
+    return _number(order["price"]) or _number(prices.get(order["symbol"])) or _number(order["cap"])
+
+
+def portfolio_heat(
+    conn: sqlite3.Connection, account: str, prices: Mapping[str, float], cap: float | None = HEAT_CAP,
+    exclude_order: int | None = None,
+) -> dict:
+    """The account's open risk as a fraction of its equity: the sum of (entry − stop) × shares over its open
+    positions (a stop at or above the entry risks nothing), plus its pending buys.
+
+    A pending buy has no shares yet, so it counts with the shares it would get if it filled now at its level: sized
+    as the fill would size it, oldest first, each on the cash the ones before it left. `exclude_order` leaves one
+    order out (the one being filled). With `cap`, the dollars of risk under the cap are `cap` and `room`.
+    """
+    equity, cash = _equity(conn, account, prices), _cash(conn, account)
+    position_cap = _limits(conn, account)[0]
+    open_risk = sum(max(p["entry_price"] - p["stop"], 0.0) * p["shares"] for p in open_positions(conn, account))
+    pending = 0.0
+    for order in _orders(conn, account, LIVE_STATUSES, side="buy"):
+        price, stop = _price_of(order, prices), _number(order["stop"])
+        if order["id"] == exclude_order or price is None or stop is None or not stop < price or cash <= 0:
+            continue
+        fraction = order["risk_fraction"] if order["risk_fraction"] is not None else ACCOUNT_RISK_FRACTION
+        sized = size_position(equity, cash, price, stop, fraction, position_cap)
+        pending += sized.dollars_at_risk
+        cash -= sized.shares * price
+    used = open_risk + pending
+    heat = {
+        "equity": equity, "open": open_risk, "pending": pending, "used": used,
+        "fraction": used / equity if equity > 0 else 0.0, "cap_fraction": cap,
+    }
+    if cap is not None:
+        heat["cap"] = cap * equity
+        heat["room"] = max(cap * equity - used, 0.0)
+    return heat
+
+
+def heat_skip(
+    conn: sqlite3.Connection, account: str, prices: Mapping[str, float], *, price: float | None, stop: float,
+    risk_fraction: float, cap: float = HEAT_CAP,
+) -> str | None:
+    """Why a new buy at `price` (None: a market order, at the latest price) is skipped before it is placed: under
+    the heat cap, with the open and pending risk already there, what would fit is under HEAT_MIN_FIT of what it
+    would otherwise get. None when it may be placed (the fill sizes it under the cap again)."""
+    price = _number(price)
+    if price is None or not stop < price:
+        return None
+    heat = portfolio_heat(conn, account, prices, cap)
+    sized = size_position(
+        heat["equity"], _cash(conn, account), price, stop, risk_fraction, _limits(conn, account)[0], heat
+    )
+    return heat_too_small(sized)
+
+
 def _levels_lines(stop: float, target: float | None, sources: list[str]) -> list[str]:
     """Step 4 at the fill: the initial stop and the target, each with where it came from when that is known."""
     stop_from, target_from = (list(sources) + [None, None])[:2]
@@ -958,11 +1066,16 @@ def _buy(
             problem = "fill is at or above the target"
         else:
             fraction = order["risk_fraction"] if order["risk_fraction"] is not None else ACCOUNT_RISK_FRACTION
+            heat = None
+            if order["heat_cap"] is not None:
+                heat = portfolio_heat(conn, account, prices, order["heat_cap"], exclude_order=order["id"])
             sizing = size_position(
-                _equity(conn, account, prices), _cash(conn, account), fill, stop, fraction, position_cap
+                _equity(conn, account, prices), _cash(conn, account), fill, stop, fraction, position_cap, heat
             )
-            problem = None
-            if sizing.shares == 0:
+            problem = heat_too_small(sizing)
+            if problem is not None:
+                detail += sizing_lines(sizing, fill, stop)
+            elif sizing.shares == 0:
                 problem = "no cash" if sizing.cash_shares == 0 else "0-share size"
                 detail += sizing_lines(sizing, fill, stop)
     if problem is not None:
@@ -1101,6 +1214,7 @@ def account_view(
             "all": _stats(trades),
             **{style: _stats([t for t in trades if t["style"] == style]) for style in STYLES},
         },
+        "heat": portfolio_heat(conn, account, prices) if row is not None else None,
         "positions": positions,
         "orders": [_dict(order) for order in live_orders(conn, account)],
         "trades": trades,

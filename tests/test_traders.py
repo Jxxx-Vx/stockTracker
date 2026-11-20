@@ -492,3 +492,61 @@ def test_a_cycle_for_the_100_personas_stays_fast(conn):
     assert conn.execute("SELECT COUNT(*) FROM positions WHERE account LIKE 'persona:%'").fetchone()[0] > 50
     assert max(timings) < CYCLE_SECONDS_LIMIT, timings
     print(f"Traders cycle timings for 100 personas: {[round(t, 3) for t in timings]} s")
+
+
+# --- Regime-aware personas ------------------------------------------------------------------------------
+
+
+def test_regime_aware_is_optional_and_false_by_default(tmp_path):
+    assert persona().regime_aware is False and persona(regime_aware=True).regime_aware is True
+    with pytest.raises(PersonaError, match="regime_aware must be true or false"):
+        persona(regime_aware="yes")
+    # the trait is part of the rules: the same persona with and without it are two traders
+    assert persona().rules_key() != persona(regime_aware=True).rules_key()
+
+
+def test_rules_in_plain_english_say_whether_it_is_regime_aware():
+    assert "Regime-aware: scales its risk with the market (Mixed 0.6×, Risk-off 0.4×)" in " ".join(
+        rules_text(persona(regime_aware=True)))
+    assert rules_text(persona())[-1] == "Not regime-aware: risks the same whatever the market."
+
+
+def test_the_generator_makes_half_of_each_strategy_regime_aware():
+    personas, _ = load_personas(ROOT / "personas.toml")
+    assert sum(p.regime_aware for p in personas) == 50
+    by_strategy = {}
+    for p in personas:
+        by_strategy.setdefault(p.strategy, []).append(p.regime_aware)
+    for strategy, flags in by_strategy.items():
+        assert abs(sum(flags) - (len(flags) - sum(flags))) <= 1, strategy
+    assert all(("regime-aware" in p.bio.lower()) == p.regime_aware for p in personas)
+
+
+def test_a_regime_aware_persona_scales_its_risk_and_trades_under_the_heat_cap(conn):
+    aware, plain = persona(regime_aware=True), persona(id="plain-pam", name="Plain Pam")
+    m = day_cycle_meta(mood="Mixed")
+    traders.run(conn, pt(7, 0), m, view({"XYZ": flat(pt(7, 0), 100.5)}), [aware, plain])
+    [order] = account_orders(conn, aware.account)
+    assert order["risk_fraction"] == pytest.approx(0.006) and order["heat_cap"] == 0.30
+    assert _lines(order, 1)[-1] == (
+        "Regime-aware: Mixed market: risk 0.6× · volatility unknown: risk 1.0× → 1% × 0.6 = 0.6% risk per trade"
+    )
+    [other] = account_orders(conn, plain.account)
+    assert (other["risk_fraction"], other["heat_cap"]) == (0.01, None)
+    assert not any("Regime-aware" in line for line in _lines(other, 1))
+
+
+def test_a_regime_aware_persona_skips_a_buy_with_no_room_under_the_heat_cap(conn):
+    aware = persona(regime_aware=True, risk_fraction=0.15)
+    traders.run(conn, pt(6, 35), day_cycle_meta(), view({}), [aware])  # starts the account
+    conn.execute(
+        "INSERT INTO positions (account, symbol, style, shares, entry_price, entry_at, entry_bar_ts, stop, "
+        "initial_stop, status) VALUES (?, 'WIDE', 'trend', 10, 100.0, ?, ?, -3500.0, -3500.0, 'open')",
+        (aware.account, pt(6, 35).isoformat(), pt(6, 35).isoformat()),
+    )
+    conn.commit()
+    traders.run(conn, pt(7, 0), day_cycle_meta(), view({"XYZ": flat(pt(7, 0), 100.5)}), [aware])
+    [order] = account_orders(conn, aware.account)
+    assert order["status"] == "rejected" and order["status_reason"].startswith("portfolio heat ")
+    traders.run(conn, pt(7, 5), day_cycle_meta(), view({"XYZ": flat(pt(7, 5), 100.5)}), [aware])
+    assert len(account_orders(conn, aware.account)) == 1  # not tried again this session

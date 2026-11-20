@@ -273,14 +273,14 @@ function paneBody(data, symbol, d) {
   if (local.group === DIP) {
     const days = d.dip_plan?.inputs?.time_stop_days;
     const timeStop = days != null ? `<p class="plan-rule">Sold after ${esc(days)} trading days if neither hits.</p>` : '';
-    body += planCard(d.dip_plan, 'Dip plan', timeStop);
-    if (isMainPick(data, symbol)) body += planCard(d.trend_plan, 'Trend plan');
+    body += planCard(d.dip_plan, 'Dip plan', timeStop, d.volatility);
+    if (isMainPick(data, symbol)) body += planCard(d.trend_plan, 'Trend plan', '', d.volatility);
     body += dipBreakdown(d.dip_breakdown);
   } else {
     body += bestBreakdown(data, symbol, d);
     const applies = bestPlan({ trend_plans: { [symbol]: d.trend_plan }, dip_plans: { [symbol]: d.dip_plan }, dip_picks: data.dip_picks }, symbol);
-    if (applies.kind === 'dip') body += planCard(applies.plan, 'Dip plan');
-    else body += d.trend_plan ? planCard(d.trend_plan) : notRanked(data, symbol);
+    if (applies.kind === 'dip') body += planCard(applies.plan, 'Dip plan', '', d.volatility);
+    else body += d.trend_plan ? planCard(d.trend_plan, 'Trade plan', '', d.volatility) : notRanked(data, symbol);
   }
   body += `<div class="split cs">${chart}${claudesCase(d.notes?.trend)}</div>`;
   body += headlines(data, symbol, d.headlines);

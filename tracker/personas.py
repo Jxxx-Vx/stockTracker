@@ -15,8 +15,13 @@ them into orders. This module reads and checks the file and says each persona's 
     target = "plan"                     # "plan", "none" or a multiple of the risk (R), e.g. 2.0
     max_hold_days = 10                  # "none", 5, 10 or 20 trading days
     sit_out_risk_off = true
+    regime_aware = true                 # optional, false when left out: see below
     universe = "all"                    # "all", "no_leveraged", "tech" or "leveraged_only"
     top_n = 3                           # 1 to 10: how far down a ranked list it buys
+
+A regime-aware persona sizes like the Rules account (tracker.regime): its risk per trade × the mood's factor
+(Risk-on 1.0×, Mixed 0.6×, Risk-off 0.4×) × the ticker's volatility factor (High 0.7×, Extreme 0.4×), under the
+portfolio heat cap (HEAT_CAP). The others trade their risk as written, whatever the market.
 
 A bad entry is skipped with a reason, and the rest still load; the page shows the reasons.
 """
@@ -27,7 +32,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-from tracker.config import paths
+from tracker.config import HEAT_CAP, REGIME_RISK_FACTORS, VOLATILITY_RISK_FACTORS, paths
 
 FILE = "personas.toml"
 STRATEGIES = ("trend", "best_top", "dip", "day", "on_deck", "value", "resilience", "leveraged_day")
@@ -59,7 +64,7 @@ NAME_MAX = 40
 BIO_MAX = 240
 FIELDS = (
     "id", "name", "bio", "strategy", "mix", "risk_fraction", "max_position_pct", "max_positions", "stop_mult",
-    "target", "max_hold_days", "sit_out_risk_off", "universe", "top_n",
+    "target", "max_hold_days", "sit_out_risk_off", "universe", "top_n", "regime_aware",
 )
 
 
@@ -79,6 +84,7 @@ class Persona:
     sit_out_risk_off: bool
     universe: str
     top_n: int
+    regime_aware: bool = False  # sizes for the market and under the heat cap (tracker.regime)
 
     @property
     def account(self) -> str:
@@ -95,7 +101,7 @@ class Persona:
         """Everything that decides how it trades; no two personas may share one."""
         return (
             self.strategies, self.risk_fraction, self.max_position_pct, self.max_positions, self.stop_mult,
-            self.target, self.max_hold_days, self.sit_out_risk_off, self.universe, self.top_n,
+            self.target, self.max_hold_days, self.sit_out_risk_off, self.universe, self.top_n, self.regime_aware,
         )
 
 
@@ -186,6 +192,9 @@ def parse_persona(raw) -> Persona:
     sit_out = raw.get("sit_out_risk_off")
     if not isinstance(sit_out, bool):
         raise PersonaError("sit_out_risk_off must be true or false")
+    regime_aware = raw.get("regime_aware", False)
+    if not isinstance(regime_aware, bool):
+        raise PersonaError("regime_aware must be true or false")
     universe = raw.get("universe")
     if universe not in UNIVERSES:
         raise PersonaError(f"universe must be one of {', '.join(UNIVERSES)}")
@@ -206,6 +215,7 @@ def parse_persona(raw) -> Persona:
         sit_out_risk_off=sit_out,
         universe=universe,
         top_n=_whole(raw, "top_n", *TOP_N_RANGE),
+        regime_aware=regime_aware,
     )
 
 
@@ -307,4 +317,13 @@ def rules_text(p: Persona) -> list[str]:
         hold += " Day trades are always sold before the close."
     lines.append(hold)
     lines.append("Sits out Risk-off days: no new buys." if p.sit_out_risk_off else "Keeps buying on Risk-off days.")
+    if p.regime_aware:
+        mood, vol = REGIME_RISK_FACTORS, VOLATILITY_RISK_FACTORS
+        lines.append(
+            f"Regime-aware: scales its risk with the market (Mixed {mood['Mixed']:g}×, Risk-off {mood['Risk-off']:g}×) "
+            f"and the ticker's volatility (High {vol['High']:g}×, Extreme {vol['Extreme']:g}×), and keeps its total "
+            f"open risk under {HEAT_CAP:.0%} of the account."
+        )
+    else:
+        lines.append("Not regime-aware: risks the same whatever the market.")
     return lines

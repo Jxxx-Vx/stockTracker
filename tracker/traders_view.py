@@ -7,8 +7,9 @@ this week's Monday, "all" from the $100,000 start. Ranks follow each period's re
 since-start rank with the one kept at the previous session's close (trader_ranks). The Sharpe-like ratio is
 the mean of the daily returns (from each session's last equity point) over their standard deviation, × √252,
 n/a with fewer than TRADER_SHARPE_MIN_DAYS of them; the profit factor is gross wins over gross losses, n/a without
-a loss. Groups (by strategy, risk band and universe) are summed up per period; the scoreboard is the strategy
-grouping. Persona names and bios are hand-editable text: the page escapes them.
+a loss. Groups (by strategy, risk band, universe and regime-awareness) are summed up per period; the scoreboard is
+the strategy grouping, with the regime grouping beside it to compare regime-aware traders against the others.
+Persona names and bios are hand-editable text: the page escapes them.
 """
 
 import math
@@ -33,9 +34,10 @@ from tracker.personas import STRATEGY_LABELS, Persona, load_personas, pct_words,
 
 PERIODS = ("today", "week", "all")
 PERIOD_LABELS = {"today": "Today", "week": "This week", "all": "Since start"}
-GROUP_BYS = ("strategy", "risk", "universe")
+GROUP_BYS = ("strategy", "risk", "universe", "regime")
 UNIVERSE_LABELS = {"all": "Whole watchlist", "no_leveraged": "No leveraged", "tech": "Tech only",
                    "leveraged_only": "Leveraged only"}
+REGIME_LABELS = {"aware": "Regime-aware", "plain": "Not regime-aware"}  # a row's regime key: aware or plain
 NOTE = "100 rule-based traders, no Claude: each trades its own $100,000 on the plans, by its own rules."
 
 
@@ -179,7 +181,8 @@ def trader_row(p: Persona, data: dict, prices: dict, session: date) -> dict:
     row = {
         "id": p.id, "name": p.name, "bio": p.bio, "strategy": p.strategy, "strategies": list(p.strategies),
         "label": p.label, "risk_fraction": p.risk_fraction, "risk_band": risk_band(p.risk_fraction),
-        "universe": p.universe, "started": started, "value": equity,
+        "universe": p.universe, "regime_aware": p.regime_aware, "regime": "aware" if p.regime_aware else "plain",
+        "started": started, "value": equity,
         "started_on": datetime.fromisoformat(data["accounts"][account]["started_at"]).astimezone(ET).date()
         if started else None,
     }
@@ -255,7 +258,8 @@ def summarize(rows: list[dict], period: str) -> dict:
 
 
 def _group_key(row: dict, by: str) -> str:
-    return {"strategy": row["strategy"], "risk": row["risk_band"], "universe": row["universe"]}[by]
+    return {"strategy": row["strategy"], "risk": row["risk_band"], "universe": row["universe"],
+            "regime": row["regime"]}[by]
 
 
 def _group_labels(by: str) -> dict[str, str]:
@@ -263,11 +267,14 @@ def _group_labels(by: str) -> dict[str, str]:
         return dict(STRATEGY_LABELS)
     if by == "risk":
         return {b["key"]: f"{b['label']} {b['range']}" for b in risk_bands()}
+    if by == "regime":
+        return dict(REGIME_LABELS)
     return dict(UNIVERSE_LABELS)
 
 
 def groups(rows: list[dict], by: str, period: str) -> list[dict]:
-    """The traders grouped by strategy, risk band or universe, each summed up over the period, in a fixed order."""
+    """The traders grouped by strategy, risk band, universe or regime-awareness, each summed up over the period, in a
+    fixed order."""
     labels = _group_labels(by)
     members = defaultdict(list)
     for r in rows:
@@ -331,6 +338,7 @@ def leaderboard(conn: Connection | None, personas: list[Persona], prices: dict, 
         "strategies": [{"key": k, "label": v} for k, v in STRATEGY_LABELS.items()
                        if any(r["strategy"] == k for r in rows)],
         "universes": [{"key": k, "label": v} for k, v in UNIVERSE_LABELS.items()],
+        "regimes": [{"key": k, "label": v} for k, v in REGIME_LABELS.items()],
         "started": any(r["started"] for r in rows),
     }
 
@@ -381,6 +389,7 @@ def detail(conn: Connection | None, persona: Persona, board: dict, prices: dict,
         "name": persona.name,
         "bio": persona.bio,
         "label": persona.label,
+        "regime_aware": persona.regime_aware,
         "rules": rules_text(persona),
         "row": row,
         "equity": series(conn, {persona.account: "trader"}) if row["started"] else [],

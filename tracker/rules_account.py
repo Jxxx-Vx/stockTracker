@@ -3,29 +3,41 @@
 It follows the snapshot's plans mechanically: day orders for the Overview's day picks, trend orders for the top
 trend picks and the on-deck triggers, half-size dip orders for the dip buys, and once a day after the close it
 raises its trend stops. Only plans with status "ok" are traded, and never a stale day or dip plan.
+
+Every buy is sized for the market (tracker.regime): its risk per trade is scaled by the adjusted mood (Risk-on
+1.0×, Mixed 0.6×, Risk-off 0.4×) and by the ticker's volatility (High 0.7×, Extreme 0.4×), and on Mixed and
+Risk-off days a day or dip plan needs a better reward:risk. Every buy is also sized under the portfolio heat cap
+(HEAT_CAP) when it fills, and one that would barely fit under it is skipped before it is placed. A skipped buy is
+recorded as rejected, with its reason, so it isn't tried again that session.
 """
 
 import logging
 import math
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from datetime import date, datetime, timedelta
+from functools import partial
 from sqlite3 import Connection
 
+from tracker import regime
 from tracker.accounts import (
+    heat_skip,
     live_orders,
     open_positions,
     place_order,
     raise_stop,
+    record_rejected,
     session_orders,
     set_note,
     set_order_status,
 )
 from tracker.config import (
+    ACCOUNT_RISK_FRACTION,
     DIP_ENTRY_FACTOR,
     DIP_LOW_DAYS,
     DIP_MA_DAYS,
     DIP_RISK_FRACTION,
     DIP_STOP_ATR,
+    HEAT_CAP,
     MAX_REPLACEMENTS_PER_TICKER,
     ON_DECK_LOW_DAYS,
     ON_DECK_SHOWN,
@@ -34,7 +46,6 @@ from tracker.config import (
     PLAN_BREAKOUT_FACTOR,
     PLAN_DOWN_STOP_ATR,
     PLAN_FALLBACK_TARGET_R,
-    PLAN_MIN_REWARD_RISK,
     PLAN_REACHABLE_ATR,
     PLAN_UP_STOP_CHANGE_FRACTION,
     PLAN_WINDOW_MINUTES,
@@ -109,6 +120,34 @@ def _placed(place: Placer, conn: Connection, now: datetime, meta: dict, symbol: 
         return False
 
 
+def _reward_risk_short(meta: dict, plan: Plan) -> str | None:
+    """Why a day or dip plan's reward:risk falls short of what the mood asks (tracker.regime); None when it is
+    enough."""
+    mood = regime.mood_of(meta)
+    needed, reward_risk = regime.min_reward_risk(mood), _finite(plan.reward_risk)
+    if reward_risk is None or reward_risk >= needed - _EPS:
+        return None
+    return f"{mood} market: reward:risk {reward_risk:.2f} is below the {needed:g} it needs"
+
+
+def _skipped(
+    conn: Connection, now: datetime, plan: Plan, fraction: float, prices: Mapping[str, float], why_not: str | None
+) -> bool:
+    """Record the buy as rejected, and say so, when `why_not` (the mood's reward:risk) or the portfolio heat cap
+    rules it out; False when it may be placed. A buy-now market order is judged at its plan's cap."""
+    if why_not is None:
+        price = plan.inputs.get("cap") if plan.order == "market" else plan.entry
+        why_not = heat_skip(conn, ACCOUNT, prices, price=price, stop=plan.stop, risk_fraction=fraction, cap=HEAT_CAP)
+    if why_not is None:
+        return False
+    entry = {"order": plan.order, "price": plan.entry, "stop": plan.stop, "target": plan.target, "expires": "today"}
+    record_rejected(
+        conn, ACCOUNT, symbol=plan.symbol, reason=plan.rule, source=SOURCE, why_not=why_not, now=now,
+        style=plan.style, entry=entry,
+    )
+    return True
+
+
 def _ranges(multiple: float) -> str:
     """A multiple of ATR14 in words."""
     return {0.5: "half a typical day's range", 1.0: "one typical day's range"}.get(
@@ -165,7 +204,7 @@ def _day_why(meta: dict, plan: Plan, day: dict) -> list[str]:
     checks = {
         "In-play gate": day.get("passes_gate") is True,
         "plan valid": plan.stop < plan.entry,
-        f"reward:risk {reward_risk:.1f}": reward_risk >= PLAN_MIN_REWARD_RISK - _EPS,
+        f"reward:risk {reward_risk:.1f}": reward_risk >= regime.min_reward_risk(regime.mood_of(meta)) - _EPS,
         f"buy level within {PLAN_REACHABLE_ATR:g} × ATR of the price": (
             price is not None and atr is not None and abs(plan.entry - price) <= PLAN_REACHABLE_ATR * atr
         ),
@@ -241,28 +280,36 @@ def _ordered_this_session(conn: Connection, now: datetime, style: str) -> set[st
     return done
 
 
-def place_day_orders(conn: Connection, now: datetime, meta: dict) -> None:
+def place_day_orders(conn: Connection, now: datetime, meta: dict, prices: Mapping[str, float] | None = None) -> None:
     """Order each day pick's plan (A11), once per ticker per session, plus re-placements after expiry.
 
     A pick the account holds, or already has a day order for this session, is skipped; one whose orders all
     expired unfilled after ORDER_STALE_MINUTES is ordered again on a later cycle, at most
     MAX_REPLACEMENTS_PER_TICKER times. The plan's levels are copied onto the order and never updated, even if the
-    ticker later leaves the picks.
+    ticker later leaves the picks. The risk is scaled for the market; a plan short of the mood's reward:risk, or
+    with no room under the heat cap, is recorded as rejected instead (`prices` value the account for the heat).
     """
     today = now.astimezone(ET).date()
     skip = {position["symbol"] for position in open_positions(conn, ACCOUNT)}
     skip |= _ordered_this_session(conn, now, "day")
+    place = partial(_day_order, prices=prices)
     for symbol in meta.get("day_picks") or []:
-        if symbol not in skip and _placed(_day_order, conn, now, meta, symbol, today):
+        if symbol not in skip and _placed(place, conn, now, meta, symbol, today):
             skip.add(symbol)
 
 
-def _day_order(conn: Connection, now: datetime, meta: dict, symbol: str, today: date) -> bool:
-    """Place the symbol's day plan as an order; False when it has no plan the account may trade."""
+def _day_order(
+    conn: Connection, now: datetime, meta: dict, symbol: str, today: date, prices: Mapping[str, float] | None = None
+) -> bool:
+    """Place the symbol's day plan as an order, or record why it was skipped; False when it has no plan the account
+    may trade."""
     raw = (meta.get("day_plans") or {}).get(symbol)
     plan = _plan(raw)
     if plan is None or plan.status != "ok" or raw.get("stale"):
         return False
+    scale = regime.risk_scale(meta, symbol, ACCOUNT_RISK_FRACTION)
+    if _skipped(conn, now, plan, scale.fraction, prices or {}, _reward_risk_short(meta, plan)):
+        return True
     place_order(
         conn,
         ACCOUNT,
@@ -277,11 +324,13 @@ def _day_order(conn: Connection, now: datetime, meta: dict, symbol: str, today: 
         session_date=today,
         reason=plan.rule,
         source=SOURCE,
-        why=_day_why(meta, plan, _row(meta.get("day"), symbol)),
+        why=[*_day_why(meta, plan, _row(meta.get("day"), symbol)), scale.line],
         where=[_day_where(plan)],
         now=now,
+        risk_fraction=scale.fraction,
         levels=_day_levels(plan),
         in_play=_in_play(_row(meta.get("day"), symbol)),
+        heat_cap=HEAT_CAP,
     )
     return True
 
@@ -327,14 +376,15 @@ def _trend_levels(plan: Plan) -> list[str]:
     ))]
 
 
-def place_trend_orders(conn: Connection, now: datetime, meta: dict) -> None:
+def place_trend_orders(conn: Connection, now: datetime, meta: dict, prices: Mapping[str, float] | None = None) -> None:
     """The trend orders of the day's first regular cycle (A11).
 
     While the market is Risk-off nothing is placed, armed close-above orders are cancelled, and the skip is noted
     in TREND_SKIPPED_NOTE (cleared on any other mood). Otherwise armed orders become market orders, filled by this
     cycle's fill pass, and each trend pick and the first ON_DECK_SHOWN on-deck names the account neither holds
     nor has a live order for get their plan's order: buy now at market (up to the plan's cap), a limit at the
-    50-day, or a close-above trigger. Every one expires today, so it is placed afresh each morning.
+    50-day, or a close-above trigger. Every one expires today, so it is placed afresh each morning. On a Mixed day
+    the risk is scaled down (tracker.regime); one with no room under the heat cap is recorded as rejected.
     """
     today = now.astimezone(ET).date()
     mood = _mood(meta)
@@ -352,16 +402,23 @@ def place_trend_orders(conn: Connection, now: datetime, meta: dict) -> None:
     skip = {position["symbol"] for position in open_positions(conn, ACCOUNT)}
     skip |= {order["symbol"] for order in live_orders(conn, ACCOUNT)}
     candidates = [*(meta.get("trend_picks") or []), *(meta.get("on_deck") or [])[:ON_DECK_SHOWN]]
+    place = partial(_trend_order, prices=prices)
     for symbol in dict.fromkeys(candidates):
-        if symbol not in skip and _placed(_trend_order, conn, now, meta, symbol, today):
+        if symbol not in skip and _placed(place, conn, now, meta, symbol, today):
             skip.add(symbol)
 
 
-def _trend_order(conn: Connection, now: datetime, meta: dict, symbol: str, today: date) -> bool:
-    """Place the symbol's trend plan as an order; False when it has no plan the account may trade."""
+def _trend_order(
+    conn: Connection, now: datetime, meta: dict, symbol: str, today: date, prices: Mapping[str, float] | None = None
+) -> bool:
+    """Place the symbol's trend plan as an order, or record why it was skipped; False when it has no plan the
+    account may trade."""
     plan = _plan((meta.get("trend_plans") or {}).get(symbol))
     if plan is None or plan.status != "ok":
         return False
+    scale = regime.risk_scale(meta, symbol, ACCOUNT_RISK_FRACTION)
+    if _skipped(conn, now, plan, scale.fraction, prices or {}, None):
+        return True
     buy_now = plan.kind == "buy_now"
     place_order(
         conn,
@@ -377,11 +434,13 @@ def _trend_order(conn: Connection, now: datetime, meta: dict, symbol: str, today
         session_date=today,
         reason=plan.rule,
         source=SOURCE,
-        why=[f"Trend plan, {plan.headline}", _context_line(meta, symbol)],
+        why=[f"Trend plan, {plan.headline}", _context_line(meta, symbol), scale.line],
         where=[_trend_where(plan)],
         now=now,
         cap=plan.inputs["cap"] if buy_now else None,
+        risk_fraction=scale.fraction,
         levels=_trend_levels(plan),
+        heat_cap=HEAT_CAP,
     )
     return True
 
@@ -405,12 +464,14 @@ def _dip_why(meta: dict, symbol: str) -> list[str]:
         f"Dip-buy rule, {DIP_TAG}: dip score {'unknown' if score is None else f'{score:.0f}'} ({parts})",
         checks[:1] + checks[1:].lower(),  # "Oversold ✓ · long-term intact ✓ · …"
         _context_line(meta, symbol),
-        f"Half size: {round(DIP_RISK_FRACTION * 100, 2):g}% risk per trade; dip buys are allowed on Risk-off days",
+        f"Half size: {round(DIP_RISK_FRACTION * 100, 2):g}% risk per trade before the market's scaling; dip buys are "
+        "allowed on Risk-off days",
     ]
 
 
-def place_dip_orders(conn: Connection, now: datetime, meta: dict) -> None:
-    """Order each dip pick's plan at half size (A21), once per ticker per session, whatever the mood.
+def place_dip_orders(conn: Connection, now: datetime, meta: dict, prices: Mapping[str, float] | None = None) -> None:
+    """Order each dip pick's plan at half size (A21), once per ticker per session, whatever the mood; the half size
+    is then scaled for the market like every Rules buy (on a Risk-off day, 7.5% × 0.4 = 3%).
 
     A pick the account holds, has a live order of any style for, or already had a dip order for this session is
     skipped, unless those dip orders all expired unfilled: then it is ordered again, as day picks are. The order
@@ -420,17 +481,24 @@ def place_dip_orders(conn: Connection, now: datetime, meta: dict) -> None:
     skip = {position["symbol"] for position in open_positions(conn, ACCOUNT)}
     skip |= {order["symbol"] for order in live_orders(conn, ACCOUNT)}
     skip |= _ordered_this_session(conn, now, "dip")
+    place = partial(_dip_order, prices=prices)
     for symbol in meta.get("dip_picks") or []:
-        if symbol not in skip and _placed(_dip_order, conn, now, meta, symbol, today):
+        if symbol not in skip and _placed(place, conn, now, meta, symbol, today):
             skip.add(symbol)
 
 
-def _dip_order(conn: Connection, now: datetime, meta: dict, symbol: str, today: date) -> bool:
-    """Place the symbol's dip plan as an order; False when it has no plan the account may trade."""
+def _dip_order(
+    conn: Connection, now: datetime, meta: dict, symbol: str, today: date, prices: Mapping[str, float] | None = None
+) -> bool:
+    """Place the symbol's dip plan as an order, or record why it was skipped; False when it has no plan the account
+    may trade."""
     raw = (meta.get("dip_plans") or {}).get(symbol)
     plan = _plan(raw)
     if plan is None or plan.status != "ok" or raw.get("stale"):
         return False
+    scale = regime.risk_scale(meta, symbol, DIP_RISK_FRACTION)
+    if _skipped(conn, now, plan, scale.fraction, prices or {}, _reward_risk_short(meta, plan)):
+        return True
     place_order(
         conn,
         ACCOUNT,
@@ -445,10 +513,11 @@ def _dip_order(conn: Connection, now: datetime, meta: dict, symbol: str, today: 
         session_date=today,
         reason=plan.rule,
         source=SOURCE,
-        why=_dip_why(meta, symbol),
+        why=[*_dip_why(meta, symbol), scale.line],
         where=[f"trigger = today's high {money(plan.inputs['day_high'])} × {DIP_ENTRY_FACTOR:g}"],
         now=now,
-        risk_fraction=DIP_RISK_FRACTION,
+        risk_fraction=scale.fraction,
+        heat_cap=HEAT_CAP,
         levels=[
             _known(lambda: (
                 f"the {DIP_LOW_DAYS}-day low {money(plan.inputs['low_10d'])} {_MINUS} {DIP_STOP_ATR:g} × ATR "

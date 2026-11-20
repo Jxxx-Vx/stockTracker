@@ -44,6 +44,7 @@ from tracker.market import (
 from tracker.mood import benchmark_avg_return, market_mood
 from tracker.news import Headline, fetch_headlines, names_ticker
 from tracker.plans import Plan, actionable_picks, day_badge, day_plan, dip_plan, regular_bars, trend_plan
+from tracker.regime import volatility_map
 from tracker.scoring import TrendResult, day_move, day_picks, score_day, score_trend, trend_picks
 from tracker.setups import on_deck
 from tracker.snapshot import Loaded, load_snapshot, save_snapshot, write_fetch_status
@@ -383,6 +384,7 @@ def build_snapshot(
         "session": session_at(now),
         "session_date": session_date.isoformat(),
         "mood": asdict(market_mood(daily)),
+        "volatility": volatility_map(daily, watchlist, session_date),  # ATR(14) % of price and its label, by symbol
         "trend": [
             asdict(r) | {"need": _need(r) if r.symbol in deck_symbols else None, "best": best.get(r.symbol)}
             for r in trend

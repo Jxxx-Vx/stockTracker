@@ -129,3 +129,18 @@ def test_search_matching(results):
     assert results["query"] == ["nvda", "", ""]
     assert results["hasText"] == [True, True, True, False]
     assert results["hasWords"] == [True, True, True, False, False]
+
+
+def test_every_script_of_ours_parses():
+    """A stray quote in one module stops the whole page loading, so each of our scripts must parse as a module."""
+    import tempfile
+    from pathlib import Path
+
+    web = Path(__file__).resolve().parent.parent / "web"
+    scripts = [web / "app.js", *sorted((web / "js").glob("*.js"))]
+    with tempfile.TemporaryDirectory() as folder:
+        for script in scripts:
+            copy = Path(folder) / f"{script.stem}.mjs"
+            copy.write_text(script.read_text(encoding="utf-8"), encoding="utf-8")
+            done = subprocess.run([NODE, "--check", str(copy)], capture_output=True, text=True)
+            assert done.returncode == 0, f"{script.name}: {done.stderr}"
