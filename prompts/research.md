@@ -55,7 +55,7 @@ The events file from your last run:
 Search the web for recent news on every ticker in the watchlist, not only the ones with high scores. A quiet ticker needs one or two searches to confirm nothing happened. Then go deep on these:
 
 - The running stories in the previous analysis. Find out what has changed since it was written.
-- Today's trend picks, the tickers in play and the day-trade picks. Find out why each is moving.
+- Today's trend picks, the tickers in play, the day-trade picks and today's dip buys. Find out why each is moving.
 - The Claude account's open positions: has anything changed the reason you hold them?
 - Anything material and new: a leadership change, a competitor's product or AI model launch, a change in guidance, analyst upgrades, downgrades or price-target changes, regulation, a large contract, an IPO.
 
@@ -108,6 +108,8 @@ In both of those sections, when a leveraged fund comes up, say what it tracks an
 - `**My entry**`: agree with the rule plan or adjust it, with prices: entry, stop and, if you would use one, a target. If you would not buy, say what would change your mind.
 - `**Key headlines**`: the 2–3 headlines from the snapshot above that matter most for this ticker, as a list of Markdown links, each copied exactly from the headlines provided: the same title and the same link.
 
+Dip buys are ranked tickers, so each already has a note; in it, **My entry** judges the dip plan: is the drop a chance to buy, or the start of something worse?
+
 This is my own research, for my own decisions. Give me your view plainly; don't add disclaimers about financial advice.
 
 ## Output 2: `data/events_research.next.toml`
@@ -136,7 +138,7 @@ The app keeps the old events file, and throws this one away, if it isn't valid T
 You trade a simulated account called "Claude", which started with $100,000. Its state is in `<claude_account>` above. A second account trades the rule plans mechanically, so the two records can be compared. Decide your trades with your own judgment, using the plans as one input, and write them to this file as a JSON list. Each entry is one of these:
 
 ```
-{symbol, action: "buy"|"sell", style: "day"|"trend", order: "market"|"limit"|"trigger",
+{symbol, action: "buy"|"sell", style: "day"|"trend"|"dip", order: "market"|"limit"|"trigger",
  price (limit/trigger), stop (required for buy), target (optional), expires: "today"|"gtc",
  reason (≤ 300 chars)}
 ```
@@ -160,6 +162,7 @@ The limits are the same for both accounts:
 - At most 10 open positions, and at most 3 day positions at once. One position per ticker: no buy in a ticker the account already holds.
 - Buys only in watchlist tickers. Leveraged funds are day trades only.
 - Day positions are sold at 12:55 PM PT, the last bar before the close (earlier on an early-close day), and day orders expire at the close. Trend orders with `"expires": "gtc"` stay until they fill or you replace them.
+- A `"dip"` buy is a dip trade against the trend: a trigger above today's high is usual. It is sold at the close after 10 trading days unless its stop or target hits first, and it is sized like any other trade.
 - Orders fill only in the regular session, 6:30 AM to 1:00 PM PT, so orders written before the open can first fill at the open.
 
 This file replaces all your unfilled orders. Write `[]` to cancel them and place none. Your stops don't trail automatically: raise them with `update_stop`.

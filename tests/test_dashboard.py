@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from tests import fakes
 from tests.fakes import FAKE_NOW, make_home_snapshot
 from tracker.accounts import connect, ensure_started, record_equity, set_note
 from tracker.config import paths
@@ -20,13 +21,14 @@ TICKERS = {"UPCO", "DOWNCO", "NEWCO", "LEVX"}
 DASHBOARD_KEYS = {
     "now", "fetched_at", "session", "session_date", "status_line", "banner",
     "mood", "trend", "trend_picks", "on_deck", "day", "day_picks", "most_in_play", "day_badges",
-    "trend_plans", "day_plans", "errors",
+    "trend_plans", "day_plans", "dip", "dip_picks", "dip_plans", "dip_panel", "errors",
     "tickers", "sparks", "events", "event_errors", "analysis", "research", "fetch", "accounts",
     "config_error", "poll_seconds",
 }
 DETAIL_KEYS = {
     "symbol", "name", "kind", "tracks", "trend", "day", "trend_plan", "day_plan", "badge",
     "daily", "intraday", "levels", "trend_breakdown", "day_breakdown", "headlines", "catalysts", "notes",
+    "dip", "dip_plan", "dip_breakdown",
 }
 UPCO_NOTES = """## Big picture
 
@@ -305,6 +307,61 @@ def test_ticker_detail_for_a_held_symbol_off_the_watchlist(snap):
     assert len(detail["daily"]) == 126 and detail["intraday"]
     assert detail["trend"] is None and detail["headlines"] == [] and detail["day_breakdown"] is None
     strict(detail)
+
+
+# --- Dip buys (A21) ---------------------------------------------------------------
+
+DIPCO_LINE = "Dip buy above $81.52 · stop $77.44 · target $99.19"
+
+
+def test_dashboard_dip_panel(home):
+    fakes.add_dipco(home)
+    assert make_home_snapshot(home, FAKE_NOW)
+    d = dashboard(FAKE_NOW)
+    assert d["dip_picks"] == ["DIPCO"] and set(d["dip_plans"]) == {"DIPCO"} and len(d["dip"]) == 3
+    assert d["dip_panel"] == [{
+        "symbol": "DIPCO", "name": "Dipco Devices", "price": pytest.approx(80.6352, abs=1e-3), "move": 0.0,
+        "score": pytest.approx(71.155, abs=1e-3), "reason": "RSI 10 · -24% vs 50-day · -11% vs 200-day · bounced",
+        "tag": "against the trend", "line": DIPCO_LINE, "status": "ok", "for_next_session": True,
+    }]
+    strict(d)
+
+
+def test_dashboard_without_dips(snap):
+    d = dashboard(FAKE_NOW)
+    assert d["dip_panel"] == [] and d["dip_picks"] == [] and d["dip_plans"] == {} and len(d["dip"]) == 2
+
+    def old_snapshot(meta):
+        for key in ("dip", "dip_picks", "dip_plans"):
+            del meta[key]
+
+    edit_meta(snap, old_snapshot)
+    d = dashboard(FAKE_NOW)
+    assert (d["dip"], d["dip_picks"], d["dip_plans"], d["dip_panel"]) == ([], [], {}, [])
+    detail = ticker_detail("UPCO", FAKE_NOW)
+    assert (detail["dip"], detail["dip_plan"], detail["dip_breakdown"]) == (None, None, None)
+
+
+def test_ticker_detail_dip_breakdown(home):
+    fakes.add_dipco(home)
+    assert make_home_snapshot(home, FAKE_NOW)
+    dipco = ticker_detail("DIPCO", FAKE_NOW)
+    breakdown = dipco["dip_breakdown"]
+    assert breakdown["formula"] == "40 + 8.7 + 7.5 + 15 = 71"
+    assert [p["label"] for p in breakdown["points"]] == ["Oversold depth", "Long-term strength", "News tone", "Bounce"]
+    assert [p["of"] for p in breakdown["points"]] == [40, 30, 15, 15]
+    assert sum(p["got"] for p in breakdown["points"]) == pytest.approx(dipco["dip"]["score"])
+    assert [c["ok"] for c in breakdown["checks"]] == [True] * 4
+    assert (breakdown["qualifies"], breakdown["tag"]) == (True, "against the trend")
+    assert breakdown["reason"] == dipco["dip"]["reason"]
+    assert dipco["dip_plan"]["line"] == DIPCO_LINE
+    strict(dipco)
+
+    upco = ticker_detail("UPCO", FAKE_NOW)
+    assert upco["dip_breakdown"]["qualifies"] is False and upco["dip_breakdown"]["checks"][0]["ok"] is False
+    assert upco["dip_breakdown"]["tag"] == "" and upco["dip_plan"] is None
+    levx = ticker_detail("LEVX", FAKE_NOW)
+    assert (levx["dip"], levx["dip_plan"], levx["dip_breakdown"]) == (None, None, None)
 
 
 def test_chart_time_is_pt_wall_clock():

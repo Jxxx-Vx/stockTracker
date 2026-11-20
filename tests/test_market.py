@@ -12,6 +12,7 @@ from tracker.market import (
     last_regular_bar_start,
     latest_session_date,
     next_trading_day,
+    nth_trading_day_after,
     previous_close_time,
     previous_trading_day,
     regular_close,
@@ -122,3 +123,9 @@ def test_regular_minutes_between_edges():
     assert regular_minutes_between(et(27, 12, 55), et(27, 16, 0)) == 5
     assert regular_minutes_between(pt(2026, 11, 19, 10, 0), et(19, 13, 5)) == 5  # mixed zones
     assert isinstance(regular_minutes_between(et(19, 13, 0), et(19, 13, 5)), float)
+
+
+def test_nth_trading_day_after_skips_thanksgiving():
+    assert nth_trading_day_after(date(2026, 11, 18), 10) == date(2026, 12, 3)
+    assert nth_trading_day_after(date(2026, 11, 19), 10) == date(2026, 12, 4)
+    assert nth_trading_day_after(date(2026, 11, 20), 1) == date(2026, 11, 23)

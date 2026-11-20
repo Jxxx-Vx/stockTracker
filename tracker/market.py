@@ -91,6 +91,13 @@ def next_trading_day(d: date) -> date:
     return d
 
 
+def nth_trading_day_after(d: date, n: int) -> date:
+    """The n-th trading day strictly after d (n >= 1)."""
+    for _ in range(n):
+        d = next_trading_day(d)
+    return d
+
+
 def latest_session_date(now: datetime) -> date:
     """Today's ET date once pre-market has opened on a trading day, else the one before."""
     et = now.astimezone(ET)

@@ -18,10 +18,11 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from tracker import fetch
-from tracker.accounts import DB_FILE, account_view, connect_readonly
+from tracker.accounts import DB_FILE, STYLES, account_view, connect_readonly
 from tracker.config import (
     ACCOUNT_START_CASH,
     CLAUDE_TRADES_IN_PROMPT,
+    DIP_TIME_STOP_DAYS,
     MIN_ANALYSIS_CHARS,
     RESEARCH_DEFAULT_TIMEOUT_MINUTES,
     RESEARCH_LOCK_STALE_EXTRA_MINUTES,
@@ -256,6 +257,7 @@ def summarize_snapshot(meta: dict | None) -> str:
         f"On deck (close to a trend buy): {_symbols(meta.get('on_deck'))}",
         f"In play today: {_symbols(meta.get('most_in_play'))}",
         f"Day-trade picks (in play, with a plan to act on): {_symbols(meta.get('day_picks'))}",
+        f"Dip buys (oversold, with a first bounce; against the trend): {_symbols(meta.get('dip_picks'))}",
         "",
         "Trend scores (0-100, for holding weeks to months), with each ranked ticker's setup:",
         *(_score_line(r, "total") for r in meta.get("trend", [])),
@@ -281,7 +283,7 @@ def _plan_lines(plans: dict | None) -> list[str]:
 
 
 def summarize_plans(meta: dict | None) -> str:
-    """The app's rule-based trade plans as text for the prompt: every trend and day plan line, by symbol."""
+    """The app's rule-based trade plans as text for the prompt: every trend, day and dip plan line, by symbol."""
     if not meta:
         return "No trade plans: there is no price snapshot yet."
     return "\n".join([
@@ -290,6 +292,10 @@ def summarize_plans(meta: dict | None) -> str:
         "",
         "Day-trade plans (from 5-minute bars, for one session):",
         *_plan_lines(meta.get("day_plans")),
+        "",
+        f"Dip-buy plans (a buy trigger above today's high; sold at the close after {DIP_TIME_STOP_DAYS} trading days "
+        "if neither the stop nor the target hits):",
+        *_plan_lines(meta.get("dip_plans")),
     ])
 
 
@@ -609,7 +615,7 @@ def _hand_over_orders(
     held = {position["symbol"]: position["stop"] for position in (account or {}).get("positions", [])}
     tickers = {ticker.symbol: ticker for ticker in settings.tickers}
     valid, dropped = validate_orders(raw, tickers=tickers, held=held, prices=prices)
-    plans = {"trend": (meta or {}).get("trend_plans") or {}, "day": (meta or {}).get("day_plans") or {}}
+    plans = {style: (meta or {}).get(f"{style}_plans") or {} for style in STYLES}
     write_pending(
         p.data, valid=valid, dropped=dropped, started_at=started, model=model,
         session_date=orders_session_date(started), plans=plans,

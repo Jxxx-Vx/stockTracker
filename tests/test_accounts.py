@@ -737,3 +737,75 @@ def test_connect_defaults_to_the_data_folder(home):
         assert (home / "data" / DB_FILE).exists()
     finally:
         connection.close()
+
+
+# --- Dip trades (A21) -----------------------------------------------------------
+
+
+def test_half_size_risk_budget():
+    s = size_position(100_000, 100_000, 100, 80, risk_fraction=0.075)
+    assert (s.risk_shares, s.shares, s.binding, s.risk_fraction) == (375, 375, "risk", 0.075)
+    assert sizing_lines(s, 100, 80)[1] == "risk budget: 7.5% = $7,500.00"
+    assert size_position(100_000, 100_000, 100, 80).shares == 750  # the shared 15%
+    assert size_position(100_000, 100_000, 100, 80).risk_fraction == 0.15
+
+
+def test_place_order_rejects_a_bad_risk_fraction(conn):
+    for bad in (0, 0.2, -0.05, float("nan")):
+        with pytest.raises(ValueError):
+            _rules_order(conn, style="dip", risk_fraction=bad)
+    shared = _rules_order(conn, style="dip")
+    half = _rules_order(conn, style="dip", risk_fraction=0.075)
+    assert _row(conn, "orders", shared)["risk_fraction"] is None
+    assert _row(conn, "orders", half)["risk_fraction"] == 0.075
+
+
+TASK_6_ORDERS = """
+CREATE TABLE orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, account TEXT NOT NULL, symbol TEXT NOT NULL, side TEXT NOT NULL,
+    style TEXT NOT NULL DEFAULT '', type TEXT NOT NULL DEFAULT '', price REAL, stop REAL, target REAL, cap REAL,
+    expires TEXT NOT NULL DEFAULT '', session_date TEXT, status TEXT NOT NULL, status_reason TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, closed_at TEXT,
+    position_id INTEGER, where_lines TEXT NOT NULL DEFAULT '[]', log TEXT NOT NULL DEFAULT '[]'
+);
+INSERT INTO orders (account, symbol, side, status, created_at) VALUES ('rules', 'OLD', 'buy', 'expired', 'then');
+"""
+
+
+def test_old_database_gains_the_risk_fraction_column(tmp_path):
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)
+    old.executescript(TASK_6_ORDERS)
+    old.close()
+    upgraded = connect(path)
+    try:
+        columns = [row["name"] for row in upgraded.execute("PRAGMA table_info(orders)")]
+        assert columns[-1] == "risk_fraction"
+        assert upgraded.execute("SELECT risk_fraction FROM orders WHERE symbol = 'OLD'").fetchone()[0] is None
+        _place(upgraded, "rules", style="dip", risk_fraction=0.075)
+    finally:
+        upgraded.close()
+    again = connect(path)  # the column is added once
+    again.close()
+
+
+def test_dip_order_is_sized_on_its_own_risk_fraction(conn):
+    _rules_order(conn, style="dip", risk_fraction=0.075, stop=200.0)
+    process_fills(conn, NOW, {"AAPL": BAR}, {})
+    [pos] = open_positions(conn)
+    lines = _lines(_log(pos), 3)
+    assert lines[1] == "risk budget: 7.5% = $7,500.00"
+    assert lines[2].endswith("→ the risk limit allows 85 shares")
+    assert pos["shares"] == 85 and pos["style"] == "dip"
+
+
+def test_dip_stats_and_stop_reason(conn):
+    _rules_order(conn, style="dip", risk_fraction=0.075)
+    process_fills(conn, NOW, {"AAPL": BAR}, {})
+    [pos] = open_positions(conn)
+    later = et(10, 0)
+    process_fills(conn, later, {"AAPL": Bar(later, 284.0, 284.5, 283.0, 283.5)}, {})
+    pos = _row(conn, "positions", pos["id"])
+    assert (pos["status"], pos["exit_reason"]) == ("closed", "stop")
+    stats = account_view(conn, "rules", {})["stats"]
+    assert stats["dip"]["trades"] == 1 and stats["day"]["trades"] == 0 and stats["all"]["trades"] == 1

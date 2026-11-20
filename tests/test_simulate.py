@@ -11,18 +11,21 @@ import pytest
 from tests.fakes import FAKE_NOW, make_home_snapshot
 from tracker.accounts import (
     Bar,
+    close_position,
     connect,
     ensure_started,
     get_note,
     open_positions,
     place_order,
     process_fills,
+    set_order_status,
     started_on,
 )
 from tracker.config import paths
+from tracker.dips import DIP_TAG, dip_result
 from tracker.market import ET, PT
 from tracker.orders import PENDING_FILE, write_pending
-from tracker.plans import Plan, trend_plan
+from tracker.plans import Plan, dip_plan, trend_plan
 from tracker.rules_account import trail_stops
 from tracker.simulate import MarketView, market_view, run
 from tracker.snapshot import Loaded, load_snapshot
@@ -98,7 +101,7 @@ def day_plan(symbol, *, kind="up", entry=100.0, stop=99.0, target=102.0, **input
 
 
 def meta(*, mood="Risk-on", trend=(), trend_picks=(), on_deck=(), trend_plans=None, day=None, day_picks=(),
-         day_plans=None):
+         day_plans=None, dip=(), dip_picks=(), dip_plans=None):
     """A snapshot's meta with only what the simulation reads; each day plan gets an in-play day row."""
     day_plans = day_plans or {}
     if day is None:
@@ -115,11 +118,32 @@ def meta(*, mood="Risk-on", trend=(), trend_picks=(), on_deck=(), trend_plans=No
         "day": day,
         "day_picks": list(day_picks),
         "day_plans": day_plans,
+        "dip": list(dip),
+        "dip_picks": list(dip_picks),
+        "dip_plans": dip_plans or {},
     }
 
 
 def day_meta(picks, plans, mood="Risk-on"):
     return meta(mood=mood, day_picks=picks, day_plans=plans)
+
+
+DIPX = dict(  # Task 19's worked example: dip score 54
+    price=99.0, ma50=106.0, ma200=110.0, ma200_prev=108.0, atr=4.0, rsi=25.0, sentiment=60.0, news_word="positive",
+    last_close=98.5, prior_close=97.0,
+)
+# a trigger at $100.10 (today's high $100.00 × 1.001), stop $95.10, target the 20-day $110.10
+DIP_PLAN = asdict(dip_plan("DIPX", day_high=100.0, low_10d=97.1, atr=4.0, ma20=110.1)) | {"stale": False}
+DIP_ROW = asdict(dip_result("DIPX", **DIPX)) | {"tag": DIP_TAG}
+
+
+def dip_meta(picks, plans, mood="Risk-on"):
+    return meta(mood=mood, dip_picks=picks, dip_plans=plans, dip=[DIP_ROW])
+
+
+def dec(d, h, m):
+    """An aware time in ET on 2026-12-`d`."""
+    return datetime(2026, 12, d, h, m, tzinfo=ET)
 
 
 TREND_SETUPS = {"AAA": "Uptrend", "BBB": "Uptrend", "CCC": "Near the 200-day", "DDD": "Near the 200-day"}
@@ -379,6 +403,149 @@ def test_no_backfill_after_a_gap(conn):
     stale = _order(conn, stale_id)
     assert (stale["status"], stale["status_reason"]) == ("expired", "expired at the close")
     assert _positions(conn, "MSFT") == []
+
+
+# --- Dip orders and the time stop (A21) ---------------------------------------------
+
+
+def test_rules_places_a_dip_order_in_the_window_even_when_risk_off(conn):
+    risk_off = trend_meta(mood="Risk-off", dip_picks=["DIPX"], dip_plans={"DIPX": DIP_PLAN}, dip=[DIP_ROW])
+    bars = {"AAA": flat(pt(6, 55), 100.2), "DIPX": flat(pt(6, 55), 99.0)}
+    run(conn, pt(6, 55), risk_off, view(bars))
+    assert _orders(conn) == []
+
+    run(conn, pt(7, 0), risk_off, view({"DIPX": flat(pt(7, 0), 99.0)}))
+    [order] = _orders(conn)  # and no trend order: Risk-off still blocks those
+    assert (order["account"], order["status"], order["session_date"]) == ("rules", "open", "2026-11-19")
+    assert (order["style"], order["type"], order["price"], order["stop"], order["target"], order["expires"]) == (
+        "dip", "trigger", pytest.approx(100.1), pytest.approx(95.1), pytest.approx(110.1), "today",
+    )
+    assert order["risk_fraction"] == 0.075 and order["reason"] == DIP_PLAN["rule"]
+    assert _lines(order, 1) == [
+        "Dip-buy rule, against the trend: dip score 54 (oversold 20 + long-term 10 + news 9 + bounce 15)",
+        "Oversold ✓ · long-term intact ✓ · news not negative ✓ · bounce ✓",
+        "Market: Risk-off",
+        "Half size: 7.5% risk per trade; dip buys are allowed on Risk-off days",
+    ]
+    assert json.loads(order["where_lines"]) == ["trigger = today's high $100.00 × 1.001"]
+
+
+def test_one_dip_order_per_ticker_per_session(conn):
+    dips = dip_meta(["DIPX"], {"DIPX": DIP_PLAN})
+    for minute in (0, 5):
+        run(conn, pt(7, minute), dips, view({"DIPX": flat(pt(7, minute), 99.0)}))
+    [order] = _orders(conn)
+    set_order_status(conn, order["id"], "expired", "gone", pt(7, 7))
+    run(conn, pt(7, 10), dips, view({"DIPX": flat(pt(7, 10), 99.0)}))
+    assert len(_orders(conn)) == 1
+
+    run(conn, pt(7, 0, 20), dips, view({"DIPX": flat(pt(7, 0, 20), 99.0)}))
+    _, second = _orders(conn)
+    assert (second["style"], second["status"], second["session_date"]) == ("dip", "open", "2026-11-20")
+
+
+def test_no_dip_order_after_the_window_or_for_a_stale_or_skip_plan(conn):
+    run(conn, pt(12, 0), dip_meta(["DIPX"], {"DIPX": DIP_PLAN}), view({"DIPX": flat(pt(12, 0), 99.0)}))
+    assert _orders(conn) == []
+    stale = dip_meta(["DIPX"], {"DIPX": DIP_PLAN | {"stale": True}})
+    run(conn, pt(7, 0, 20), stale, view({"DIPX": flat(pt(7, 0, 20), 99.0)}))
+    skip = dip_meta(["DIPX"], {"DIPX": DIP_PLAN | {"status": "skip"}})
+    run(conn, pt(7, 5, 20), skip, view({"DIPX": flat(pt(7, 5, 20), 99.0)}))
+    missing = dip_meta(["DIPX"], {})
+    run(conn, pt(7, 10, 20), missing, view({"DIPX": flat(pt(7, 10, 20), 99.0)}))
+    assert _orders(conn) == []
+
+    dips = dip_meta(["DIPX"], {"DIPX": DIP_PLAN})
+    held = _insert_position(conn, "rules", "DIPX", "trend", stop=90.0, at=pt(7, 0, 20))
+    run(conn, pt(7, 15, 20), dips, view({"DIPX": flat(pt(7, 15, 20), 99.0)}))
+    assert _orders(conn) == []
+    close_position(conn, held, 99.0, "sell order", [], pt(7, 16, 20))
+    live = place_order(
+        conn, "rules", symbol="DIPX", side="buy", style="trend", type="limit", price=90.0, stop=85.0, target=None,
+        expires="gtc", session_date=date(2026, 11, 20), reason="rule", source="rules", why=[], where=[],
+        now=pt(7, 16, 20),
+    )
+    run(conn, pt(7, 20, 20), dips, view({"DIPX": flat(pt(7, 20, 20), 99.0)}))
+    assert [o["id"] for o in _orders(conn)] == [live]
+
+
+def _enter_dipx(conn):
+    """The Rules account's dip buy of DIPX: ordered by the 7:00 AM PT cycle, filled on the 7:05 one."""
+    dips = dip_meta(["DIPX"], {"DIPX": DIP_PLAN})
+    run(conn, pt(7, 0), dips, view({"DIPX": flat(pt(7, 0), 99.0)}))
+    run(conn, pt(7, 5), dips, view({"DIPX": bar(et(10, 5), 100.0, 100.5, 99.9, 100.3)}))
+    [position] = open_positions(conn)
+    return position
+
+
+def test_dip_fill_is_half_size_and_logged(conn):
+    position = _enter_dipx(conn)
+    assert (position["symbol"], position["style"], position["shares"]) == ("DIPX", "dip", 996)
+    assert (position["entry_price"], position["target"]) == (100.35, pytest.approx(110.1))
+    cash = conn.execute("SELECT cash FROM accounts WHERE name = 'rules'").fetchone()["cash"]
+    assert cash == pytest.approx(51.40)
+    assert "trigger = today's high $100.00 × 1.001" in _lines(position, 2)
+    sizing = _lines(position, 3)
+    assert "risk budget: 7.5% = $7,500.00" in sizing
+    assert "risk per share = entry − stop = $100.35 − $95.10 = $5.25 → the risk limit allows 1,428 shares" in sizing
+    assert "chosen: 996 shares, limited by available cash" in sizing
+    assert len(_orders(conn)) == 1
+
+
+def test_dip_position_is_not_sold_at_the_day_exit(conn):
+    position = _enter_dipx(conn)
+    run(conn, pt(12, 56), dip_meta([], {}), view({"DIPX": flat(et(15, 55), 101.0)}))
+    run(conn, pt(13, 5), dip_meta([], {}), view({}, closes={("DIPX", TODAY): 101.0}))
+    assert _position(conn, position["id"])["status"] == "open"
+
+
+def test_time_stop_sells_at_the_close_of_the_tenth_trading_day(conn):
+    position = _enter_dipx(conn)
+    quiet = dip_meta([], {})
+    run(conn, dec(3, 15, 56), quiet, view({"DIPX": flat(dec(3, 15, 55), 104.0)}))
+    assert _position(conn, position["id"])["status"] == "open"
+    run(conn, dec(4, 15, 50), quiet, view({"DIPX": flat(dec(4, 15, 45), 104.0)}))  # before the last bar
+    assert _position(conn, position["id"])["status"] == "open"
+
+    run(conn, dec(4, 15, 56), quiet, view({"DIPX": Bar(dec(4, 15, 55), 104.0, 104.2, 103.8, 104.0)}))
+    closed = _position(conn, position["id"])
+    assert (closed["status"], closed["exit_reason"], closed["exit_price"]) == ("closed", "time stop", 103.95)
+    assert _lines(closed, 5)[:2] == [
+        "time stop: 10 trading days since the entry on 2026-11-19; sold on the 12:55 PM PT bar, close $104.00",
+        "slippage −0.05% = $0.05 → $103.95",
+    ]
+
+
+def test_missed_time_stop_sells_at_the_next_fresh_bar(conn, caplog):
+    position = _enter_dipx(conn)
+    quiet = dip_meta([], {})
+    run(conn, dec(7, 9, 40), quiet, view({"QQQ": flat(dec(7, 9, 35), 500.0)}))  # no DIPX bar yet: it waits
+    assert _position(conn, position["id"])["status"] == "open"
+    assert "DIPX" in caplog.text and "time stop" in caplog.text
+
+    run(conn, dec(7, 9, 45), quiet, view({"DIPX": flat(dec(7, 9, 40), 101.0)}))
+    closed = _position(conn, position["id"])
+    assert (closed["exit_reason"], closed["exit_price"]) == ("time stop", 100.95)
+    assert _lines(closed, 5)[0] == (
+        "time stop: 10 trading days since the entry on 2026-11-19; sold on the 6:40 AM PT bar, close $101.00 "
+        "(late: the 10th trading day was 2026-12-04)"
+    )
+
+
+def test_stop_wins_over_the_time_stop_on_the_same_bar(conn):
+    position = _enter_dipx(conn)
+    run(conn, dec(4, 15, 56), dip_meta([], {}), view({"DIPX": Bar(dec(4, 15, 55), 96.0, 96.2, 95.0, 95.5)}))
+    closed = _position(conn, position["id"])
+    assert (closed["exit_reason"], closed["exit_price"]) == ("stop", 95.05)
+
+
+def test_claude_dip_positions_get_the_time_stop_too(conn):
+    claude = _insert_position(conn, "claude", "UPCO", "dip", stop=90.0, target=120.0, at=pt(7, 0))
+    run(conn, dec(4, 15, 50), meta(), view({"UPCO": flat(dec(4, 15, 45), 104.0)}))
+    assert _position(conn, claude)["status"] == "open"
+    run(conn, dec(4, 15, 56), meta(), view({"UPCO": flat(dec(4, 15, 55), 104.0)}))
+    closed = _position(conn, claude)
+    assert (closed["account"], closed["exit_reason"], closed["exit_price"]) == ("claude", "time stop", 103.95)
 
 
 # --- The market view -------------------------------------------------------------

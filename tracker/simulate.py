@@ -29,6 +29,7 @@ from tracker.accounts import (
 )
 from tracker.config import (
     BAR_FRESH_MINUTES,
+    DIP_TIME_STOP_DAYS,
     RULES_DAY_ORDERS_FROM_ET,
     RULES_DAY_ORDERS_STOP_BEFORE_CLOSE_MINUTES,
     RULES_DAY_ORDERS_UNTIL_ET,
@@ -43,6 +44,7 @@ from tracker.market import (
     is_trading_day,
     last_regular_bar_start,
     next_trading_day,
+    nth_trading_day_after,
     regular_close,
 )
 from tracker.plans import money, regular_bars
@@ -127,8 +129,8 @@ def run(conn: Connection, now: datetime, meta: dict, market: MarketView) -> None
     - close day positions whose end-of-day exit was missed ("end of day (late)")
     - expire live orders left over from an earlier session
     - with fresh regular-session bars: the Rules trend orders (the day's first such cycle only), the fill pass,
-      the Rules day orders from 7:00 AM to 12:00 PM PT (an hour before an early close), and the end-of-day
-      exit on the day's last regular bar
+      the Rules day and dip orders from 7:00 AM to 12:00 PM PT (an hour before an early close), the end-of-day
+      exit on the day's last regular bar, and the dip positions' time stop
     - once after the close on a trading day: expire today's orders, judge close-above triggers, trail the stops
     - an equity point whenever the fill pass or the after-the-close step ran
     """
@@ -148,8 +150,10 @@ def run(conn: Connection, now: datetime, meta: dict, market: MarketView) -> None
         process_fills(conn, now, market.bars, market.prices)
         if RULES_DAY_ORDERS_FROM_ET <= clock < _day_orders_until(today):
             rules_account.place_day_orders(conn, now, meta)
+            rules_account.place_dip_orders(conn, now, meta)
         if clock >= last_regular_bar_start(today):
             _day_exits(conn, now, market.bars)
+        _time_stops(conn, now, market.bars, today, clock)
 
     settled = _after_the_close(conn, now, today, clock, meta, market)
     if fills_ran or settled:
@@ -230,6 +234,40 @@ def _day_exits(conn: Connection, now: datetime, bars: dict[str, Bar]) -> None:
         fill, slippage = _sold(close)
         line = f"end of day: sold on the {format_pt_time(bar.ts)} PT bar, close {money(close)}"
         close_position(conn, position["id"], fill, "end of day", [line, slippage], now)
+
+
+def _ordinal(n: int) -> str:
+    """1st, 2nd, 3rd, 4th, …, 10th, 11th, 21st."""
+    suffix = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
+def _time_stops(conn: Connection, now: datetime, bars: dict[str, Bar], today: date, clock: time) -> None:
+    """Sell every open dip position, in both accounts, at its bar's close after DIP_TIME_STOP_DAYS trading days
+    (A21): on the last regular bar of the due day, or, when no cycle reached that bar, at the next fresh bar.
+
+    It runs after the fill pass, so a stop or target hit on the same bar wins. One with no usable bar now waits.
+    """
+    for position in open_positions(conn):
+        if position["style"] != "dip":
+            continue
+        entered = datetime.fromisoformat(position["entry_at"]).astimezone(ET).date()
+        due = nth_trading_day_after(entered, DIP_TIME_STOP_DAYS)
+        if not (today > due or (today == due and clock >= last_regular_bar_start(today))):
+            continue
+        bar = bars.get(position["symbol"])
+        close = None if bar is None else _usable(bar.close)
+        if close is None:
+            log.warning("%s: no usable bar for the dip position's time stop; it waits", position["symbol"])
+            continue
+        fill, slippage = _sold(close)
+        line = (
+            f"time stop: {DIP_TIME_STOP_DAYS} trading days since the entry on {entered.isoformat()}; "
+            f"sold on the {format_pt_time(bar.ts)} PT bar, close {money(close)}"
+        )
+        if today > due:
+            line += f" (late: the {_ordinal(DIP_TIME_STOP_DAYS)} trading day was {due.isoformat()})"
+        close_position(conn, position["id"], fill, "time stop", [line, slippage], now)
 
 
 def _after_the_close(

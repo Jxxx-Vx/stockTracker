@@ -18,7 +18,7 @@ from tracker.orders import (
     validate_orders,
     write_pending,
 )
-from tracker.plans import trend_plan
+from tracker.plans import dip_plan, trend_plan
 
 TODAY = date(2026, 11, 19)  # a Thursday
 MODEL = "claude-opus-5-5"
@@ -101,7 +101,7 @@ def test_more_validation_reasons():
     cases = [
         (GOOD[0] | {"stop": -5}, "stop must be a positive number"),
         (GOOD[0] | {"target": True}, "target must be a positive number"),
-        (GOOD[0] | {"style": "swing"}, "style must be day or trend"),
+        (GOOD[0] | {"style": "swing"}, "style must be day, trend or dip"),
         (GOOD[0] | {"order": "close_above"}, "order must be market, limit or trigger"),
         (GOOD[0] | {"order": "market", "price": None, "stop": 100}, "stop must be below the entry"),  # latest $100
         (GOOD[0] | {"order": "market", "price": None, "target": 100}, "target must be above the entry"),
@@ -147,7 +147,7 @@ def test_validate_orders_survives_garbage():
     assert all(len(json.dumps(d["entry"], default=str)) < 1000 for d in dropped)
     assert reasons(dropped[:7]) == [
         "not an object", "not an object", "not an object", "not an object",
-        "unknown symbol", "unknown symbol", "style must be day or trend",
+        "unknown symbol", "unknown symbol", "style must be day, trend or dip",
     ]
     assert reasons(dropped[7:49]) == ["duplicate buy"] * 42
 
@@ -164,6 +164,18 @@ def test_long_reason_is_cut_to_300_characters():
 def test_day_buy_always_expires_today():
     [entry], dropped = validate([GOOD[0] | {"style": "day", "expires": "gtc"}])
     assert dropped == [] and (entry["style"], entry["expires"]) == ("day", "today")
+
+
+def test_claude_may_buy_a_dip():
+    dip = {"symbol": "UPCO", "action": "buy", "style": "dip", "order": "trigger", "price": 101, "stop": 95,
+           "target": 110, "expires": "today", "reason": "r"}
+    [entry], dropped = validate([dip])
+    assert dropped == [] and (entry["style"], entry["order"], entry["expires"]) == ("dip", "trigger", "today")
+    [entry], _ = validate([dip | {"expires": "gtc"}])
+    assert entry["expires"] == "gtc"  # a dip buy keeps Claude's expiry
+    levx = dip | {"symbol": "LEVX", "price": 49, "stop": 48, "target": 55}
+    assert reasons(validate([levx])[1]) == ["leveraged funds are day trades only"]
+    assert reasons(validate([dip | {"style": "swing"}])[1]) == ["style must be day, trend or dip"]
 
 
 def test_parse_orders_text():
@@ -217,7 +229,7 @@ def test_write_pending_keeps_the_plans_for_the_valid_symbols(tmp_path):
         "session_date": "2026-11-19",
         "valid": [buy("UPCO"), update_stop("DOWNCO")],
         "dropped": dropped,
-        "plans": {"trend": {"UPCO": {"line": "upco trend"}}, "day": {"UPCO": {"line": "upco day"}}},
+        "plans": {"trend": {"UPCO": {"line": "upco trend"}}, "day": {"UPCO": {"line": "upco day"}}, "dip": {}},
     }
 
 
@@ -415,6 +427,20 @@ def test_claude_entry_log_quotes_the_reason_and_compares_with_the_plan(conn, tmp
         "Claude: breakout", "Claude acted without a rule plan", "Research run: 6:10 AM PT, claude-opus-5-5"
     ]
     assert json.loads(levx["where_lines"]) == ["Claude's trigger $51.00"]
+
+
+def test_claude_dip_order_is_compared_with_the_dip_plan(conn, tmp_path):
+    ensure_started(conn, pt(6, 0))
+    # a trigger at $101.00 (today's high × 1.001), stop $95.00, target $112.00
+    plan = asdict(dip_plan("UPCO", day_high=101.0 / 1.001, low_10d=97.0, atr=4.0, ma20=112.0)) | {"stale": False}
+    assert plan["line"] == "Dip buy above $101.00 · stop $95.00 · target $112.00"
+    entry = buy("UPCO", style="dip", order="trigger", price=101.0, stop=95.0, target=110.0, expires="today")
+    pending(tmp_path, [entry], plans={"trend": {}, "day": {}, "dip": {"UPCO": plan}})
+    assert json.loads((tmp_path / PENDING_FILE).read_text(encoding="utf-8"))["plans"]["dip"] == {"UPCO": plan}
+    apply(conn, tmp_path)
+    [order] = _claude_orders(conn)
+    assert (order["style"], order["status"], order["risk_fraction"]) == ("dip", "open", None)
+    assert _lines(order, 1)[1:3] == [f"Rule plan at the time: {plan['line']}", "Claude followed the rule plan"]
 
 
 def test_a_plan_that_is_not_ok_counts_as_no_plan(conn, tmp_path):

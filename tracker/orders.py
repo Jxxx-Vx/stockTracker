@@ -219,7 +219,7 @@ def _buy(entry: dict, symbol: str, numbers: dict, reason: str, ticker: Ticker | 
     order; with no latest price, the fill checks the stop instead."""
     style, order = entry.get("style"), entry.get("order")
     if style not in STYLES:
-        raise _Dropped("style must be day or trend")
+        raise _Dropped("style must be day, trend or dip")
     if order not in BUY_ORDERS:
         raise _Dropped("order must be market, limit or trigger")
     price, stop, target = numbers["price"], numbers["stop"], numbers["target"]
@@ -234,7 +234,7 @@ def _buy(entry: dict, symbol: str, numbers: dict, reason: str, ticker: Ticker | 
         raise _Dropped("target must be above the entry")
     if entry.get("expires") not in EXPIRES:
         raise _Dropped("expires must be today or gtc")
-    if style == "trend" and ticker is not None and ticker.kind == "leveraged":
+    if style != "day" and ticker is not None and ticker.kind == "leveraged":
         raise _Dropped("leveraged funds are day trades only")
     if symbol in held:
         raise _Dropped("already held")
@@ -266,7 +266,7 @@ def write_pending(
 ) -> None:
     """Hand a research run's validated orders to the loop, replacing any earlier file the loop hasn't applied.
 
-    `plans` is {"trend": {...}, "day": {...}} from the snapshot; only the valid entries' symbols are kept, so the
+    `plans` maps each style to the snapshot's plans; only the valid entries' symbols are kept, so the
     loop can log each order against the rule plan at the time of the run.
     """
     if started_at.tzinfo is None:

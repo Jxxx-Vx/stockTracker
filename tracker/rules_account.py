@@ -1,8 +1,8 @@
-"""What the Rules account orders (addendum A11), and its trailing stops.
+"""What the Rules account orders (addendum A11, A21), and its trailing stops.
 
 It follows the snapshot's plans mechanically: day orders for the Overview's day picks, trend orders for the top
-trend picks and the on-deck triggers, and once a day after the close it raises its trend stops. Only plans with
-status "ok" are traded, and never a stale day plan.
+trend picks and the on-deck triggers, half-size dip orders for the dip buys, and once a day after the close it
+raises its trend stops. Only plans with status "ok" are traded, and never a stale day or dip plan.
 """
 
 import logging
@@ -21,6 +21,8 @@ from tracker.accounts import (
     set_order_status,
 )
 from tracker.config import (
+    DIP_ENTRY_FACTOR,
+    DIP_RISK_FRACTION,
     ON_DECK_SHOWN,
     ON_DECK_TRIGGER_FACTOR,
     PLAN_BREAKOUT_FACTOR,
@@ -31,6 +33,7 @@ from tracker.config import (
     TREND_STOP_BELOW_MA50_ATR,
     TREND_STOP_MIN_ATR,
 )
+from tracker.dips import DIP_TAG
 from tracker.market import BAR, ET
 from tracker.plans import Plan, money
 
@@ -44,6 +47,7 @@ RISK_OFF_CANCEL = "cancelled: market is Risk-off"
 # The step-2 line of an armed order turned into a market order; the fill's own step 2 names the bar and its close.
 ARMED_TO_MARKET = "closed above the trigger at the last close; fill = first regular bar seen"
 DAY_CASES = {"up": "Up", "down": "Down", "sideways": "Sideways"}
+DIP_PARTS = {"oversold": "oversold", "long_term": "long-term", "news": "news", "bounce": "bounce"}  # by points key
 _BAR_MINUTES = BAR // timedelta(minutes=1)
 _MINUS = "−"  # the minus sign shown to the user
 _EPS = 1e-9  # float tolerance when reward:risk sits exactly on its minimum
@@ -283,6 +287,72 @@ def _trend_order(conn: Connection, now: datetime, meta: dict, symbol: str, today
         where=[_trend_where(plan)],
         now=now,
         cap=plan.inputs["cap"] if buy_now else None,
+    )
+    return True
+
+
+# --- Dip orders -------------------------------------------------------------------
+
+
+def _points(value) -> str:
+    """Dip points as shown: "20", "8.7"."""
+    return f"{round(_finite(value) or 0.0, 1):g}"
+
+
+def _dip_why(meta: dict, symbol: str) -> list[str]:
+    """Step 1 of a Rules dip order: the dip score and its parts, the four checks, the mood and the half size."""
+    row = _row(meta.get("dip"), symbol)
+    points = row.get("points") or {}
+    parts = " + ".join(f"{word} {_points(points.get(key))}" for key, word in DIP_PARTS.items())
+    score = _finite(row.get("score"))
+    checks = " · ".join(f"{check['label']} {'✓' if check['ok'] else '✗'}" for check in row.get("checks") or [])
+    return [
+        f"Dip-buy rule, {DIP_TAG}: dip score {'unknown' if score is None else f'{score:.0f}'} ({parts})",
+        checks[:1] + checks[1:].lower(),  # "Oversold ✓ · long-term intact ✓ · …"
+        _context_line(meta, symbol),
+        f"Half size: {round(DIP_RISK_FRACTION * 100, 2):g}% risk per trade; dip buys are allowed on Risk-off days",
+    ]
+
+
+def place_dip_orders(conn: Connection, now: datetime, meta: dict) -> None:
+    """Order each dip pick's plan at half size (A21), at most once per ticker per session, whatever the mood.
+
+    A pick the account holds, has a live order of any style for, or already had a dip order for this session in
+    any status, is skipped. The order is a trigger at the plan's entry, valid for this session only.
+    """
+    today = now.astimezone(ET).date()
+    skip = {position["symbol"] for position in open_positions(conn, ACCOUNT)}
+    skip |= {order["symbol"] for order in live_orders(conn, ACCOUNT)}
+    skip |= {order["symbol"] for order in session_orders(conn, ACCOUNT, today) if order["style"] == "dip"}
+    for symbol in meta.get("dip_picks") or []:
+        if symbol not in skip and _placed(_dip_order, conn, now, meta, symbol, today):
+            skip.add(symbol)
+
+
+def _dip_order(conn: Connection, now: datetime, meta: dict, symbol: str, today: date) -> bool:
+    """Place the symbol's dip plan as an order; False when it has no plan the account may trade."""
+    raw = (meta.get("dip_plans") or {}).get(symbol)
+    plan = _plan(raw)
+    if plan is None or plan.status != "ok" or raw.get("stale"):
+        return False
+    place_order(
+        conn,
+        ACCOUNT,
+        symbol=symbol,
+        side="buy",
+        style="dip",
+        type="trigger",
+        price=plan.entry,
+        stop=plan.stop,
+        target=plan.target,
+        expires="today",
+        session_date=today,
+        reason=plan.rule,
+        source=SOURCE,
+        why=_dip_why(meta, symbol),
+        where=[f"trigger = today's high {money(plan.inputs['day_high'])} × {DIP_ENTRY_FACTOR:g}"],
+        now=now,
+        risk_fraction=DIP_RISK_FRACTION,
     )
     return True
 

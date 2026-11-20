@@ -25,6 +25,7 @@ from tracker.config import (
     DAY_GATE_ATR_FRACTION,
     DAY_GATE_RVOL,
     DAY_POINTS,
+    DIP_POINTS,
     PAGE_POLL_SECONDS,
     RET_6M_DAYS,
     SENTIMENT_WINDOW_HOURS,
@@ -73,7 +74,16 @@ FROM_META = {  # dashboard keys passed straight through from the snapshot's meta
     "most_in_play": [],
     "trend_plans": {},
     "day_plans": {},
+    "dip": [],
+    "dip_picks": [],
+    "dip_plans": {},
     "errors": [],
+}
+DIP_PARTS = {  # the dip score's parts as shown, by their DIP_POINTS key
+    "oversold": "Oversold depth",
+    "long_term": "Long-term strength",
+    "news": "News tone",
+    "bounce": "Bounce",
 }
 SNAPSHOT_FILES = (SNAPSHOT_FILE, DAILY_FILE, INTRADAY_FILE)
 
@@ -118,6 +128,7 @@ def dashboard(now: datetime) -> dict:
         "banner": _banner(fetched_at, fetch, now),
         **{key: meta.get(key, empty) for key, empty in FROM_META.items()},
         "day_badges": _day_badges(meta),  # the snapshot's, with plan errors told apart from skips
+        "dip_panel": _dip_panel(meta, settings),
         "tickers": {t.symbol: {"name": t.name, "kind": t.kind, "tracks": t.tracks} for t in _tickers(settings)},
         "sparks": _sparks(snapshot, loaded, _watchlist(settings, meta)) if loaded else {},
         "events": events,
@@ -145,6 +156,7 @@ def ticker_detail(symbol: str, now: datetime) -> dict | None:
     trend = _row(meta.get("trend", []), symbol)
     day = _row(meta.get("day", []), symbol)
     day_plan = meta.get("day_plans", {}).get(symbol)
+    dip = _row(meta.get("dip", []), symbol)
     notes = _notes(p).get(symbol, {})
     key_urls = _key_urls(notes)
     headlines = _headlines(meta, symbol)
@@ -171,6 +183,9 @@ def ticker_detail(symbol: str, now: datetime) -> dict | None:
         "headlines": shown,
         "catalysts": catalysts,
         "notes": {"trend": notes.get("trend"), "day": notes.get("day")},
+        "dip": dip,
+        "dip_plan": meta.get("dip_plans", {}).get(symbol),
+        "dip_breakdown": _dip_breakdown(dip),
     }
     return _strict(payload)
 
@@ -400,6 +415,30 @@ def _analysis(p: Paths, status: dict, now: datetime) -> dict:
     }
 
 
+def _dip_panel(meta: dict, settings: Settings | None) -> list[dict]:
+    """The Overview's "Dip buys": one row per dip pick, in order, with its scores and its dip plan's line."""
+    names = {t.symbol: t.name for t in _tickers(settings)}
+    rows = []
+    for symbol in meta.get("dip_picks", []):
+        dip = _row(meta.get("dip", []), symbol) or {}
+        trend = _row(meta.get("trend", []), symbol) or {}
+        day = _row(meta.get("day", []), symbol) or {}
+        plan = meta.get("dip_plans", {}).get(symbol) or {}
+        rows.append({
+            "symbol": symbol,
+            "name": names.get(symbol, symbol),
+            "price": trend.get("price"),
+            "move": day.get("move"),
+            "score": dip.get("score"),
+            "reason": dip.get("reason"),
+            "tag": dip.get("tag"),
+            "line": plan.get("line"),
+            "status": plan.get("status"),
+            "for_next_session": plan.get("for_next_session"),
+        })
+    return rows
+
+
 # --- Charts -----------------------------------------------------------------------------
 
 
@@ -543,6 +582,24 @@ def _day_breakdown(row: dict | None, ticker: Ticker | None, catalysts: list[dict
             "volume_text": f"Volume at least {DAY_GATE_RVOL:g}× normal: {volume}",
             "text": GATE_PASSES if row["passes_gate"] else GATE_FAILS,
         },
+    }
+
+
+def _dip_breakdown(row: dict | None) -> dict | None:
+    """The dip score taken apart (A21), for a symbol with a dip reading: the sum, each part's points out of its
+    most, and the four checks."""
+    if row is None:
+        return None
+    points = row.get("points") or {}
+    parts = " + ".join(f"{round(points[key], 1):g}" for key in DIP_PARTS if key in points)
+    score = row.get("score")
+    return {
+        "formula": f"{parts} = {score:.0f}" if parts and score is not None else None,
+        "points": [{"label": label, "got": points.get(key), "of": DIP_POINTS[key]} for key, label in DIP_PARTS.items()],
+        "checks": row["checks"],
+        "qualifies": row["qualifies"],
+        "tag": row.get("tag", ""),
+        "reason": row["reason"],
     }
 
 

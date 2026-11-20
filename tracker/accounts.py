@@ -38,13 +38,13 @@ ACCOUNTS = ("rules", "claude")
 DB_FILE = "accounts.db"
 LABELS = {"rules": "Rules", "claude": "Claude"}
 SIDES = ("buy", "sell")
-STYLES = ("day", "trend")
+STYLES = ("day", "trend", "dip")
 ORDER_TYPES = ("market", "limit", "trigger", "close_above")
 EXPIRES = ("today", "gtc")
 ORDER_STATUSES = ("open", "armed", "filled", "expired", "cancelled", "rejected")
 LIVE_STATUSES = ("open", "armed")
 NOT_FILLED_STATUSES = ("rejected", "expired", "cancelled")
-EXIT_REASONS = ("stop", "target", "end of day", "end of day (late)", "trend stop", "sell order")
+EXIT_REASONS = ("stop", "target", "end of day", "end of day (late)", "trend stop", "sell order", "time stop")
 STEP_TITLES = {
     1: "Why this trade",
     2: "Why this price",
@@ -85,7 +85,8 @@ CREATE TABLE IF NOT EXISTS orders (
     closed_at TEXT,
     position_id INTEGER,
     where_lines TEXT NOT NULL DEFAULT '[]',  -- where the level came from, written into step 2 at the fill
-    log TEXT NOT NULL DEFAULT '[]'
+    log TEXT NOT NULL DEFAULT '[]',
+    risk_fraction REAL                       -- the risk budget it is sized on; NULL: ACCOUNT_RISK_FRACTION
 );
 CREATE INDEX IF NOT EXISTS orders_by_status ON orders (status, account);
 CREATE TABLE IF NOT EXISTS positions (
@@ -147,6 +148,7 @@ class Sizing:
     cash_shares: int
     dollars_at_risk: float
     pct_at_risk: float
+    risk_fraction: float = ACCOUNT_RISK_FRACTION
 
 
 # --- Small helpers ----------------------------------------------------------------
@@ -223,12 +225,18 @@ def _db_path(path: Path | None) -> Path:
 
 
 def connect(path: Path | None = None) -> sqlite3.Connection:
-    """The writer's (the loop's) connection: creates the file and tables if needed, in WAL mode; rows are Rows."""
+    """The writer's (the loop's) connection: creates the file and tables if needed, in WAL mode; rows are Rows.
+
+    A database from before the orders table had `risk_fraction` gains the column, NULL on its existing rows.
+    """
     conn = sqlite3.connect(_db_path(path))
     try:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
+        if "risk_fraction" not in {row["name"] for row in conn.execute("PRAGMA table_info(orders)")}:
+            with conn:
+                conn.execute("ALTER TABLE orders ADD COLUMN risk_fraction REAL")
     except Exception:
         conn.close()
         raise
@@ -304,12 +312,15 @@ def _whole(amount: float, per_share: float) -> int:
     return math.floor(amount / per_share + _EPS)
 
 
-def size_position(equity: float, cash: float, entry: float, stop: float) -> Sizing:
+def size_position(
+    equity: float, cash: float, entry: float, stop: float, risk_fraction: float = ACCOUNT_RISK_FRACTION
+) -> Sizing:
     """A11's sizing: the fewest shares allowed by the risk budget, the position cap and the cash.
 
+    The risk budget is `risk_fraction` of equity: the shared 15%, or less for a half-size dip buy (A21).
     On a tie the binding limit is cash, then the position cap, then risk.
     """
-    risk_budget = ACCOUNT_RISK_FRACTION * equity
+    risk_budget = risk_fraction * equity
     risk_per_share = entry - stop
     limits = {
         "cash": _whole(cash, entry),
@@ -331,6 +342,7 @@ def size_position(equity: float, cash: float, entry: float, stop: float) -> Sizi
         cash_shares=limits["cash"],
         dollars_at_risk=dollars_at_risk,
         pct_at_risk=dollars_at_risk / equity if equity > 0 else 0.0,
+        risk_fraction=risk_fraction,
     )
 
 
@@ -338,7 +350,7 @@ def sizing_lines(s: Sizing, entry: float, stop: float) -> list[str]:
     """Step 3 of the decision log: the sizing worked through, naming the binding limit."""
     return [
         f"equity at the time: {money(s.equity)}",
-        f"risk budget: {ACCOUNT_RISK_FRACTION:.0%} = {money(s.risk_budget)}",
+        f"risk budget: {round(s.risk_fraction * 100, 2):g}% = {money(s.risk_budget)}",
         f"risk per share = entry {_MINUS} stop = {money(entry)} {_MINUS} {money(stop)} = {money(s.risk_per_share)} "
         f"→ the risk limit allows {_shares(s.risk_shares)}",
         f"position cap: {ACCOUNT_POSITION_CAP:.0%} of equity = {money(ACCOUNT_POSITION_CAP * s.equity)} "
@@ -425,14 +437,20 @@ def place_order(
     where: list[str],
     now: datetime,
     cap: float | None = None,
+    risk_fraction: float | None = None,
 ) -> int:
     """A new open order; `why` is logged now as step 1, `where` goes into step 2 when it fills.
 
     `cap` makes a buy market order a buy-now order: it is rejected when the bar closes above the cap.
+    `risk_fraction` sizes the buy on a smaller risk budget than the shared ACCOUNT_RISK_FRACTION (None).
     """
     _require(account in ACCOUNTS, f"unknown account {account!r}")
     _require(side in SIDES, f"side must be buy or sell, got {side!r}")
-    _require(style in STYLES, f"style must be day or trend, got {style!r}")
+    _require(style in STYLES, f"style must be day, trend or dip, got {style!r}")
+    _require(
+        risk_fraction is None or (_number(risk_fraction) is not None and risk_fraction <= ACCOUNT_RISK_FRACTION),
+        f"risk_fraction must be above 0 and at most {ACCOUNT_RISK_FRACTION:g}, got {risk_fraction!r}",
+    )
     _require(expires in EXPIRES, f"expires must be today or gtc, got {expires!r}")
     if side == "buy":
         _require(type in ORDER_TYPES, f"unknown order type {type!r}")
@@ -445,12 +463,12 @@ def place_order(
         _require(_account(conn, account) is not None, f"the {account} account has not started")
         cursor = conn.execute(
             "INSERT INTO orders (account, symbol, side, style, type, price, stop, target, cap, expires, session_date, "
-            "status, reason, source, created_at, where_lines, log) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)",
+            "status, reason, source, created_at, where_lines, log, risk_fraction) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)",
             (
                 account, symbol, side, style, type, price, stop, target, cap, expires, session_date.isoformat(),
                 reason, source, _iso(now), json.dumps(list(where), ensure_ascii=False),
-                json.dumps([_entry(1, why, now)] if why else [], ensure_ascii=False),
+                json.dumps([_entry(1, why, now)] if why else [], ensure_ascii=False), risk_fraction,
             ),
         )
     return cursor.lastrowid
@@ -761,7 +779,8 @@ def _buy(
         elif not stop < fill:
             problem = "stop is not below the fill price"
         else:
-            sizing = size_position(_equity(conn, account, prices), _cash(conn, account), fill, stop)
+            fraction = order["risk_fraction"] if order["risk_fraction"] is not None else ACCOUNT_RISK_FRACTION
+            sizing = size_position(_equity(conn, account, prices), _cash(conn, account), fill, stop, fraction)
             problem = None
             if sizing.shares == 0:
                 problem = "no cash" if sizing.cash_shares == 0 else "0-share size"
@@ -877,8 +896,7 @@ def account_view(conn: sqlite3.Connection, account: str, prices: Mapping[str, fl
         "max_drawdown": _max_drawdown(r["equity"] for r in rows),
         "stats": {
             "all": _stats(trades),
-            "day": _stats([t for t in trades if t["style"] == "day"]),
-            "trend": _stats([t for t in trades if t["style"] == "trend"]),
+            **{style: _stats([t for t in trades if t["style"] == style]) for style in STYLES},
         },
         "positions": positions,
         "orders": [_dict(order) for order in live_orders(conn, account)],
