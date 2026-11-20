@@ -95,7 +95,7 @@ There's no reset button. To start both accounts over:
 
 ## Morning research
 
-- Runs at **6:10 AM, Monday to Friday**, and skips market holidays. It can wake the PC if Windows allows wake timers, and if the PC was off at 6:10 it runs as soon as it's back on.
+- Runs at **6:10 AM, Monday to Friday**, and skips market holidays. It never wakes the PC. If the PC was off or asleep at 6:10, the catch-up research runs at your next logon instead.
 - The server catches up too: when it starts with the market loop and no run has finished (or failed) since the most recent scheduled 6:10 AM run (weekdays, market holidays skipped), it starts one, at most once a day. A run that's already going is never started twice. Each start logs a `catch-up research:` line in `logs\server.log` saying what it decided.
 - Running `setup_tasks.ps1 -Enable` after 6:10 AM on a weekday can start a catch-up run right away, or at the next logon.
 - It rewrites `analysis.md` and hands the Claude account its orders for the day.

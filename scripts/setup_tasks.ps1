@@ -88,7 +88,6 @@ try {
         -Arguments ('"{0}" research-task -m tracker.research --scheduled' -f $Launcher) `
         -Trigger (New-ScheduledTaskTrigger -Weekly -DaysOfWeek $Weekdays -At '6:10 AM') `
         -Settings @{
-            WakeToRun                  = $true
             StartWhenAvailable         = $true
             ExecutionTimeLimit         = New-TimeSpan -Hours 1
             AllowStartIfOnBatteries    = $true
