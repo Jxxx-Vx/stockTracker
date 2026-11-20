@@ -1,6 +1,7 @@
 """The local server (addendum A4): routes, the security checks, the dashboard cache, errors and the demo home."""
 
 import json
+import logging
 import os
 import socket
 from datetime import timedelta
@@ -386,6 +387,21 @@ def test_main_binds_the_local_port_and_starts_the_loop(home, monkeypatch):
     assert startups[2] == {"browser": True, "catch_up_research": False}
     logged = (home / "logs" / "server.log").read_text(encoding="utf-8")
     assert "http://127.0.0.1:8501, market loop on" in logged and "market loop off" in logged
+
+
+def test_main_keeps_request_lines_out_of_the_console_log(home, monkeypatch):
+    werkzeug = logging.getLogger("werkzeug")
+    before, levels = werkzeug.level, []
+    monkeypatch.setattr(loop, "start", lambda: None)
+    monkeypatch.setattr(startup, "start", lambda **kwargs: None)
+    monkeypatch.setattr(Flask, "run", lambda self, **kwargs: levels.append(werkzeug.level))
+    monkeypatch.setattr(server, "port_is_free", lambda host, port: True)
+    werkzeug.setLevel(logging.INFO)  # as Werkzeug sets it for its request lines
+    try:
+        assert server.main(["--no-loop", "--no-browser"]) == 0
+    finally:
+        werkzeug.setLevel(before)
+    assert levels == [logging.WARNING]
 
 
 def test_main_exits_when_the_port_is_taken(home, monkeypatch, capsys):

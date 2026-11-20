@@ -274,6 +274,7 @@ def main(argv: list[str] | None = None) -> int:
     with loop.server_logging():
         log.info("server: http://%s, market loop %s", ALLOWED_HOSTS[0], "off" if args.no_loop else "on")
     startup.start(browser=not args.no_browser, catch_up_research=not args.no_loop)
+    logging.getLogger("werkzeug").setLevel(logging.WARNING)  # no line per request in server-console.log
     app.run(host=SERVER_HOST, port=SERVER_PORT, threaded=True, debug=False, use_reloader=False)
     return 0
 
