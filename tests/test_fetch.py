@@ -9,7 +9,7 @@ import pytest
 
 from tests.fakes import fake_download, fake_earnings, fake_headlines, make_home_snapshot
 from tracker.config import load_settings, paths
-from tracker.fetch import build_snapshot, main, refresh, split_daily, split_intraday
+from tracker.fetch import FetchError, build_snapshot, main, refresh, split_daily, split_intraday
 from tracker.market import PT
 from tracker.snapshot import Loaded, load_snapshot, read_fetch_status
 
@@ -247,6 +247,24 @@ def test_refresh_failure_keeps_previous_and_records_status(home):
     assert status["last_success"] == good["last_success"]
     assert status["last_attempt"] == later.astimezone(timezone.utc).isoformat()
     assert status["message"].startswith("Yahoo didn't respond")
+
+
+def test_benchmarks_alone_do_not_make_a_snapshot(home):
+    benchmarks_only = partial(fake_download, today=NOW.date(), omit=set(SYMBOLS))
+    with pytest.raises(FetchError, match="^Yahoo didn't respond"):
+        build(download=benchmarks_only)
+
+    assert make_home_snapshot(home, NOW) is True
+    data = paths().data
+    files = ("snapshot.json", "daily.parquet", "intraday.parquet")
+    before = {name: (data / name).read_bytes() for name in files}
+
+    later = NOW + timedelta(minutes=5)
+    fakes = {"headlines_for": fake_headlines, "earnings_for": fake_earnings}
+    assert refresh(now=later, download=benchmarks_only, **fakes) is False
+    assert {name: (data / name).read_bytes() for name in files} == before
+    status = read_fetch_status(data)
+    assert status["ok"] is False and status["message"].startswith("Yahoo didn't respond")
 
 
 def test_refresh_fails_when_yahoo_returns_nothing(home):

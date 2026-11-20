@@ -228,8 +228,8 @@ def build_snapshot(
         intraday = split_intraday(download(symbols, "1mo", "5m", True), symbols)
     except Exception as exc:
         raise FetchError(f"Yahoo didn't respond: {exc}") from exc
-    if not daily or not intraday:
-        raise FetchError("Yahoo didn't respond: no prices came back")
+    if not any(s in daily for s in watchlist) or not any(s in intraday for s in watchlist):
+        raise FetchError("Yahoo didn't respond: no prices came back")  # benchmarks or held symbols alone don't count
 
     headlines, news_fetched_at = _headlines(tickers, now, previous_meta, force, headlines_for)
     earnings = _earnings(tickers, today_pt, previous_meta, earnings_for)
