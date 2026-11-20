@@ -56,6 +56,7 @@ TREND_DONE_NOTE = "trend_done"  # the ET date whose first regular cycle placed t
 CLOSE_DONE_NOTE = "close_done"  # the ET date whose after-the-close step has run
 EXPIRED_AT_CLOSE = "expired at the close"
 SESSION_MISSED = "the next session was missed"
+NO_DAY_ENTRIES_ON_LAST_BAR = "no new day entries on the session's last bar"
 OHLC = ["open", "high", "low", "close"]
 _MINUS = "−"  # the minus sign shown to the user
 
@@ -129,8 +130,9 @@ def run(conn: Connection, now: datetime, meta: dict, market: MarketView) -> None
     - close day positions whose end-of-day exit was missed ("end of day (late)")
     - expire live orders left over from an earlier session
     - with fresh regular-session bars: the Rules trend orders (the day's first such cycle only), the fill pass,
-      the Rules day and dip orders from 7:00 AM to 12:00 PM PT (an hour before an early close), the end-of-day
-      exit on the day's last regular bar, and the dip positions' time stop
+      the Rules day and dip orders from 7:00 AM to 12:00 PM PT (an hour before an early close), and the dip
+      positions' time stop; on the day's last regular bar, day buys expire before the fill pass and the end-of-day
+      exit runs after it
     - once after the close on a trading day: expire today's orders, judge close-above triggers, trail the stops
     - an equity point whenever the fill pass or the after-the-close step ran
     """
@@ -147,6 +149,8 @@ def run(conn: Connection, now: datetime, meta: dict, market: MarketView) -> None
         if get_note(conn, TREND_DONE_NOTE) != today.isoformat():
             rules_account.place_trend_orders(conn, now, meta)
             set_note(conn, TREND_DONE_NOTE, today.isoformat())
+        if clock >= last_regular_bar_start(today):
+            _expire_day_buys(conn, now)
         process_fills(conn, now, market.bars, market.prices)
         if RULES_DAY_ORDERS_FROM_ET <= clock < _day_orders_until(today):
             rules_account.place_day_orders(conn, now, meta)
@@ -216,6 +220,14 @@ def _expire_earlier_orders(conn: Connection, now: datetime, today: date) -> None
             set_order_status(conn, order["id"], "expired", SESSION_MISSED, now)
         elif order["expires"] == "today":
             set_order_status(conn, order["id"], "expired", EXPIRED_AT_CLOSE, now)
+
+
+def _expire_day_buys(conn: Connection, now: datetime) -> None:
+    """Expire every live day buy, in both accounts, before the fill pass on the session's last regular bar:
+    a day position opened there would be sold on the same bar."""
+    for order in live_orders(conn):
+        if order["side"] == "buy" and order["style"] == "day":
+            set_order_status(conn, order["id"], "expired", NO_DAY_ENTRIES_ON_LAST_BAR, now)
 
 
 def _day_exits(conn: Connection, now: datetime, bars: dict[str, Bar]) -> None:

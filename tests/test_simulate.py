@@ -347,6 +347,31 @@ def test_early_close_day_orders_stop_an_hour_before_the_close(conn):
     run(conn, pt(9, 5, 27), day_meta(["AAPL", "MSFT"], plans), view({"MSFT": flat(pt(9, 5, 27), 101.0)}))
     assert [o["symbol"] for o in _orders(conn)] == ["AAPL"]
 
+def test_day_buys_expire_on_the_sessions_last_bar_instead_of_filling(conn):
+    ensure_started(conn, pt(9, 0))
+    ids = [
+        place_order(
+            conn, account, symbol=symbol, side="buy", style="day", type="limit", price=100.0, stop=99.0,
+            target=102.0, expires="today", session_date=TODAY, reason="rule", source=account, why=[], where=[],
+            now=pt(9, 0),
+        )
+        for account, symbol in (("rules", "AAPL"), ("claude", "MSFT"))
+    ]
+    trend_id = place_order(
+        conn, "rules", symbol="QQQ", side="buy", style="trend", type="limit", price=100.0, stop=95.0, target=None,
+        expires="gtc", session_date=TODAY, reason="rule", source="rules", why=[], where=[], now=pt(9, 0),
+    )
+    bars = {s: bar(et(15, 55), 100.5, 100.6, 99.8, 100.2) for s in ("AAPL", "MSFT", "QQQ")}  # the limits would fill
+    run(conn, pt(12, 56), meta(), view(bars))
+    reason = "no new day entries on the session's last bar"
+    for order_id in ids:
+        order = _order(conn, order_id)
+        assert (order["status"], order["status_reason"]) == ("expired", reason)
+        assert _lines(order, 6) == [reason]
+    assert _positions(conn, "AAPL") == [] and _positions(conn, "MSFT") == []
+    assert _order(conn, trend_id)["status"] == "filled"  # only day buys expire
+
+
 def test_day_orders_expire_at_the_close(conn):
     run(conn, pt(7, 0), day_meta(["AAPL"], {"AAPL": day_plan("AAPL")}), view({"AAPL": flat(pt(7, 0), 101.0)}))
     run(conn, pt(13, 5), day_meta([], {}), view({}))
