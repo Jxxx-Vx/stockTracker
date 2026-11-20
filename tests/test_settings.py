@@ -6,9 +6,9 @@ import json
 import pytest
 
 from tracker import settings
-from tracker.settings import DEFAULTS, MODELS, SETTINGS_FILE, load, research_model, save
+from tracker.settings import DEFAULTS, MODELS, SETTINGS_FILE, SIZING_DEFAULTS, load, research_model, save, sizing
 
-ON = {"auto_research": True, "auto_refresh": True, "research_model": None}
+ON = {"auto_research": True, "auto_refresh": True, "research_model": None} | SIZING_DEFAULTS
 
 
 def _file(home):
@@ -40,7 +40,7 @@ def test_a_corrupt_file_counts_as_the_defaults(home, text):
 
 def test_a_partly_valid_file_keeps_its_good_values(home):
     _write(home, '{"auto_research": false, "auto_refresh": "x", "research_model": "claude-haiku-5-5", "other": 1}')
-    assert load() == {"auto_research": False, "auto_refresh": True, "research_model": "claude-haiku-5-5"}
+    assert load() == ON | {"auto_research": False, "research_model": "claude-haiku-5-5"}
 
 
 def test_save_merges_and_round_trips(home):
@@ -48,7 +48,7 @@ def test_save_merges_and_round_trips(home):
     assert json.loads(_file(home).read_text(encoding="utf-8")) == {"auto_research": False, "auto_refresh": True}
     assert save({"auto_refresh": False}) == ON | {"auto_research": False, "auto_refresh": False}
     assert save({"research_model": "claude-sonnet-5-5"})["research_model"] == "claude-sonnet-5-5"
-    assert load() == {"auto_research": False, "auto_refresh": False, "research_model": "claude-sonnet-5-5"}
+    assert load() == ON | {"auto_research": False, "auto_refresh": False, "research_model": "claude-sonnet-5-5"}
     assert save({"auto_research": True, "auto_refresh": True})["research_model"] == "claude-sonnet-5-5"
 
 
@@ -96,3 +96,60 @@ def test_research_model_falls_back_to_the_configured_one(home):
     assert research_model("claude-opus-5-5") == "claude-opus-5-5"
     save({"research_model": "claude-haiku-5-5"})
     assert research_model("claude-opus-5-5") == "claude-haiku-5-5"
+
+
+# --- My position sizing: the user's own money, not the simulated accounts -----------------------------------------
+
+
+def test_sizing_defaults_hide_the_feature_until_the_account_size_is_set(home):
+    assert SIZING_DEFAULTS == {
+        "account_size": None, "max_per_stock_pct": 10.0, "risk_per_trade_pct": 2.0, "scale_for_market": True,
+    }
+    assert sizing() == SIZING_DEFAULTS
+    assert sizing()["account_size"] is None
+
+
+def test_sizing_saves_and_round_trips_without_storing_its_defaults(home):
+    saved = save({"account_size": 140000, "risk_per_trade_pct": 1.5})
+    assert saved["account_size"] == 140000 and saved["risk_per_trade_pct"] == 1.5
+    stored = json.loads(_file(home).read_text(encoding="utf-8"))
+    assert stored["account_size"] == 140000 and stored["risk_per_trade_pct"] == 1.5
+    assert "max_per_stock_pct" not in stored and "scale_for_market" not in stored, "defaults stay out of the file"
+    save({"scale_for_market": False, "max_per_stock_pct": 25})
+    assert sizing() == {"account_size": 140000, "max_per_stock_pct": 25, "risk_per_trade_pct": 1.5,
+                        "scale_for_market": False}
+    assert load()["auto_research"] is True, "the switches are untouched"
+
+
+def test_sizing_account_size_can_be_cleared(home):
+    save({"account_size": 50000})
+    assert save({"account_size": None})["account_size"] is None
+    assert "account_size" not in json.loads(_file(home).read_text(encoding="utf-8"))
+    assert sizing()["account_size"] is None
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"account_size": 0}, {"account_size": -5}, {"account_size": "140000"}, {"account_size": True},
+        {"account_size": 99}, {"account_size": 2e9}, {"max_per_stock_pct": 0}, {"max_per_stock_pct": 101},
+        {"max_per_stock_pct": None}, {"risk_per_trade_pct": 0}, {"risk_per_trade_pct": 10.5},
+        {"risk_per_trade_pct": "2"}, {"risk_per_trade_pct": False}, {"scale_for_market": 1},
+        {"scale_for_market": None}, {"max_per_stock_pct": float("nan")}, {"account_size": float("inf")},
+    ],
+)
+def test_sizing_refuses_bad_values(home, bad):
+    with pytest.raises(ValueError):
+        save(bad)
+    assert not _file(home).exists()
+    assert settings.validate(bad) is not None
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['{"account_size": -1}', '{"account_size": "x"}', '{"max_per_stock_pct": 500}', '{"risk_per_trade_pct": null}',
+     '{"scale_for_market": "yes"}'],
+)
+def test_a_bad_sizing_value_in_the_file_counts_as_its_default(home, text):
+    _write(home, text)
+    assert sizing() == SIZING_DEFAULTS

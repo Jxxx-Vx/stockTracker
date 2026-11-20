@@ -19,7 +19,7 @@ from sqlite3 import Connection
 
 import numpy as np
 
-from tracker import research
+from tracker import mysize, research
 from tracker import settings as user_settings  # the Auto switches; `settings` here is the watchlist
 from tracker.accounts import (
     ACCOUNTS,
@@ -178,6 +178,7 @@ def settings_payload(settings: Settings | None = None) -> dict:
         "auto_refresh": chosen["auto_refresh"],
         "research_model": chosen["research_model"] or configured,
         "models": [{"id": model, "label": label} for model, label in user_settings.MODELS],
+        **user_settings.sizing(),  # My position sizing: account_size (None until set), max per stock, risk, scaling
     }
 
 
@@ -203,6 +204,16 @@ def ticker_detail(symbol: str, now: datetime) -> dict | None:
         shown = display_headlines(headlines, ticker, now - NEWS_WINDOW, key_urls)
         catalysts = display_headlines(headlines, ticker, _catalysts_since(meta, now), key_urls)
     intraday, levels = _session_chart(loaded, symbol, day_plan)
+    # Each plan with levels carries "Your position" (tracker.mysize) as plan["mine"].
+    plans = mysize.with_positions(
+        {
+            "trend_plan": meta.get("trend_plans", {}).get(symbol),
+            "day_plan": day_plan,
+            "dip_plan": meta.get("dip_plans", {}).get(symbol),
+            "discount_plan": meta.get("discount_plans", {}).get(symbol),
+        },
+        meta, symbol, user_settings.sizing(), mysize.load_stats(),
+    )
     payload = {
         "symbol": symbol,
         "name": ticker.name if ticker else symbol,
@@ -210,8 +221,8 @@ def ticker_detail(symbol: str, now: datetime) -> dict | None:
         "tracks": ticker.tracks if ticker else "",
         "trend": trend,
         "day": day,
-        "trend_plan": meta.get("trend_plans", {}).get(symbol),
-        "day_plan": day_plan,
+        "trend_plan": plans["trend_plan"],
+        "day_plan": plans["day_plan"],
         "badge": _day_badges(meta).get(symbol),
         "daily": [dict(zip(DAILY_FIELDS, row)) for row in _daily_rows(loaded, symbol)],
         "intraday": intraday,
@@ -223,8 +234,8 @@ def ticker_detail(symbol: str, now: datetime) -> dict | None:
         "catalysts": catalysts,
         "notes": {"trend": notes.get("trend"), "day": notes.get("day")},
         "dip": dip,
-        "dip_plan": meta.get("dip_plans", {}).get(symbol),
-        "discount_plan": meta.get("discount_plans", {}).get(symbol),
+        "dip_plan": plans["dip_plan"],
+        "discount_plan": plans["discount_plan"],
         "plan_choice": meta.get("plan_choice", {}).get(symbol),
         "dip_breakdown": _dip_breakdown(dip),
         "volatility": (meta.get("volatility") or {}).get(symbol),

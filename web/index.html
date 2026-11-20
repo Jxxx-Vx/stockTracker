@@ -37,6 +37,13 @@
       <label class="aswitch"><input type="checkbox" role="switch" id="auto-refresh"><span class="sw-track" aria-hidden="true"></span><span class="sw-text">Auto price updates &amp; trading (every 5 min)<small>Off = the simulated accounts don’t trade.</small></span></label>
       <label class="model"><span>Research model</span><select id="auto-model"></select></label>
       <div class="lastrun" id="auto-lastrun"></div>
+      <fieldset class="mysize" id="auto-mysize">
+        <legend>My position sizing<small>Your real money, for “Your position” on the plan cards. The simulated accounts keep their own.</small></legend>
+        <label class="numfield"><span>Account size ($)</span><input type="number" id="ms-account" min="100" max="1000000000" step="any" inputmode="decimal" placeholder="not set"></label>
+        <label class="numfield"><span>Max per stock (% of the account)</span><input type="number" id="ms-max" min="1" max="100" step="any" inputmode="decimal"></label>
+        <label class="numfield"><span>Risk per trade (% lost at the stop)</span><input type="number" id="ms-risk" min="0.1" max="10" step="any" inputmode="decimal"></label>
+        <label class="aswitch"><input type="checkbox" role="switch" id="ms-scale"><span class="sw-track" aria-hidden="true"></span><span class="sw-text">Scale for market<small>Smaller on Mixed and Risk-off days and for High or Extreme volatility, as the Rules account does.</small></span></label>
+      </fieldset>
       <div class="autoerr" id="auto-error" role="alert" hidden></div>
     </div>
   </div>

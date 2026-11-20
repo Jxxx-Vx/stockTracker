@@ -362,6 +362,21 @@ body.compact .ladder th { display: none; }
 .plan.wait .plan-call { color: var(--plan-wait); }
 .plan.none { border-color: color-mix(in srgb, var(--plan-none) 45%, transparent); background: transparent; }
 .plan.none .plan-call { color: var(--ink-2); }
+/* ---------- Your position: the user's own shares, cost and P&L on a plan card (tracker/mysize.py). Tokens only. */
+.mine { margin-top: .6rem; padding-top: .5rem; border-top: 1px solid var(--line); }
+.mine .sechead { margin-bottom: .3rem; }
+.mine h4 { font-family: var(--display); font-size: .95rem; font-weight: 600; color: var(--ink); }
+.mine .sechead .sub { font-size: .8rem; color: var(--ink-3); }
+.mine-buy { font-family: var(--mono); font-size: .92rem; color: var(--ink); margin-bottom: .45rem; }
+.mine .levels { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+.mine-pnl td small { display: block; font-size: .74rem; color: var(--ink-3); }
+.mine-pnl td.up { color: var(--up); }
+.mine-pnl td.down { color: var(--down); }
+.mine-exp { font-size: .86rem; color: var(--ink-2); margin-top: .45rem; }
+.mine-hint { font-size: .84rem; color: var(--ink-3); margin-top: .45rem; font-style: italic; }
+.mine-c { font-family: var(--mono); font-size: .84rem; color: var(--ink-2); margin-top: .3rem; }
+.plan.wait .mine-buy { color: var(--ink-2); }
+/* ---------- end Your position */
 
 /* ---------- headlines and news ---------- */
 .hl { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -763,6 +778,16 @@ header { z-index: 10; min-width: 0; }  /* the long status line truncates rather 
 .lastrun:empty, .autoerr[hidden] { display: none; }
 .autoerr { font-size: .82rem; color: var(--warn); }
 .status .autooff { color: var(--ink-3); font-style: italic; }
+.mysize { display: grid; gap: .5rem; padding: .6rem 0 0; border: 0; border-top: 1px solid var(--line); min-width: 0; }
+.mysize legend { padding: 0 0 .4rem; font-size: .9rem; color: var(--ink); }
+.mysize legend small { display: block; margin-top: .15rem; font-size: .78rem; color: var(--ink-3); }
+.numfield { display: grid; grid-template-columns: minmax(0, 1fr) 7.5rem; gap: .6rem; align-items: center; font-size: .84rem; color: var(--ink-2); }
+.numfield input {
+  font: inherit; font-size: .88rem; color: var(--ink); background: var(--bg); border: 1px solid var(--line);
+  border-radius: .45rem; padding: .25rem .45rem; text-align: right; font-variant-numeric: tabular-nums; min-width: 0;
+}
+.numfield input:focus-visible { outline: 2px solid var(--chrome); outline-offset: 1px; border-color: var(--chrome); }
+.numfield input::placeholder { color: var(--ink-3); }
 /* ---------- end Auto switches */
 
 /* ---------- Traders tab: highlights, strategies and crowd, the leaderboard, the trader, its decision log.

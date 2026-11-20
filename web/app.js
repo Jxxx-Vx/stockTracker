@@ -9,7 +9,9 @@
 
    Auto (the header button) opens a popover with the server's switches, saved in data/settings.json through
    /api/settings: auto research (6:10 AM and the catch-up at login), auto price updates (the 5-minute loop, and
-   so the simulated trading) and the research model. Esc or a click outside closes it.
+   so the simulated trading) and the research model. Esc or a click outside closes it. It also holds "My
+   position sizing" (the user's account size, max per stock, risk per trade and market scaling) for the plan
+   cards' "Your position"; a change there reloads the data so the open pane shows the new shares.
 
    The mood line under the header ends with a breadth part (js/breadth.js); clicking the line opens a popover
    with every breadth metric, the sector leaders and laggards and the reason lines. Esc or a click outside
@@ -305,6 +307,37 @@ function renderAuto() {
   }
   select.value = settings.research_model;
   $('auto-lastrun').innerHTML = lastRun(state.data.research, models);
+  renderSizing(settings);
+}
+
+// My position sizing: each number field and its setting. A field being typed in is left alone.
+const SIZING_FIELDS = [['ms-account', 'account_size'], ['ms-max', 'max_per_stock_pct'], ['ms-risk', 'risk_per_trade_pct']];
+
+function renderSizing(settings) {
+  for (const [id, key] of SIZING_FIELDS) {
+    const input = $(id);
+    if (document.activeElement !== input) input.value = settings[key] ?? '';
+  }
+  $('ms-scale').checked = settings.scale_for_market !== false;
+}
+
+/** A sizing field's value to save: a number, or null for an empty account size (which hides "Your position");
+    undefined when the text isn't a number (the field goes back to the saved value). */
+function sizingValue(id, text) {
+  const trimmed = text.trim();
+  if (trimmed === '') return id === 'ms-account' ? null : undefined;
+  const value = Number(trimmed);
+  return Number.isFinite(value) ? value : undefined;
+}
+
+async function saveSizing(id, key) {
+  // A number field reads '' for text that isn't a number: that is a typo, not a request to clear the field.
+  const value = $(id).validity.badInput ? undefined : sizingValue(id, $(id).value);
+  if (value === undefined) {
+    renderSizing(state.data?.settings ?? {});
+    return;
+  }
+  if (await saveSetting({ [key]: value })) refresh();
 }
 
 /** "Last run: Opus 5.5 · 11 min · $3.03" from the research status, or '' before any run has finished. */
@@ -329,18 +362,21 @@ function closeAutoPop() {
 }
 
 /** Saves one change; the answer (every setting) redraws the header. A refusal shows in the popover and the
-    switches go back to the saved state. */
+    switches go back to the saved state. True when it was saved. */
 async function saveSetting(change) {
   const error = $('auto-error');
   error.hidden = true;
+  let ok = false;
   try {
     const saved = await api('/api/settings', { method: 'POST', body: change });
     if (state.data) state.data.settings = saved;
+    ok = true;
   } catch (failure) {
     error.textContent = `Could not save: ${failure.message}`;
     error.hidden = false;
   }
   if (state.data) renderHeader();
+  return ok;
 }
 
 // --- wiring ---------------------------------------------------------------------------
@@ -358,6 +394,10 @@ function wire() {
   $('auto-research').addEventListener('change', event => saveSetting({ auto_research: event.currentTarget.checked }));
   $('auto-refresh').addEventListener('change', event => saveSetting({ auto_refresh: event.currentTarget.checked }));
   $('auto-model').addEventListener('change', event => saveSetting({ research_model: event.currentTarget.value }));
+  for (const [id, key] of SIZING_FIELDS) $(id).addEventListener('change', () => saveSizing(id, key));
+  $('ms-scale').addEventListener('change', async event => {
+    if (await saveSetting({ scale_for_market: event.currentTarget.checked })) refresh();
+  });
   $('mood').addEventListener('click', () => {
     if (!closeBreadthPop()) openBreadthPop();
   });

@@ -228,12 +228,59 @@ export function bestPlan(data, symbol) {
 }
 
 /** A discount plan's ladder as a small table: each tranche's level, how far under the high, and whether it is
-    buyable now. '' for any other plan. */
+    buyable now; with "Your position" sized (plan.mine), each tranche's shares and their cost too. '' for any other
+    plan. */
 export function ladderTable(plan) {
   if (!plan?.ladder?.length) return '';
-  const rows = plan.ladder.map(t => `<tr${t.now ? ' class="now"' : ''}><td>${esc(t.n)}</td><td class="num">${money(t.level)}</td>`
-    + `<td class="num">${esc(`${Math.round(t.below * 100)}%`)} under</td><td>${t.now ? 'buy now' : 'limit, waits'}</td></tr>`).join('');
-  return `<table class="ladder"><thead><tr><th>Tranche</th><th class="num">Level</th><th class="num">Off the high</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+  const steps = plan.mine?.shares > 0 ? plan.mine.steps ?? [] : [];
+  const sized = steps.length > 0;
+  const rows = plan.ladder.map(t => {
+    const s = steps.find(step => step.n === t.n);
+    const mine = sized ? `<td class="num">${esc(s?.shares ?? '')}</td><td class="num">${s ? `~${wholeDollars(s.cost)}` : ''}</td>` : '';
+    return `<tr${t.now ? ' class="now"' : ''}><td>${esc(t.n)}</td><td class="num">${money(t.level)}</td>`
+      + `<td class="num">${esc(`${Math.round(t.below * 100)}%`)} under</td><td>${t.now ? 'buy now' : 'limit, waits'}</td>${mine}</tr>`;
+  }).join('');
+  const head = sized ? '<th class="num">Your shares</th><th class="num">Cost</th>' : '';
+  return `<table class="ladder"><thead><tr><th>Tranche</th><th class="num">Level</th><th class="num">Off the high</th><th></th>${head}</tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+/** Whole dollars, "$4,570" or "−$3,500" (signed: "+$1,234"); "—" when there is no number. */
+export function wholeDollars(v, signed = false) {
+  if (v == null || !Number.isFinite(v)) return '—';
+  const rounded = Math.round(v);
+  const text = `$${Math.abs(rounded).toLocaleString('en-US')}`;
+  if (rounded < 0) return `${MINUS}${text}`;
+  return signed && rounded > 0 ? `+${text}` : text;
+}
+
+/** "Your position" on a plan card, from the server's plan.mine (tracker/mysize.py): the shares and cost of each
+    step, the average cost and break-even, the P&L at each level, reward:risk, the plan type's past results and
+    the notes, with a one-line twin for the compact view. Only a hint until the account size is set in Auto. Every
+    number is the server's; this only formats and escapes them. */
+export function mineBlock(mine) {
+  if (!mine) return '';
+  if (mine.hint) return `<p class="mine-hint">${esc(mine.hint)}</p>`;
+  const notes = (mine.notes ?? []).map(esc).join(' · ');
+  const head = `<div class="sechead"><h4>Your position</h4>${notes ? `<span class="sub">${notes}</span>` : ''}</div>`;
+  const compact = `<div class="mine-c c-only">${esc(mine.compact)}</div>`;
+  if (!(mine.shares > 0)) return `<div class="mine c-hide">${head}<p class="mine-buy">${esc(mine.message)}</p></div>${compact}`;
+  const rr = mine.reward_risk != null && Number.isFinite(mine.reward_risk) ? `${esc(mine.reward_risk.toFixed(2))} : 1` : '—';
+  const cells = [
+    cell('Shares', esc(mine.shares), `~${wholeDollars(mine.cost)} in all`),
+    cell('Average cost', money(mine.average)),
+    cell('Break-even', money(mine.break_even), 'with 0.05% slippage each way'),
+    cell('Reward : risk', rr, mine.reward_risk == null ? 'no fixed target' : ''),
+  ];
+  const tone = v => (v > 0 ? 'up' : v < 0 ? 'down' : '');
+  const rows = (mine.levels ?? []).map(l => `<tr><td>${esc(l.label)}${l.note ? `<small>${esc(l.note)}</small>` : ''}</td>`
+    + `<td class="num ${tone(l.pnl)}">${wholeDollars(l.pnl, true)}</td><td class="num">${pct(l.pct_position)}</td>`
+    + `<td class="num">${pct(l.pct_account, 2)}</td></tr>`).join('');
+  const table = '<table class="ladder mine-pnl"><thead><tr><th>If it gets to</th><th class="num">P&amp;L</th>'
+    + `<th class="num">Of the position</th><th class="num">Of the account</th></tr></thead><tbody>${rows}</tbody></table>`;
+  const ex = mine.expected ?? {};
+  const expected = `<p class="mine-exp">${esc(ex.line)}</p>${ex.note ? `<p class="foot">${esc(ex.note)}</p>` : ''}`;
+  return `<div class="mine c-hide">${head}<p class="mine-buy">${esc(mine.buy_line)}</p><div class="levels">${cells.join('')}</div>`
+    + `${table}${expected}</div>${compact}`;
 }
 
 const FOOTNOTE = 'Rule-based levels from price data, not a guarantee.';
@@ -256,7 +303,7 @@ function cell(label, value, small = '') {
 }
 
 /** A trade-plan card from a plan as the server sends it: its call, the level cells, the rule in words and the
-    footnote. `title` heads it ("Trade plan", "Dip plan"); `more` is extra HTML after the rule; `vol` is the
+    footnote, with "Your position" (mineBlock) when the server sized it. `title` heads it ("Trade plan", "Dip plan"); `more` is extra HTML after the rule; `vol` is the
     ticker's volatility, shown as a chip beside the title. A skip greys its cells; a stale plan and a plan for the
     next session say so. */
 export function planCard(plan, title = 'Trade plan', more = '', vol = null) {
@@ -285,7 +332,7 @@ export function planCard(plan, title = 'Trade plan', more = '', vol = null) {
   return `<div class="plan ${PLAN_CARD_CLASSES[plan.status] ?? 'none'}">
     <div class="sechead"><h3>${esc(title)}</h3>${volChip(vol)}${when ? `<span class="sub">${esc(when)}</span>` : ''}${plan.stale ? '<span class="stale-tag">stale: from an older session</span>' : ''}</div>
     <div class="plan-main"><div class="plan-call">${esc(plan.headline)}</div><div class="levels">${cells.join('')}</div></div>
-    ${plan.status === 'ok' ? ladderTable(plan) : ''}<p class="plan-rule">${esc(plan.rule)}</p>${more}<p class="foot">${FOOTNOTE}</p></div>`;
+    ${plan.status === 'ok' ? ladderTable(plan) : ''}${mineBlock(plan.mine)}<p class="plan-rule">${esc(plan.rule)}</p>${more}<p class="foot">${FOOTNOTE}</p></div>`;
 }
 
 /** Headlines naming a ticker (A14): research's key ones first with a "Key" badge, then the rest as the server

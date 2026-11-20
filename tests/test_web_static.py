@@ -587,3 +587,36 @@ def test_launched_tab_closes_itself_when_another_is_open():
     assert "import { singleTab } from './js/singletab.js';" in app and "singleTab({ onDuplicate:" in app
     from tracker import startup
     assert startup.LAUNCH_URL == "http://127.0.0.1:8501/?launched"
+
+
+# --- My position sizing and "Your position" ----------------------------------------------------------------------
+
+
+def test_auto_popover_has_my_position_sizing():
+    page = _read(WEB / "index.html")
+    pop = page[page.index('id="auto-pop"') : page.index("</header>")]
+    assert "My position sizing" in pop
+    for field in ('id="ms-account"', 'id="ms-max"', 'id="ms-risk"', 'id="ms-scale"'):
+        assert field in pop, field
+    assert 'placeholder="not set"' in pop
+    app = _read(WEB / "app.js")
+    assert "saveSetting({ [key]: value })" in app and "saveSetting({ scale_for_market:" in app
+    assert "['ms-account', 'account_size']" in app and "['ms-max', 'max_per_stock_pct']" in app
+    assert "['ms-risk', 'risk_per_trade_pct']" in app
+    assert "validity.badInput ? undefined" in app, "a typo in a number field never clears the account size"
+
+
+def test_your_position_styles_keep_to_the_palette():
+    css = _read(WEB / "styles.css")
+    block = css[css.index("/* ---------- Your position") : css.index("/* ---------- end Your position")]
+    assert re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(\s*\d", block) is None, "tokens only"
+    assert "--cyan" not in block and "--magenta" not in block
+    sizing = css[css.index(".mysize {") : css.index("/* ---------- end Auto switches")]
+    assert re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(\s*\d", sizing) is None
+
+
+def test_your_position_is_drawn_by_the_plan_card():
+    util = _read(WEB / "js" / "util.js")
+    assert "${mineBlock(plan.mine)}" in util
+    assert "esc(mine.buy_line)" in util and "esc(mine.compact)" in util and "esc(l.label)" in util
+    assert "esc(ex.line)" in util and "esc(mine.hint)" in util

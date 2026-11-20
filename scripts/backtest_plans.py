@@ -3,6 +3,7 @@
     python scripts/backtest_plans.py                              # data/daily.parquet of the home folder
     python scripts/backtest_plans.py --daily path/to/daily.parquet
     python scripts/backtest_plans.py --fetch-years 10 --cache scratch/daily10y.parquet   # a longer check
+    python scripts/backtest_plans.py --quick --last-years 2 --write-stats tracker/plan_stats.json   # the page's stats
 
 Each plan runs on every non-leveraged watchlist name with enough history, one position (or one discount ladder)
 per name at a time. There is no look-ahead: a plan is worked out from the bars up to a day's close, and its orders
@@ -17,11 +18,17 @@ numbers only), the market regime sizing and the heat cap (sizing, not entries), 
 
 Per plan it reports trades, win rate, average and median return, average holding time in trading days and the
 worst trade. A discount "trade" is one whole ladder: its P&L over the money it put in.
+
+--write-stats saves, per plan type (trend, dip, discount) with the chosen settings, the trades, win rate, average
+win, average loss and average return (as percentages) to a JSON file. tracker/plan_stats.json, written from the last 2
+years of the live data folder (--last-years 2), feeds the plan cards' "Past results for this plan type" (tracker.mysize). Those numbers come
+from today's watchlist, so they carry survivorship bias: a historical estimate, not a prediction.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import sys
 import tomllib
@@ -58,6 +65,13 @@ def load_daily(path: Path) -> dict[str, pd.DataFrame]:
         g = g.sort_values("date").set_index("date")[["open", "high", "low", "close", "volume"]].dropna()
         out[symbol] = g[(g[["open", "high", "low", "close"]] > 0).all(axis=1)]
     return out
+
+
+def last_years(frames: dict[str, pd.DataFrame], years: float) -> dict[str, pd.DataFrame]:
+    """Each frame cut to the bars of the last `years` years, counted back from the latest date in any of them."""
+    end = max(g.index.max() for g in frames.values())
+    start = end - pd.Timedelta(days=round(365.25 * years))
+    return {symbol: g[g.index > start] for symbol, g in frames.items()}
 
 
 def fetch_daily(symbols: list[str], years: int, cache: Path) -> Path:
@@ -453,6 +467,43 @@ DISCOUNT_GRID = {
 TREND_GRID = {"stop_ma50_atr": [0.5, 1.0], "on_deck": [False, True]}
 
 
+def _pct_of(values: list[float]) -> float | None:
+    return round(float(np.mean(values)) * 100, 2) if values else None
+
+
+def summary(trades: list[Trade]) -> dict:
+    """A plan type's record for the page: trades, win rate, average win, average loss and average return, each in
+    percent (None without trades to average). A trade that didn't make money counts as a loss."""
+    rets = [t.ret for t in trades]
+    wins = [r for r in rets if r > 0]
+    losses = [r for r in rets if r <= 0]
+    return {
+        "trades": len(rets),
+        "win_rate_pct": round(len(wins) / len(rets) * 100, 2) if rets else None,
+        "avg_win_pct": _pct_of(wins),
+        "avg_loss_pct": _pct_of(losses),
+        "avg_return_pct": _pct_of(rets),
+    }
+
+
+def write_stats(path: Path, bars: list[Bars], first, last) -> dict:
+    """The chosen settings' summary per plan type, saved as JSON at `path` (see the module's notes)."""
+    body = {
+        "from": str(first)[:10],
+        "to": str(last)[:10],
+        "symbols": len(bars),
+        "note": "Backtest of the chosen plan settings on today's watchlist (survivorship bias); not a prediction.",
+        "plans": {
+            "trend": summary(run_all(bars, run_trend, TREND, "trend").trades),
+            "dip": summary(run_all(bars, run_dip, REBOUND, "rebound").trades),
+            "discount": summary(run_all(bars, run_discount, DISCOUNT, "discount").trades),
+        },
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(body, indent=1) + "\n", encoding="utf-8")
+    return body
+
+
 def run_all(bars: list[Bars], runner, params: dict, name: str) -> Result:
     result = Result(name, params)
     for b in bars:
@@ -496,6 +547,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fetch-years", type=int, default=0, help="download this many years from Yahoo first")
     parser.add_argument("--cache", type=Path, default=None, help="where --fetch-years saves the download")
     parser.add_argument("--quick", action="store_true", help="only the chosen settings, no grid")
+    parser.add_argument("--last-years", type=float, default=0,
+                        help="only the last this many years of the price file (2: the app's own 2-year window)")
+    parser.add_argument("--write-stats", type=Path, default=None,
+                        help="save each plan type's record (e.g. tracker/plan_stats.json) for the page")
     args = parser.parse_args(argv)
 
     symbols = watchlist_symbols(args.watchlist)
@@ -503,6 +558,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.fetch_years:
         path = fetch_daily(symbols, args.fetch_years, args.cache or Path(f"daily_{args.fetch_years}y.parquet"))
     frames = load_daily(path)
+    if args.last_years:
+        frames = last_years(frames, args.last_years)
     bars = [indicators(s, frames[s]) for s in symbols if s in frames and len(frames[s]) > HIGH_DAYS + 20]
     first = min(b.dates[0] for b in bars)
     last = max(b.dates[-1] for b in bars)
@@ -519,6 +576,9 @@ def main(argv: list[str] | None = None) -> int:
         "Dip, new rebound rule": run_all(bars, run_dip, REBOUND, "rebound"),
         "Discount ladder": run_all(bars, run_discount, DISCOUNT, "discount"),
     })
+    if args.write_stats:
+        write_stats(args.write_stats, bars, first, last)
+        print(f"Saved the plan stats to {args.write_stats}")
     return 0
 
 

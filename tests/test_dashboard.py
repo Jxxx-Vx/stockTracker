@@ -565,3 +565,43 @@ def test_a_broken_accounts_database_never_breaks_a_ticker_detail(snap):
 def test_accounts_error_is_none_when_the_database_is_fine(snap):
     assert dashboard(FAKE_NOW)["accounts_error"] is None
     assert accounts_payload(FAKE_NOW)["error"] is None
+
+
+# --- Your position (tracker.mysize) --------------------------------------------------------------------------------
+
+
+def test_detail_plans_carry_a_hint_until_the_account_size_is_set(snap):
+    detail = ticker_detail("UPCO", FAKE_NOW)
+    plan = detail["trend_plan"]
+    assert plan["status"] == "ok" and plan["mine"] == {"hint": "Set your account size in Auto to see shares"}
+    assert set(detail) == DETAIL_KEYS
+    strict(detail)
+
+
+def test_detail_plans_carry_your_position_once_the_account_size_is_set(snap):
+    from tracker import mysize, settings
+
+    settings.save({"account_size": 140000})
+    edit_meta(snap, lambda meta: meta.update(mood={"mood": "Risk-off"}))
+    detail = ticker_detail("UPCO", FAKE_NOW)
+    plan = detail["trend_plan"]
+    mine = plan["mine"]
+    assert mine["shares"] > 0 and mine["notes"][0] == "scaled 0.4× for Risk-off"
+    expected = mysize.position({k: v for k, v in plan.items() if k != "mine"}, settings.sizing(),
+                               scale=(0.4, ["0.4× for Risk-off"]), stats=mysize.load_stats())
+    assert mine == strict(expected)
+    assert mine["expected"]["type"] == "trend"
+    strict(detail)
+    settings.save({"scale_for_market": False})
+    assert ticker_detail("UPCO", FAKE_NOW)["trend_plan"]["mine"]["shares"] > mine["shares"]
+
+
+def test_the_settings_payload_carries_the_sizing(home):
+    from tracker import settings
+    from tracker.dashboard import settings_payload
+
+    body = settings_payload()
+    assert {k: body[k] for k in settings.SIZING_DEFAULTS} == settings.SIZING_DEFAULTS
+    settings.save({"account_size": 25000, "max_per_stock_pct": 20})
+    body = settings_payload()
+    assert body["account_size"] == 25000 and body["max_per_stock_pct"] == 20

@@ -1,0 +1,29 @@
+{
+ "from": "2024-11-21",
+ "to": "2026-11-20",
+ "symbols": 18,
+ "note": "Backtest of the chosen plan settings on today's watchlist (survivorship bias); not a prediction.",
+ "plans": {
+  "trend": {
+   "trades": 268,
+   "win_rate_pct": 28.73,
+   "avg_win_pct": 11.49,
+   "avg_loss_pct": -4.39,
+   "avg_return_pct": 0.17
+  },
+  "dip": {
+   "trades": 28,
+   "win_rate_pct": 60.71,
+   "avg_win_pct": 7.27,
+   "avg_loss_pct": -7.24,
+   "avg_return_pct": 1.57
+  },
+  "discount": {
+   "trades": 46,
+   "win_rate_pct": 60.87,
+   "avg_win_pct": 21.06,
+   "avg_loss_pct": -19.51,
+   "avg_return_pct": 5.18
+  }
+ }
+}

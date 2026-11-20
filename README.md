@@ -313,6 +313,29 @@ Every pick gets a rule-based plan, recomputed on every refresh. Each plan always
 - **Long horizon:** anything still held after 252 trading days (a year) is sold at the close.
 - Example, META today: 28% under its $779.82 high, so tranche 1 ($623.86) is buyable now and tranches 2 and 3 wait at $545.87 and $467.89. Planned average $524.87, stop $393.65, sell half at $652.34.
 
+### Your position
+
+Every plan card with levels (trend, on deck, dip, discount ladder and day plans) has a **Your position** block: how many shares to buy with your own money and what happens at each level. It stays a one-line hint ("Set your account size in Auto to see shares") until you enter your account size.
+
+Set it under **Auto → My position sizing**. These numbers are about your real money; the simulated accounts keep their own 15% risk.
+- **Account size:** in dollars. No default; clear it to hide the block.
+- **Max per stock:** at most this share of the account in one stock (10%).
+- **Risk per trade:** what you lose if the stop is hit, as a share of the account (2%).
+- **Scale for market:** on by default. It shrinks the size by the same factors as the Rules account: 0.6× on Mixed days, 0.4× on Risk-off days, and 0.7× or 0.4× for High or Extreme volatility (see [Regime sizing](#regime-sizing)).
+
+**How it works it out:** the position is the smaller of max per stock × account and the risk budget ÷ the risk per share to the stop, scaled for the market, in whole shares. A discount ladder splits that over its three tranches, with any extra shares on the later, cheaper ones, and a tranche that's buyable now fills at today's price. The block shows:
+- the shares and cost of each step ("Buy 32 at $X (~$Y)"); the discount card's ladder gets **Your shares** and **Cost** columns too;
+- the **average cost** and the **break-even**, a little above it because of the 0.05% slippage on the buy and on the sale;
+- the **P&L** in dollars, as a share of the position and of the account: at the stop (the worst case), at the target, and for a ladder at "sell half" (with what the other half is worth there) and with the rest sold at the old high;
+- **reward:risk**, and why the size is what it is ("scaled 0.4× for Risk-off · 0.4× for Extreme volatility", "limited by risk" or "limited by max per stock");
+- **past results for this plan type**, from the 2-year backtest (`tracker/plan_stats.json`, see [How the plans were tested](#how-the-plans-were-tested)): the win rate, the average win and loss, and the average return × your cost as the expected result. It's a historical estimate on today's watchlist, which survivorship flatters, not a prediction. Day plans have no backtest, so they say "no history yet".
+
+Compact mode shows it as one line: "Yours: 3 now + 2 at $295.99 · worst −$376 · exp +$78".
+
+Example, AVGO today with a $140,000 account and the defaults: a Risk-off day and Extreme volatility scale it by 0.4 × 0.4 = 0.16, so the $2,800 risk budget becomes $448. That buys **5 shares**: 1 now (~$304), 2 now (~$609) and 2 at $295.99 (~$592), about $1,505 in all. Average cost $301.04, break-even $301.34. At the stop ($226.20) you'd lose $376 (25% of the position, 0.27% of the account); selling 2 at $397.46 banks $192, with the other 3 worth $1,192 there (+$481 in all); the rest sold at the old high ($493.32) makes +$768. Reward:risk 1.28. Past results: discount ladders won 61% of the time, avg win +21.1%, avg loss −19.5%, so about +$78 expected on this position. With **Scale for market** off it's 37 shares (12 · 12 · 13), worst case −$2,794 (2% of the account).
+
+To refresh the stats after changing a plan: `python scripts/backtest_plans.py --quick --last-years 2 --write-stats tracker/plan_stats.json`.
+
 ### One plan per stock
 
 Each ranked stock gets the plan that fits it best, in this order:
@@ -517,6 +540,7 @@ Discount ladders have no reward:risk minimum: their stop is wide on purpose and 
 - **Auto research:** turns off the 6:10 run and the logon catch-up. The **Refresh analysis** button still works.
 - **Auto price updates & trading:** stops the 5-minute refresh. **Refresh now** still works. **While it's off, the simulated accounts don't trade.**
 - **Research model:** Opus, Sonnet or Haiku.
+- **My position sizing:** your account size, max per stock, risk per trade and market scaling, for the plan cards' [Your position](#your-position).
 
 The settings are stored on the server in `data/settings.json`, so they apply even with the page closed.
 
@@ -649,6 +673,8 @@ tracker/
   accounts.py             simulated-account engine: SQLite, sizing, fills, decision logs
   rules_account.py        the Rules account's trading rules
   regime.py               regime sizing: the mood's and the volatility's risk factors, the volatility labels
+  mysize.py               "Your position": your shares, cost, break-even and P&L for a plan
+  plan_stats.json         each plan type's 2-year backtest record, for "Past results" (scripts/backtest_plans.py)
   personas.py             the Traders personas: personas.toml, checks, rules in words
   traders.py              the personas' trading on each cycle
   traders_view.py         the Traders tab's numbers and payloads
@@ -659,7 +685,7 @@ tracker/
   research.py / notes.py  headless Claude research run / parsing its ticker notes
   journal.py              the research journal: each run kept, leans, what changed, the Journal tab's payloads
   startup.py              logon catch-up + opening the browser
-  settings.py             Auto menu settings
+  settings.py             Auto menu settings, and My position sizing
   dashboard.py            the JSON the page reads
   watchlist_edit.py       add/remove tickers safely
 web/                      the page: index.html, app.js, js/*.js, styles.css, vendor/ (pinned libraries)
@@ -723,4 +749,5 @@ Approved mockups are in `docs/superpowers/specs/mockup-v5/` and `mockup-accounts
 - Traders (100 rule-based personas) were chosen over Claude-run personas, so they cost no Claude usage.
 - The Journal keeps every research run, rebuilt from the logs back to the first run on Nov 19.
 - **Nov 20, 2026 — better trade plans.** After a −5% Nasdaq day, 14 of 18 ranked stocks showed only "No buy" although many were 30–50% under their highs. The plans were redesigned and backtested (`scripts/backtest_plans.py`): a **discount ladder** for quality names 20–60% under their 52-week high; the dip plan became a **rebound** plan that also fires on a sharp fall measured in the stock's own ATRs and targets half the fall back up; each stock now shows **the one plan that fits best**; the Rules account and the value Traders trade the ladders, adding tranches to a held name; the daily history went from 2 to 5 years. Trend plans were kept as they were.
+- **Your position:** each plan card works out how many shares to buy with your own money (account size, max per stock and risk per trade under Auto), with the break-even, the P&L at each level and an expected result from the plan type's 2-year backtest.
 - The Overview gave Claude's take the whole middle column. Dip buys moved to the Trend tab (compact still lists them on the Overview), and Accounts today shows in both views.

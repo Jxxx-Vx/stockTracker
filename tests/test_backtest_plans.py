@@ -49,3 +49,42 @@ def test_a_discount_ladder_buys_its_tranches_and_sells_half_at_halfway():
     [trade] = bp.run_discount(bp.indicators("X", frame(closes)), bp.DISCOUNT | {"hold": 252})
     assert trade.reason in ("trail", "open at end") and trade.ret > 0.10
     assert math.isfinite(trade.ret)
+
+
+def test_plan_stats_sums_each_plan_type_from_its_trades():
+    trades = [bp.Trade("A", 0, 5, 0.10, "target"), bp.Trade("A", 6, 9, -0.04, "stop"),
+              bp.Trade("B", 1, 4, 0.02, "time"), bp.Trade("B", 5, 7, -0.08, "stop")]
+    stats = bp.summary(trades)
+    assert stats == {"trades": 4, "win_rate_pct": 50.0, "avg_win_pct": 6.0, "avg_loss_pct": -6.0,
+                     "avg_return_pct": 0.0}
+    assert bp.summary([]) == {"trades": 0, "win_rate_pct": None, "avg_win_pct": None, "avg_loss_pct": None,
+                              "avg_return_pct": None}
+    assert bp.summary([bp.Trade("A", 0, 5, 0.03, "target")])["avg_loss_pct"] is None
+
+
+def test_write_stats_saves_trend_dip_and_discount_for_the_page(tmp_path):
+    closes = wave()
+    daily = frame(closes).reset_index(names="date")
+    daily["symbol"], daily["adj_close"] = "X", daily["close"]
+    parquet = tmp_path / "daily.parquet"
+    daily.to_parquet(parquet)
+    watch = tmp_path / "watchlist.toml"
+    watch.write_text('[[ticker]]\nsymbol = "X"\nname = "X"\nkind = "stock"\n', encoding="utf-8")
+    out = tmp_path / "plan_stats.json"
+    assert bp.main(["--daily", str(parquet), "--watchlist", str(watch), "--quick", "--write-stats", str(out)]) == 0
+    import json
+    saved = json.loads(out.read_text(encoding="utf-8"))
+    assert set(saved["plans"]) == {"trend", "dip", "discount"}
+    assert saved["symbols"] == 1 and saved["from"] < saved["to"]
+    for stats in saved["plans"].values():
+        assert set(stats) == {"trades", "win_rate_pct", "avg_win_pct", "avg_loss_pct", "avg_return_pct"}
+    assert saved["plans"]["trend"]["trades"] > 0
+
+
+def test_last_years_keeps_only_the_recent_bars():
+    frames = {"X": frame([100.0] * 800), "Y": frame([50.0] * 300)}
+    cut = bp.last_years(frames, 2)
+    end = frames["X"].index.max()
+    for symbol, g in cut.items():
+        assert g.index.min() > end - pd.Timedelta(days=731) and g.index.max() == frames[symbol].index.max()
+    assert len(cut["X"]) == 522 and len(cut["Y"]) == 22, "counted back from the latest date in any frame"
