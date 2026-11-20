@@ -16,7 +16,7 @@ from sqlite3 import Connection, Row
 
 import pandas as pd
 
-from tracker import accounts, orders, rules_account
+from tracker import accounts, invalidation, orders, rules_account
 from tracker.accounts import (
     Bar,
     close_position,
@@ -134,7 +134,9 @@ def run(conn: Connection, now: datetime, meta: dict, market: MarketView) -> None
     - apply the Claude account's orders a research run handed over (data/orders.pending.json), if any
     - close day positions whose end-of-day exit was missed ("end of day (late)")
     - expire live orders left over from an earlier session
-    - with fresh regular-session bars: the Rules trend orders (the day's first such cycle only), the fill pass,
+    - with fresh regular-session bars: the Rules trend orders (the day's first such cycle only), the review of
+      the Rules account's unfilled buys (setups that broke are cancelled, stale ones expire; after the last-bar
+      expiry of day buys below), the fill pass,
       the Rules day and dip orders from 7:00 AM to 12:00 PM PT (an hour before an early close), and the dip
       positions' time stop; on the day's last regular bar, day buys expire before the fill pass and the end-of-day
       exit runs after it
@@ -159,6 +161,10 @@ def run(conn: Connection, now: datetime, meta: dict, market: MarketView) -> None
             set_note(conn, TREND_DONE_NOTE, today.isoformat())
         if clock >= last_regular_bar_start(today):
             _expire_day_buys(conn, now)
+        try:
+            invalidation.review_orders(conn, now, meta, market.bars)
+        except Exception:
+            log.exception("the Rules account's unfilled orders could not be reviewed this cycle")
         process_fills(conn, now, market.bars, market.prices)
         if RULES_DAY_ORDERS_FROM_ET <= clock < _day_orders_until(today):
             rules_account.place_day_orders(conn, now, meta)

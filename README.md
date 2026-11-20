@@ -294,7 +294,9 @@ Example: risking 15% allows 4,310 shares, but the cash only covers 348, so it bu
 - A buy whose fill is already at or above its target is rejected.
 
 **Rules account:**
-- **Day orders:** places the day picks' plans between 7:00 AM and 12:00 PM PT (9:00 AM on half days), once per ticker per day. Levels stay fixed until the order fills or expires.
+- **Day orders:** places the day picks' plans between 7:00 AM and 12:00 PM PT (9:00 AM on half days), once per ticker per day. Levels stay fixed until the order fills, expires or is cancelled.
+- **Unfilled orders are re-checked every regular cycle, before fills.** An open day or dip buy is cancelled when its setup breaks: the price is at or below its stop; an Up-case pullback's day plan has turned Down (VWAP trend reversed); RVOL fell under 1.0 for an order in play on volume alone; or a headline naming the ticker, published after the order, scores −0.5 or worse (this last check also covers unfilled trend limits). Missing or non-numeric data never cancels anything.
+- **Stale orders expire** after 45 minutes unfilled. If the ticker is still a pick with a valid plan, a fresh order is placed on a later cycle, at most 2 times per ticker per day, and only inside the day-order window (never in the last hour). Every cancel and expiry is logged with its numbers.
 - **Trend buys:** at the open, from the top-5 trend picks plus on-deck triggers.
 - **Risk-off:** no new trend buys on Risk-off days.
 - **Dip buys:** traded at 7.5% risk, Risk-off days included.
@@ -451,6 +453,7 @@ tracker/
   news.py / events.py     headlines + tone / events calendar
   accounts.py             simulated-account engine: SQLite, sizing, fills, decision logs
   rules_account.py        the Rules account's trading rules
+  invalidation.py         cancelling or expiring the Rules account's unfilled buys
   orders.py               Claude's orders: checking and applying
   simulate.py             one simulation cycle (fills, exits, time stops)
   loop.py                 the 5-minute market loop

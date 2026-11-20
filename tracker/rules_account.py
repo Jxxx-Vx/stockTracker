@@ -26,9 +26,11 @@ from tracker.config import (
     DIP_MA_DAYS,
     DIP_RISK_FRACTION,
     DIP_STOP_ATR,
+    MAX_REPLACEMENTS_PER_TICKER,
     ON_DECK_LOW_DAYS,
     ON_DECK_SHOWN,
     ON_DECK_TRIGGER_FACTOR,
+    ORDER_STALE_MINUTES,
     PLAN_BREAKOUT_FACTOR,
     PLAN_DOWN_STOP_ATR,
     PLAN_FALLBACK_TARGET_R,
@@ -43,6 +45,7 @@ from tracker.config import (
 from tracker.dips import DIP_TAG
 from tracker.market import BAR, ET
 from tracker.plans import Plan, money
+from tracker.scoring import day_gate_checks
 
 log = logging.getLogger(__name__)
 
@@ -53,6 +56,8 @@ RISK_OFF = "Risk-off"
 RISK_OFF_CANCEL = "cancelled: market is Risk-off"
 # The step-2 line of an armed order turned into a market order; the fill's own step 2 names the bar and its close.
 ARMED_TO_MARKET = "closed above the trigger at the last close; fill = first regular bar seen"
+# An unfilled day or dip buy left this long; its pick may then be ordered again (MAX_REPLACEMENTS_PER_TICKER).
+STALE_REASON = f"expired: unfilled for {ORDER_STALE_MINUTES} min"
 DAY_CASES = {"up": "Up", "down": "Down", "sideways": "Sideways"}
 DIP_PARTS = {"oversold": "oversold", "long_term": "long-term", "news": "news", "bounce": "bounce"}  # by points key
 _BAR_MINUTES = BAR // timedelta(minutes=1)
@@ -218,15 +223,35 @@ def _day_levels(plan: Plan) -> list[str]:
     return [_known(stop), _known(target)]
 
 
-def place_day_orders(conn: Connection, now: datetime, meta: dict) -> None:
-    """Order each day pick's plan (A11), at most once per ticker per session.
+def _ordered_this_session(conn: Connection, now: datetime, style: str) -> set[str]:
+    """The symbols that may not get another `style` order this session: those with one in any status, unless
+    every one of them expired unfilled (STALE_REASON) on an earlier cycle and at most MAX_REPLACEMENTS_PER_TICKER
+    of them were themselves re-placements."""
+    orders: dict[str, list] = {}
+    for order in session_orders(conn, ACCOUNT, now.astimezone(ET).date()):
+        if order["style"] == style:
+            orders.setdefault(order["symbol"], []).append(order)
+    done = set()
+    for symbol, placed in orders.items():
+        stale = all(o["status"] == "expired" and o["status_reason"] == STALE_REASON for o in placed)
+        cycle = now.replace(microsecond=0)  # closed_at is kept to the second: this cycle's expiry isn't "earlier"
+        earlier = all(datetime.fromisoformat(o["closed_at"]) < cycle for o in placed if o["closed_at"])
+        if not (stale and earlier and len(placed) <= MAX_REPLACEMENTS_PER_TICKER):
+            done.add(symbol)
+    return done
 
-    A pick the account holds, or already has a day order for this session in any status, is skipped. The plan's
-    levels are copied onto the order and never updated, even if the ticker later leaves the picks.
+
+def place_day_orders(conn: Connection, now: datetime, meta: dict) -> None:
+    """Order each day pick's plan (A11), once per ticker per session, plus re-placements after expiry.
+
+    A pick the account holds, or already has a day order for this session, is skipped; one whose orders all
+    expired unfilled after ORDER_STALE_MINUTES is ordered again on a later cycle, at most
+    MAX_REPLACEMENTS_PER_TICKER times. The plan's levels are copied onto the order and never updated, even if the
+    ticker later leaves the picks.
     """
     today = now.astimezone(ET).date()
     skip = {position["symbol"] for position in open_positions(conn, ACCOUNT)}
-    skip |= {order["symbol"] for order in session_orders(conn, ACCOUNT, today) if order["style"] == "day"}
+    skip |= _ordered_this_session(conn, now, "day")
     for symbol in meta.get("day_picks") or []:
         if symbol not in skip and _placed(_day_order, conn, now, meta, symbol, today):
             skip.add(symbol)
@@ -256,8 +281,19 @@ def _day_order(conn: Connection, now: datetime, meta: dict, symbol: str, today: 
         where=[_day_where(plan)],
         now=now,
         levels=_day_levels(plan),
+        in_play=_in_play(_row(meta.get("day"), symbol)),
     )
     return True
+
+
+def _in_play(day: dict) -> str | None:
+    """Which of the in-play gate's tests the day row passes: "move", "volume", "move and volume"; None when it
+    passes neither or its move or range is unknown."""
+    move, atr_pct = _finite(day.get("move")), _finite(day.get("atr_pct"))
+    if move is None or atr_pct is None:
+        return None
+    moved, heavy = day_gate_checks(move, _finite(day.get("rvol")), atr_pct)
+    return " and ".join(name for name, ok in (("move", moved), ("volume", heavy)) if ok) or None
 
 
 # --- Trend orders -----------------------------------------------------------------
@@ -374,15 +410,16 @@ def _dip_why(meta: dict, symbol: str) -> list[str]:
 
 
 def place_dip_orders(conn: Connection, now: datetime, meta: dict) -> None:
-    """Order each dip pick's plan at half size (A21), at most once per ticker per session, whatever the mood.
+    """Order each dip pick's plan at half size (A21), once per ticker per session, whatever the mood.
 
-    A pick the account holds, has a live order of any style for, or already had a dip order for this session in
-    any status, is skipped. The order is a trigger at the plan's entry, valid for this session only.
+    A pick the account holds, has a live order of any style for, or already had a dip order for this session is
+    skipped, unless those dip orders all expired unfilled: then it is ordered again, as day picks are. The order
+    is a trigger at the plan's entry, valid for this session only.
     """
     today = now.astimezone(ET).date()
     skip = {position["symbol"] for position in open_positions(conn, ACCOUNT)}
     skip |= {order["symbol"] for order in live_orders(conn, ACCOUNT)}
-    skip |= {order["symbol"] for order in session_orders(conn, ACCOUNT, today) if order["style"] == "dip"}
+    skip |= _ordered_this_session(conn, now, "dip")
     for symbol in meta.get("dip_picks") or []:
         if symbol not in skip and _placed(_dip_order, conn, now, meta, symbol, today):
             skip.add(symbol)

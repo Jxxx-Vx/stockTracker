@@ -40,6 +40,9 @@ RULES_DAY_ORDERS_FROM_ET = time(10, 0)    # 7:00 AM PT
 RULES_DAY_ORDERS_UNTIL_ET = time(15, 0)   # 12:00 PM PT
 RULES_DAY_ORDERS_STOP_BEFORE_CLOSE_MINUTES = 60   # no new day entries in the session's last hour
 DAY_EXIT_BAR_ET = time(15, 55)            # the 12:55 PM PT bar
+ORDER_STALE_MINUTES = 45; MAX_REPLACEMENTS_PER_TICKER = 2   # Rules day/dip buys: expire unfilled, place again ≤2×
+INVALIDATE_RVOL_BELOW = 1.0            # an order in play on volume alone is cancelled when RVOL falls under this
+INVALIDATE_HEADLINE_COMPOUND = -0.5    # a fresh headline naming the ticker this negative or worse cancels a buy
 BAR_FRESH_MINUTES = 10; EQUITY_GAP_MINUTES = 30
 ORDER_REASON_MAX_CHARS = 300; MAX_ORDER_ENTRIES = 50; CLAUDE_TRADES_IN_PROMPT = 20
 ORDER_ENTRY_TEXT_CHARS = 40          # text kept from each field of a dropped order entry (its reason keeps 300)

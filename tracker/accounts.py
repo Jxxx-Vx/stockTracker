@@ -96,7 +96,8 @@ CREATE TABLE IF NOT EXISTS orders (
     where_lines TEXT NOT NULL DEFAULT '[]',  -- where the level came from, written into step 2 at the fill
     log TEXT NOT NULL DEFAULT '[]',
     risk_fraction REAL,                      -- the risk budget it is sized on; NULL: ACCOUNT_RISK_FRACTION
-    levels_lines TEXT NOT NULL DEFAULT '[]'  -- where the stop and the target came from, written into step 4 at the fill
+    levels_lines TEXT NOT NULL DEFAULT '[]', -- where the stop and the target came from, written into step 4 at the fill
+    in_play TEXT                             -- a Rules day buy's in-play reason: move, volume, or move and volume
 );
 CREATE INDEX IF NOT EXISTS orders_by_status ON orders (status, account);
 CREATE TABLE IF NOT EXISTS positions (
@@ -237,8 +238,8 @@ def _db_path(path: Path | None) -> Path:
 def connect(path: Path | None = None) -> sqlite3.Connection:
     """The writer's (the loop's) connection: creates the file and tables if needed, in WAL mode; rows are Rows.
 
-    A database from before the orders table had `risk_fraction` or `levels_lines` gains the column: NULL and
-    [] on its existing rows.
+    A database from before the orders table had `risk_fraction`, `levels_lines` or `in_play` gains the column:
+    NULL, [] and NULL on its existing rows.
     """
     conn = sqlite3.connect(_db_path(path))
     try:
@@ -246,7 +247,8 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
         columns = {row["name"] for row in conn.execute("PRAGMA table_info(orders)")}
-        for column, definition in (("risk_fraction", "REAL"), ("levels_lines", "TEXT NOT NULL DEFAULT '[]'")):
+        added = (("risk_fraction", "REAL"), ("levels_lines", "TEXT NOT NULL DEFAULT '[]'"), ("in_play", "TEXT"))
+        for column, definition in added:
             if column not in columns:
                 with conn:
                     conn.execute(f"ALTER TABLE orders ADD COLUMN {column} {definition}")
@@ -476,6 +478,7 @@ def place_order(
     cap: float | None = None,
     risk_fraction: float | None = None,
     levels: Iterable[str] = (),
+    in_play: str | None = None,
 ) -> int:
     """A new open order; `why` is logged now as step 1, `where` goes into step 2 when it fills.
 
@@ -484,6 +487,7 @@ def place_order(
 
     `cap` makes a buy market order a buy-now order: it is rejected when the bar closes above the cap.
     `risk_fraction` sizes the buy on a smaller risk budget than the shared ACCOUNT_RISK_FRACTION (None).
+    `in_play` records why a day buy was in play, for its later invalidation check.
     """
     _require(account in ACCOUNTS, f"unknown account {account!r}")
     _require(side in SIDES, f"side must be buy or sell, got {side!r}")
@@ -504,13 +508,13 @@ def place_order(
         _require(_account(conn, account) is not None, f"the {account} account has not started")
         cursor = conn.execute(
             "INSERT INTO orders (account, symbol, side, style, type, price, stop, target, cap, expires, session_date, "
-            "status, reason, source, created_at, where_lines, log, risk_fraction, levels_lines) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)",
+            "status, reason, source, created_at, where_lines, log, risk_fraction, levels_lines, in_play) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 account, symbol, side, style, type, price, stop, target, cap, expires, session_date.isoformat(),
                 reason, source, _iso(now), json.dumps(list(where), ensure_ascii=False),
                 json.dumps([_entry(1, why, now)] if why else [], ensure_ascii=False), risk_fraction,
-                json.dumps(list(levels), ensure_ascii=False),
+                json.dumps(list(levels), ensure_ascii=False), in_play,
             ),
         )
     return cursor.lastrowid
@@ -579,15 +583,16 @@ def _set_status(
 
 def set_order_status(
     conn: sqlite3.Connection, order_id: int, status: str, why: str, now: datetime, *, step: int = 6,
-    type: str | None = None, session_date: date | None = None,
+    type: str | None = None, session_date: date | None = None, lines: list[str] | None = None,
 ) -> None:
-    """Set an order's status with `why` as its reason, logged under `step` unless the order filled.
+    """Set an order's status with `why` as its reason, logged under `step` unless the order filled; `lines`
+    (default: just `why`) are the logged lines.
 
     `type` changes the order type too, e.g. an armed close-above order becoming a market order, and
     `session_date` moves it to another session, e.g. a close-above order armed for the next one.
     """
     with conn:
-        _set_status(conn, order_id, status, why, now, step=step, type=type, session_date=session_date)
+        _set_status(conn, order_id, status, why, now, lines=lines, step=step, type=type, session_date=session_date)
 
 
 def append_log(conn: sqlite3.Connection, order_id: int, step: int, text: str, now: datetime) -> None:

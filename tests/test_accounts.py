@@ -860,7 +860,8 @@ def test_old_database_gains_the_risk_fraction_and_levels_columns(tmp_path):
     upgraded = connect(path)
     try:
         columns = [row["name"] for row in upgraded.execute("PRAGMA table_info(orders)")]
-        assert columns[-2:] == ["risk_fraction", "levels_lines"]
+        assert columns[-3:] == ["risk_fraction", "levels_lines", "in_play"]
+        assert upgraded.execute("SELECT in_play FROM orders WHERE symbol = 'OLD'").fetchone()[0] is None
         assert upgraded.execute("SELECT levels_lines FROM orders WHERE symbol = 'OLD'").fetchone()[0] == "[]"
         assert upgraded.execute("SELECT risk_fraction FROM orders WHERE symbol = 'OLD'").fetchone()[0] is None
         _place(upgraded, "rules", style="dip", risk_fraction=0.075)
