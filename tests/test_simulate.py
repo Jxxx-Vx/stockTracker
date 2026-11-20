@@ -372,6 +372,29 @@ def test_day_buys_expire_on_the_sessions_last_bar_instead_of_filling(conn):
     assert _order(conn, trend_id)["status"] == "filled"  # only day buys expire
 
 
+@pytest.mark.parametrize("plan, step_4", [
+    (  # the Down case: stop VWAP − 0.3 × ATR, target the session high, the nearest level above the entry
+        day_plan("AAPL", kind="down", entry=100.0, stop=99.1, target=102.0, atr=3.0, prev_close=103.0,
+                 day_high=102.0, avg_abs_change=0.2),
+        ["initial stop $99.10 = VWAP $100.00 − 0.3 × ATR $3.00",
+         "target $102.00 = the session high, the nearest level above the entry"],
+    ),
+    (  # the Up case with nothing above the entry: target 1.5 × the risk
+        day_plan("AAPL", entry=100.0, stop=99.4, target=100.9, window_low=99.5, atr=3.0, prev_close=95.0,
+                 day_high=99.9, avg_abs_change=0.4),
+        ["initial stop $99.40 = the lower of VWAP $100.00 and the 2-hour low $99.50 − 0.25 × the average 5-minute "
+         "move $0.40",
+         "target $100.90 = the entry $100.00 + 1.5 × the risk $0.60"],
+    ),
+], ids=["down", "up"])
+def test_rules_day_step_4_says_where_the_stop_and_target_came_from(conn, plan, step_4):
+    plans = day_meta(["AAPL"], {"AAPL": plan})
+    run(conn, pt(7, 0), plans, view({"AAPL": flat(pt(7, 0), 100.2)}))
+    run(conn, pt(7, 5), plans, view({"AAPL": bar(pt(7, 5), 99.8, 100.5, 99.7, 100.2)}))
+    [position] = _positions(conn, "AAPL")
+    assert _lines(position, 4) == step_4
+
+
 def test_day_orders_expire_at_the_close(conn):
     run(conn, pt(7, 0), day_meta(["AAPL"], {"AAPL": day_plan("AAPL")}), view({"AAPL": flat(pt(7, 0), 101.0)}))
     run(conn, pt(13, 5), day_meta([], {}), view({}))
@@ -515,6 +538,14 @@ def test_dip_fill_is_half_size_and_logged(conn):
     assert "risk per share = entry − stop = $100.35 − $95.10 = $5.25 → the risk limit allows 1,428 shares" in sizing
     assert "chosen: 996 shares, limited by available cash" in sizing
     assert len(_orders(conn)) == 1
+
+
+def test_dip_step_4_says_where_the_stop_and_target_came_from(conn):
+    position = _enter_dipx(conn)
+    assert _lines(position, 4) == [
+        "initial stop $95.10 = the 10-day low $97.10 − 0.5 × ATR $4.00",
+        "target $110.10 = the 20-day average",
+    ]
 
 
 def test_dip_position_is_not_sold_at_the_day_exit(conn):
@@ -663,6 +694,19 @@ def test_mood_unknown_does_not_block_trend_entries(conn):
     run(conn, pt(6, 35), unknown, view({"BBB": flat(pt(6, 35), 109.0)}))
     [order] = _orders(conn, "BBB")
     assert order["status"] == "open"
+
+
+def test_trend_step_4_says_where_the_stop_came_from(conn):
+    run(conn, pt(6, 35), trend_meta(), view({"AAA": flat(pt(6, 35), 100.0), "BBB": flat(pt(6, 35), 109.0)}))
+    [aaa] = _positions(conn, "AAA")
+    assert _lines(aaa, 4) == [
+        "initial stop $98.00 = the lower of the 50-day $99.00 − 0.5 × ATR $2.00 and the entry $100.00 − 1 × ATR",
+        "no target",
+    ]
+    [ccc] = _orders(conn, "CCC")
+    assert json.loads(ccc["levels_lines"]) == [
+        "the lower of the trigger $101.00 − 1 × ATR $2.00 and the 20-day low $97.00"
+    ]
 
 
 def test_close_above_trigger_fills_at_the_next_open(conn):

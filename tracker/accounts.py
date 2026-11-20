@@ -86,7 +86,8 @@ CREATE TABLE IF NOT EXISTS orders (
     position_id INTEGER,
     where_lines TEXT NOT NULL DEFAULT '[]',  -- where the level came from, written into step 2 at the fill
     log TEXT NOT NULL DEFAULT '[]',
-    risk_fraction REAL                       -- the risk budget it is sized on; NULL: ACCOUNT_RISK_FRACTION
+    risk_fraction REAL,                      -- the risk budget it is sized on; NULL: ACCOUNT_RISK_FRACTION
+    levels_lines TEXT NOT NULL DEFAULT '[]'  -- where the stop and the target came from, written into step 4 at the fill
 );
 CREATE INDEX IF NOT EXISTS orders_by_status ON orders (status, account);
 CREATE TABLE IF NOT EXISTS positions (
@@ -227,16 +228,19 @@ def _db_path(path: Path | None) -> Path:
 def connect(path: Path | None = None) -> sqlite3.Connection:
     """The writer's (the loop's) connection: creates the file and tables if needed, in WAL mode; rows are Rows.
 
-    A database from before the orders table had `risk_fraction` gains the column, NULL on its existing rows.
+    A database from before the orders table had `risk_fraction` or `levels_lines` gains the column: NULL and
+    [] on its existing rows.
     """
     conn = sqlite3.connect(_db_path(path))
     try:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
-        if "risk_fraction" not in {row["name"] for row in conn.execute("PRAGMA table_info(orders)")}:
-            with conn:
-                conn.execute("ALTER TABLE orders ADD COLUMN risk_fraction REAL")
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(orders)")}
+        for column, definition in (("risk_fraction", "REAL"), ("levels_lines", "TEXT NOT NULL DEFAULT '[]'")):
+            if column not in columns:
+                with conn:
+                    conn.execute(f"ALTER TABLE orders ADD COLUMN {column} {definition}")
     except Exception:
         conn.close()
         raise
@@ -438,8 +442,12 @@ def place_order(
     now: datetime,
     cap: float | None = None,
     risk_fraction: float | None = None,
+    levels: Iterable[str] = (),
 ) -> int:
     """A new open order; `why` is logged now as step 1, `where` goes into step 2 when it fills.
+
+    `levels` says where a buy's stop and target came from, in that order; at the fill each goes into step 4 after
+    its level ("initial stop $95.00 = …").
 
     `cap` makes a buy market order a buy-now order: it is rejected when the bar closes above the cap.
     `risk_fraction` sizes the buy on a smaller risk budget than the shared ACCOUNT_RISK_FRACTION (None).
@@ -463,12 +471,13 @@ def place_order(
         _require(_account(conn, account) is not None, f"the {account} account has not started")
         cursor = conn.execute(
             "INSERT INTO orders (account, symbol, side, style, type, price, stop, target, cap, expires, session_date, "
-            "status, reason, source, created_at, where_lines, log, risk_fraction) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)",
+            "status, reason, source, created_at, where_lines, log, risk_fraction, levels_lines) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?)",
             (
                 account, symbol, side, style, type, price, stop, target, cap, expires, session_date.isoformat(),
                 reason, source, _iso(now), json.dumps(list(where), ensure_ascii=False),
                 json.dumps([_entry(1, why, now)] if why else [], ensure_ascii=False), risk_fraction,
+                json.dumps(list(levels), ensure_ascii=False),
             ),
         )
     return cursor.lastrowid
@@ -755,6 +764,15 @@ def _equity(conn: sqlite3.Connection, account: str, prices: Mapping[str, float])
     return value
 
 
+def _levels_lines(stop: float, target: float | None, sources: list[str]) -> list[str]:
+    """Step 4 at the fill: the initial stop and the target, each with where it came from when that is known."""
+    stop_from, target_from = (list(sources) + [None, None])[:2]
+    lines = [f"initial stop {money(stop)}" + (f" = {stop_from}" if stop_from else "")]
+    if target is None:
+        return [*lines, "no target"]
+    return [*lines, f"target {money(target)}" + (f" = {target_from}" if target_from else "")]
+
+
 def _buy(
     conn: sqlite3.Connection, order: sqlite3.Row, bar: Bar, note: list[str], fill: float, fill_lines: list[str],
     prices: Mapping[str, float], now: datetime,
@@ -794,7 +812,7 @@ def _buy(
     log = json.loads(order["log"]) + [
         _entry(2, [_order_line(order), *json.loads(order["where_lines"]), _bar_line(bar), *note, *fill_lines], now),
         _entry(3, sizing_lines(sizing, fill, stop), now),
-        _entry(4, [f"initial stop {money(stop)}", "no target" if target is None else f"target {money(target)}"], now),
+        _entry(4, _levels_lines(stop, target, json.loads(order["levels_lines"])), now),
     ]
     cursor = conn.execute(
         "INSERT INTO positions (account, symbol, style, shares, entry_price, entry_at, entry_bar_ts, stop, "

@@ -967,9 +967,8 @@ def test_summarize_account_says_when_a_position_has_no_current_price():
     view = {"started_on": NOW.date(), "cash": 99_000.0, "equity": 100_000.0, "total_return": 0.0, "orders": [],
             "trades": [], "positions": [position | {"priced": False}, position | {"symbol": "DOWNCO", "priced": True}]}
     text = summarize_account(view)
-    assert "- UPCO (trend): 10 shares, entry $100.00, stop $90.00, now unknown (no current price), opened 2026-11-18" in (
-        text
-    )
+    unpriced = "- UPCO (trend): 10 shares, entry $100.00, stop $90.00, now unknown (no current price)"
+    assert f"{unpriced}, opened 2026-11-18" in text
     assert "- DOWNCO (trend): 10 shares, entry $100.00, stop $90.00, now $100.00, P&L +$0.00 (+0.0%)" in text
 
 

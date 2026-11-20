@@ -7,7 +7,7 @@ from datetime import date, datetime
 
 import pytest
 
-from tracker.accounts import connect, ensure_started, live_orders, open_positions, place_order
+from tracker.accounts import Bar, connect, ensure_started, live_orders, open_positions, place_order, process_fills
 from tracker.config import Ticker
 from tracker.market import ET, PT
 from tracker import orders
@@ -454,6 +454,18 @@ def test_a_plan_that_is_not_ok_counts_as_no_plan(conn, tmp_path):
     apply(conn, tmp_path)
     [order] = _claude_orders(conn)
     assert _lines(order, 1)[1:3] == [f"Rule plan at the time: {wait['line']}", "Claude acted without a rule plan"]
+
+
+def test_claude_step_4_says_the_stop_and_target_are_claudes(conn, tmp_path):
+    ensure_started(conn, pt(6, 0))
+    pending(tmp_path, [buy("UPCO", order="market", price=None, target=110.0), buy("LEVX", order="market", price=None,
+                                                                                 stop=47.0)])
+    apply(conn, tmp_path)
+    t = pt(6, 35)
+    process_fills(conn, t, {"UPCO": Bar(t, 100, 100, 100, 100), "LEVX": Bar(t, 50, 50, 50, 50)}, {})
+    upco, levx = open_positions(conn, "claude")
+    assert _lines(upco, 4) == ["initial stop $95.00 = Claude's stop", "target $110.00 = Claude's target"]
+    assert _lines(levx, 4) == ["initial stop $47.00 = Claude's stop", "no target"]
 
 
 def test_a_stale_plan_is_marked_and_never_counts_as_followed(conn, tmp_path):

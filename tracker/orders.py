@@ -448,6 +448,7 @@ def _apply_entry(
             stop=entry["stop"], target=entry["target"], expires=entry["expires"],
             session_date=handover.session_date, reason=entry["reason"], source=handover.source,
             why=_why(handover, entry), where=[_where(entry)], now=now,
+            levels=["Claude's stop", "Claude's target"] if action == "buy" else [],
         )
 
 

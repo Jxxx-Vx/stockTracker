@@ -22,12 +22,19 @@ from tracker.accounts import (
 )
 from tracker.config import (
     DIP_ENTRY_FACTOR,
+    DIP_LOW_DAYS,
+    DIP_MA_DAYS,
     DIP_RISK_FRACTION,
+    DIP_STOP_ATR,
+    ON_DECK_LOW_DAYS,
     ON_DECK_SHOWN,
     ON_DECK_TRIGGER_FACTOR,
     PLAN_BREAKOUT_FACTOR,
+    PLAN_DOWN_STOP_ATR,
+    PLAN_FALLBACK_TARGET_R,
     PLAN_MIN_REWARD_RISK,
     PLAN_REACHABLE_ATR,
+    PLAN_UP_STOP_CHANGE_FRACTION,
     PLAN_WINDOW_MINUTES,
     TREND_BUY_NOW_WITHIN,
     TREND_STOP_BELOW_MA50_ATR,
@@ -175,6 +182,42 @@ def _day_where(plan: Plan) -> str:
     return f"trigger = {window} high {money(inputs['window_high'])} × {PLAN_BREAKOUT_FACTOR:g}"
 
 
+def _known(source: Callable[[], str]) -> str:
+    """Where a level came from, worked out from the plan's inputs; "" when the plan lacks one of them."""
+    try:
+        return source()
+    except (KeyError, TypeError, ValueError):
+        return ""
+
+
+def _day_levels(plan: Plan) -> list[str]:
+    """Where a day order's stop and target came from, for step 4 at the fill."""
+    inputs, window = plan.inputs, _span(_window_minutes(plan), adjective=True)
+
+    def stop() -> str:
+        if plan.kind == "up":
+            return (
+                f"the lower of VWAP {money(inputs['vwap'])} and the {window} low {money(inputs['window_low'])} "
+                f"{_MINUS} {PLAN_UP_STOP_CHANGE_FRACTION:g} × the average {_span(_BAR_MINUTES, adjective=True)} "
+                f"move {money(inputs['avg_abs_change'])}"
+            )
+        if plan.kind == "down":
+            return f"VWAP {money(inputs['vwap'])} {_MINUS} {PLAN_DOWN_STOP_ATR:g} × ATR {money(inputs['atr'])}"
+        return f"the {window} low {money(inputs['window_low'])}"
+
+    def target() -> str:
+        named = {"VWAP": inputs.get("vwap"), "the previous close": inputs.get("prev_close"),
+                 "the session high": inputs.get("day_high")}
+        for name, level in named.items():
+            if _finite(level) is not None and math.isclose(level, plan.target):
+                return f"{name}, the nearest level above the entry"
+        return (
+            f"the entry {money(plan.entry)} + {PLAN_FALLBACK_TARGET_R:g} × the risk {money(plan.entry - plan.stop)}"
+        )
+
+    return [_known(stop), _known(target)]
+
+
 def place_day_orders(conn: Connection, now: datetime, meta: dict) -> None:
     """Order each day pick's plan (A11), at most once per ticker per session.
 
@@ -212,6 +255,7 @@ def _day_order(conn: Connection, now: datetime, meta: dict, symbol: str, today: 
         why=_day_why(meta, plan, _row(meta.get("day"), symbol)),
         where=[_day_where(plan)],
         now=now,
+        levels=_day_levels(plan),
     )
     return True
 
@@ -231,6 +275,20 @@ def _trend_where(plan: Plan) -> str:
         f"trigger = {ON_DECK_TRIGGER_FACTOR:g} × the 200-day {money(inputs['ma200'])} = {money(plan.entry)}, "
         "judged on the regular-session close"
     )
+
+
+def _trend_levels(plan: Plan) -> list[str]:
+    """Where a trend order's stop came from, for step 4 at the fill; a trend trade has no target."""
+    inputs = plan.inputs
+    if plan.kind == "on_deck":
+        return [_known(lambda: (
+            f"the lower of the trigger {money(plan.entry)} {_MINUS} {TREND_STOP_MIN_ATR:g} × ATR "
+            f"{money(inputs['atr'])} and the {ON_DECK_LOW_DAYS}-day low {money(inputs['low_20d'])}"
+        ))]
+    return [_known(lambda: (
+        f"the lower of the 50-day {money(inputs['ma50'])} {_MINUS} {TREND_STOP_BELOW_MA50_ATR:g} × ATR "
+        f"{money(inputs['atr'])} and the entry {money(plan.entry)} {_MINUS} {TREND_STOP_MIN_ATR:g} × ATR"
+    ))]
 
 
 def place_trend_orders(conn: Connection, now: datetime, meta: dict) -> None:
@@ -287,6 +345,7 @@ def _trend_order(conn: Connection, now: datetime, meta: dict, symbol: str, today
         where=[_trend_where(plan)],
         now=now,
         cap=plan.inputs["cap"] if buy_now else None,
+        levels=_trend_levels(plan),
     )
     return True
 
@@ -353,6 +412,13 @@ def _dip_order(conn: Connection, now: datetime, meta: dict, symbol: str, today: 
         where=[f"trigger = today's high {money(plan.inputs['day_high'])} × {DIP_ENTRY_FACTOR:g}"],
         now=now,
         risk_fraction=DIP_RISK_FRACTION,
+        levels=[
+            _known(lambda: (
+                f"the {DIP_LOW_DAYS}-day low {money(plan.inputs['low_10d'])} {_MINUS} {DIP_STOP_ATR:g} × ATR "
+                f"{money(plan.inputs['atr'])}"
+            )),
+            f"the {DIP_MA_DAYS}-day average",
+        ],
     )
     return True
 

@@ -795,7 +795,7 @@ INSERT INTO orders (account, symbol, side, status, created_at) VALUES ('rules', 
 """
 
 
-def test_old_database_gains_the_risk_fraction_column(tmp_path):
+def test_old_database_gains_the_risk_fraction_and_levels_columns(tmp_path):
     path = tmp_path / "old.db"
     old = sqlite3.connect(path)
     old.executescript(TASK_6_ORDERS)
@@ -803,7 +803,8 @@ def test_old_database_gains_the_risk_fraction_column(tmp_path):
     upgraded = connect(path)
     try:
         columns = [row["name"] for row in upgraded.execute("PRAGMA table_info(orders)")]
-        assert columns[-1] == "risk_fraction"
+        assert columns[-2:] == ["risk_fraction", "levels_lines"]
+        assert upgraded.execute("SELECT levels_lines FROM orders WHERE symbol = 'OLD'").fetchone()[0] == "[]"
         assert upgraded.execute("SELECT risk_fraction FROM orders WHERE symbol = 'OLD'").fetchone()[0] is None
         _place(upgraded, "rules", style="dip", risk_fraction=0.075)
     finally:
@@ -832,3 +833,17 @@ def test_dip_stats_and_stop_reason(conn):
     assert (pos["status"], pos["exit_reason"]) == ("closed", "stop")
     stats = account_view(conn, "rules", {})["stats"]
     assert stats["dip"]["trades"] == 1 and stats["day"]["trades"] == 0 and stats["all"]["trades"] == 1
+
+
+def test_step_4_says_where_the_stop_and_target_came_from(conn):
+    sources = ["VWAP $286.95 − 0.3 × ATR $10.63", "the session high, the nearest level above the entry"]
+    _rules_order(conn, levels=sources)
+    _place(conn, "claude", symbol="MSFT", style="trend", type="market", price=None, stop=280.0, target=None,
+           levels=["Claude's stop"])
+    process_fills(conn, NOW, {"AAPL": BAR, "MSFT": BAR}, {})
+    aapl, msft = open_positions(conn)
+    assert _lines(_log(aapl), 4) == [
+        "initial stop $283.76 = VWAP $286.95 − 0.3 × ATR $10.63",
+        "target $293.65 = the session high, the nearest level above the entry",
+    ]
+    assert _lines(_log(msft), 4) == ["initial stop $280.00 = Claude's stop", "no target"]
