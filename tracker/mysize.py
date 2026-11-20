@@ -59,6 +59,30 @@ def _pct(value: float, signed: bool = True) -> str:
     return f"{'+' if value > 0 else MINUS}{text}" if signed and round(value, 1) != 0 else text
 
 
+def _whole(value: float) -> str:
+    return f"${value:,.0f}"
+
+
+def _math_line(prefs, account, factor, factor_words, average, stop, total, limited_by, cap) -> str:
+    """How the share count was reached, in words: the risk budget, the market scaling, the risk per share, and
+    with scaling on, what the same settings buy without it."""
+    risk_pct, max_pct = prefs["risk_per_trade_pct"], prefs["max_per_stock_pct"]
+    budget = account * risk_pct / 100
+    per_share = average * (1 + SLIPPAGE) - stop * (1 - SLIPPAGE)
+    line = f"Risk {risk_pct:g}% of {_whole(account)} = {_whole(budget)}"
+    if factor_words:
+        line += f" × {factor:.2f} for the market ({' · '.join(factor_words)}) = {_whole(budget * factor)}"
+    line += (f" ÷ ${per_share:,.2f} lost per share at the stop (average ${average:,.2f} to ${stop:,.2f})"
+             f" = {math.floor(budget * factor / per_share + _EPS) if per_share > 0 else 0} shares.")
+    if limited_by != "risk":
+        line += f" Max per stock ({max_pct:g}%{', scaled' if factor_words else ''}) caps it at {_whole(cap)}: {total} shares."
+    if factor_words and per_share > 0:
+        plain = min(math.floor(budget / per_share + _EPS), math.floor(account * max_pct / 100 / average + _EPS))
+        line += (f" Without the market scaling: {plain} shares (~{_whole(plain * average)}),"
+                 f" worst about −{_whole(min(budget, plain * per_share))}.")
+    return line
+
+
 def _finite(value) -> bool:
     return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
@@ -164,7 +188,8 @@ def position(plan: Mapping, prefs: Mapping, *, scale: tuple[float, list[str]] = 
     rows = [s | {"shares": n, "cost": n * s["price"]} for s, n in zip(steps, shares)]
     rows = [{"n": r["n"], "shares": r["shares"], "price": r["price"], "cost": r["cost"], "now": r["now"]} for r in rows]
     base = {"account": float(account), "factor": factor if factor_words else 1.0, "limited_by": limited_by,
-            "notes": notes, "steps": rows}
+            "notes": notes, "steps": rows,
+            "math": _math_line(prefs, account, factor, factor_words, average, stop, total, limited_by, cap)}
     if total == 0:
         why = "risk to the stop" if limited_by == "risk" else "max per stock"
         return base | {

@@ -368,6 +368,7 @@ body.compact .ladder th { display: none; }
 .mine h4 { font-family: var(--display); font-size: .95rem; font-weight: 600; color: var(--ink); }
 .mine .sechead .sub { font-size: .8rem; color: var(--ink-3); }
 .mine-buy { font-family: var(--mono); font-size: .92rem; color: var(--ink); margin-bottom: .45rem; }
+.mine-math { font-size: .82rem; color: var(--ink-3); margin: -.2rem 0 .5rem; }
 .mine .levels { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
 .mine-pnl td small { display: block; font-size: .74rem; color: var(--ink-3); }
 .mine-pnl td.up { color: var(--up); }

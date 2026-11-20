@@ -218,3 +218,15 @@ def test_load_stats_reads_the_committed_file_and_tolerates_a_bad_one(tmp_path):
     bad.write_text(json.dumps({"plans": {"trend": {"trades": "x"}}}), encoding="utf-8")
     mine = mysize.position(plan(), PREFS, stats=mysize.load_stats(bad))
     assert mine["expected"]["line"].endswith("no history yet")
+
+
+def test_math_line_shows_the_budget_the_scaling_and_the_unscaled_size():
+    from tracker import mysize
+    prefs = {"account_size": 150000, "max_per_stock_pct": 100, "risk_per_trade_pct": 4, "scale_for_market": True}
+    line = mysize._math_line(prefs, 150000, 0.16, ["0.4× for Risk-off", "0.4× for Extreme volatility"],
+                             301.60, 226.20, 12, "risk", 24000)
+    assert line.startswith("Risk 4% of $150,000 = $6,000 × 0.16 for the market")
+    assert "= $960 ÷ $75.66 lost per share at the stop" in line and "= 12 shares." in line
+    assert "Without the market scaling: 79 shares" in line
+    plain = mysize._math_line(prefs | {"scale_for_market": False}, 150000, 1.0, [], 301.60, 226.20, 79, "risk", 150000)
+    assert "for the market" not in plain and "Without the market scaling" not in plain and "= 79 shares." in plain

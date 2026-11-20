@@ -279,7 +279,8 @@ export function mineBlock(mine) {
     + `<th class="num">Of the position</th><th class="num">Of the account</th></tr></thead><tbody>${rows}</tbody></table>`;
   const ex = mine.expected ?? {};
   const expected = `<p class="mine-exp">${esc(ex.line)}</p>${ex.note ? `<p class="foot">${esc(ex.note)}</p>` : ''}`;
-  return `<div class="mine c-hide">${head}<p class="mine-buy">${esc(mine.buy_line)}</p><div class="levels">${cells.join('')}</div>`
+  const math = mine.math ? `<p class="mine-math">${esc(mine.math)}</p>` : '';
+  return `<div class="mine c-hide">${head}<p class="mine-buy">${esc(mine.buy_line)}</p>${math}<div class="levels">${cells.join('')}</div>`
     + `${table}${expected}</div>${compact}`;
 }
 
