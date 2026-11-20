@@ -1,120 +1,515 @@
 # Stock tracker
 
-A local dashboard for a watchlist of stocks and ETFs: trend and day-trade scores, trade plans, market mood and news, from free Yahoo data and two RSS feeds.
-A small server on this PC refreshes the prices every 5 minutes from pre-market to after-hours and serves the page at http://127.0.0.1:8501, to this PC only.
-Two simulated $100,000 accounts show whether the picks are any good: one trades the rules, the other trades on Claude's morning research.
+A personal dashboard, running locally on this PC, for narrowing a watchlist of stocks and ETFs down to a few things worth looking at today:
 
-Run the commands below in PowerShell, from the project folder.
+- **Best buys:** a combined ranking of trend, value, quality, analysts, resilience and news.
+- **Trend picks:** stocks already in an uptrend, to hold for weeks or months.
+- **Day-trade picks:** what's moving today, each with a trade plan.
+- **Dip buys:** quality stocks that have dropped hard and are starting to bounce.
+- **Market mood:** a banner, plus an events calendar for the Fed, jobs, CPI and earnings.
+- **News:** headlines for every ticker, with tone markers.
+- **Claude's analysis:** written research covering the stories behind the news, and a case for and against each ticker.
+- **Two simulated $100,000 accounts:** one trades the rules, the other trades on Claude's research. Every trade is logged with its reasoning, so you can see whether the picks are any good.
 
-## Running
+Everything runs on this PC. Prices and headlines come from free sources: Yahoo Finance, plus Google News and Yahoo RSS. The page is served at **http://127.0.0.1:8501**, reachable from this PC only. Only the research uses Claude.
 
-Register the two scheduled tasks once:
+> This is a personal research and paper-trading tool, not financial advice. The simulated accounts trade fake money.
+
+**Contents**
+1. [Quick start](#quick-start)
+2. [A normal day](#a-normal-day)
+3. [The dashboard](#the-dashboard)
+4. [How the picks work](#how-the-picks-work)
+5. [Trade plans](#trade-plans)
+6. [Claude's research](#claudes-research)
+7. [The simulated accounts](#the-simulated-accounts)
+8. [What runs automatically (and the Auto menu)](#what-runs-automatically-and-the-auto-menu)
+9. [Running and stopping the server](#running-and-stopping-the-server)
+10. [Scheduled tasks](#scheduled-tasks)
+11. [Your files: watchlist, events, analysis](#your-files-watchlist-events-analysis)
+12. [Resetting the accounts](#resetting-the-accounts)
+13. [Logs and troubleshooting](#logs-and-troubleshooting)
+14. [Security and privacy](#security-and-privacy)
+15. [Project layout](#project-layout)
+16. [Tests](#tests)
+17. [Removing](#removing)
+18. [History and design docs](#history-and-design-docs)
+
+---
+
+## Quick start
+
+You need Windows 11, Python 3.13, and Claude Code logged in. Claude Code is only needed for research.
 
 ```powershell
+cd C:\path\to\stockTracker
+python -m pip install -r requirements.txt
 powershell -ExecutionPolicy Bypass -File scripts\setup_tasks.ps1 -Enable
 ```
 
-- **StockTracker - App** starts the server with no window when you log on, and restarts it if it fails.
-  At logon the page opens by itself in your default browser as soon as the server answers, and if no research run has finished since the most recent scheduled 6:10 AM run (say the PC was off at 6:10), it starts one, at most once a day.
-- **StockTracker - Morning research** runs at 6:10 AM on weekdays (see [Morning research](#morning-research)).
+From then on, **log in to Windows and the dashboard opens by itself.** To start it right now instead, double-click `scripts\start_app.bat`. Bookmark **http://127.0.0.1:8501**.
 
-Without `-Enable` the script registers both tasks switched off. Running it again replaces them, so it's safe to repeat.
+## A normal day
 
-Then open **http://127.0.0.1:8501** (http://localhost:8501 works too). The app task starts at your next logon; to start it now:
+1. **You turn the PC on and log in.**
+   - The server starts hidden, and your browser opens the dashboard with fresh prices.
+   - If the 6:10 AM research didn't run (say, the PC was off), a catch-up research run starts. The analysis panel says "Research running since …" for about 10 minutes, then updates.
+2. **While the market is open,** from 6:30 AM to 1:00 PM PT (1:00 to 10:00 AM PT on the half days, Nov 27 and Dec 24):
+   - Prices refresh every 5 minutes and headlines every 30.
+   - Both simulated accounts trade on each refresh.
+3. **You look whenever you like.** The **Compact** button gives you the 10-second version.
+4. **After the close,** prices keep updating through after-hours, until 5:00 PM PT. Nothing trades until the next session.
 
-```powershell
-Start-ScheduledTask -TaskName "StockTracker - App"
-```
+You don't have to do anything for it to run. The only requirement is that **the PC is on and you're logged in** during the hours you want it to work. It never wakes or powers on the PC.
 
-Other ways to run the server:
+## The dashboard
 
-- `scripts\start_app.bat` starts it now, hidden, without the task, and opens the page too.
-- `python server.py` runs it in a console, so you can watch it; Ctrl+C stops it. `python server.py --no-browser` starts it without opening the browser. `python server.py --no-loop` serves the page without the market loop, so nothing refreshes, trades or starts a research run on its own.
+Five tabs. Everything fits on one screen; long panels scroll inside themselves.
 
-Only one server runs at a time: a second one exits with "Port 8501 is already in use".
+### Header (always visible)
+- **Tabs:** Overview, Trend, Day trade, News, Accounts.
+- **Status line:** "Data as of 10:07 AM PT · Regular session · Fri Nov 20". A yellow banner appears if the data is stale or Yahoo didn't respond.
+- **Market mood line:** Risk-on, Mixed or Risk-off, from the S&P 500 and Nasdaq against their averages, plus VIX.
+- **Search box:** filters the tab you're on, by ticker or company name, or by headline words on News. **Esc** clears it, and the tab shows "Filtered: N of M".
+- **Auto:** switches for automatic research and automatic price updates, plus the research model. See [the Auto menu](#what-runs-automatically-and-the-auto-menu).
+- **Compact / Full view:** strips every tab down to the essentials, and remembers your choice.
+- **Refresh now:** runs a price refresh immediately.
 
-### Logs
+### Overview
+- **Best buys:** the top 5 by the combined score, each with its trade-plan line.
+- **Day-trade picks:** the top 3 actionable day trades. When none qualify it shows "No clean setups right now" and the names that are most in play.
+- **Dip buys:** quality stocks bouncing after a hard drop.
+- **Coming up:** the next 14 days of Fed meetings, jobs and CPI reports, earnings and IPOs, with times in PT.
+- **Claude's take:** the latest analysis, with "Updated …" and a **Refresh analysis** button.
+- **Watchlist:** every ticker with its score, setup label, price, today's % and a 6-month sparkline. **Add ticker** sits in the panel header; hover over a row and click **×** to remove it.
 
-All in `logs\`:
+### Trend
+- One ranked list, by **Best buys** score by default. The setup tag (Uptrend, Near the 200-day, Downtrend…) shows each stock's situation, with Dip buys and the not-ranked funds below.
+- **Click a stock** to see:
+  - **Why it's ranked here:** the total as a formula, then one card per part (Trend, Value, Quality, Analysts, Resilience, News), each with its score, weight, contribution and reasons using real numbers.
+  - The **trade plan card** (buy, stop, target or risk, and the rule in words).
+  - The **6-month chart** with the 50-day and 200-day averages and the plan's lines.
+  - **Claude's case:** Case for, Case against, Verdict, and My entry.
+  - **Headlines:** key ones first, with a link to all of that ticker's news.
+  - A **Remove from watchlist** button.
 
-| File | What's in it |
+### Day trade
+- Every ticker, ranked by how "in play" it is today, with badges:
+  - **Pick:** actionable, in the Overview top 3.
+  - **In play:** passes the in-play test.
+  - **Skip:** in play, but the plan's reward is less than 1.5× the risk.
+  - **Quiet:** not in play.
+  - **No plan (error):** the plan couldn't be computed.
+- **Click a stock** to see:
+  - why it's in play, in plain English
+  - the trade plan card
+  - the points breakdown: Move /35, Volume /30, Range /20, News /15, with the in-play test ✓/✗
+  - key levels: previous close, open, high, low, last and VWAP
+  - today's chart with the plan lines
+  - catalyst headlines
+  - Claude's day-trade note
+
+### News
+- **Top stories** (left): the headlines Claude's research marked as key, then the newest real story for each ticker.
+- **Latest** (right): cards in two columns, grouped into Last hour, Today, Yesterday and Earlier.
+- **Fund filings** ("…Holdings Trimmed by…", "…Shares Bought by…") fold into one "Fund holdings filings (N) ▸" row per group. Click it to expand.
+- **Tone** shows as a card's coloured left edge: green positive, red negative, grey mixed. Hover over the edge for the word.
+- **Ticker buttons** narrow the list to one stock. Only headlines that name the company appear.
+
+### Accounts
+- **Two cards, Rules and Claude:**
+  - value
+  - **today's change**, e.g. "▲ +$280.25 today (+0.3%)", or the last session's change on a weekend
+  - total return and return vs QQQ
+  - max drawdown, win rate, average win and loss, overall and split by day, trend and dip
+- **One chart:** both accounts and QQQ, each rebased to $100,000 at the start. Times the PC was off show as hatched gaps, never joined up.
+- **Lists:** open positions, open orders, trade history, and orders that never filled (with reasons).
+- **Click any trade, position or order** to open its **decision log:**
+  1. **Why this trade:** the plan or rule it followed and each check ✓/✗. For Claude, its reason word for word and whether it followed the rule plan.
+  2. **Why this price:** where the level came from, which 5-minute bar triggered it, the fill rule and the slippage.
+  3. **Why this many shares:** the sizing table, with the binding limit marked.
+  4. **Stops and targets:** where each came from, and every trailing-stop raise.
+  5. **Why it closed:** stop, target, end of day, time stop or sell order, with P&L and the result in R (multiples of the risk taken).
+  6. **Never filled:** expired, rejected, or not enough cash.
+
+### Compact mode
+- Click **Compact** (top right) for the 5–10 second view:
+  - picks as one line each (ticker, buy, stop, target, short reason)
+  - today's change for both accounts
+  - the next two big events
+  - the "Big picture" paragraph
+  - news titles only
+  - decision logs as step titles that expand on click
+- Click **Full view** to switch back.
+
+## How the picks work
+
+All scoring is done by the app's own Python code on every refresh. None of it uses Claude.
+
+### Best buys (the main ranking)
+A weighted blend of six parts, each scored 0–100:
+
+| Part | Weight | What it measures |
+|---|---|---|
+| Trend | 25% | The trend score below: price against its 50-day and 200-day averages, momentum, strength vs the Nasdaq, news tone |
+| Value | 25% | Forward P/E compared with the other tickers (cheaper scores higher), and P/E relative to growth (PEG ≤ 1 is best) |
+| Quality | 15% | Profit margin, positive free cash flow, low debt |
+| Analysts | 15% | Wall Street's consensus rating (1 = strong buy), and upside to the average price target |
+| Resilience | 10% | How it held up against the Nasdaq today and over the past month |
+| News | 10% | Headline tone over the last 72 hours |
+
+- **Missing data:** any part without data (ETFs have no P/E, for example) shows "n/a", and the other parts are reweighted.
+- **Fundamentals:** fetched from Yahoo once a day.
+- **Weights:** set in `tracker/config.py`. They may be tuned. Value-heavy weights can favour cheap stocks that are still falling hard.
+
+### Trend score and setup labels
+- **Trend score:** 35% trend + 30% momentum + 15% strength vs the Nasdaq + 20% news tone.
+- **Setup label:** the first rule that matches wins.
+
+| Label | Rule |
 |---|---|
-| `server.log` | the server and its market loop: refreshes, trades, errors |
-| `server-console.log` | anything the hidden server prints, including a crash's traceback, with a `=== started` line per start |
-| `fetch.log` | every price refresh |
-| `research-task.log` | the morning task's output |
-| `research-YYYYMMDD-HHMM.log` | each research run |
+| Uptrend | Above both the 50-day and 200-day averages |
+| Pullback in uptrend | Above the 200-day, at or below the 50-day |
+| Near the 200-day | Within 5% below it |
+| Turning up | Below the 200-day but above a rising 50-day |
+| Downtrend | Below both, with the 50-day under the 200-day |
+| Breaking down | Anything else |
 
-### Switching the tasks on and off
+- **Trend picks:** price above the 200-day average, ranked by trend score, top 5. These are what the Rules account trades.
+- **On deck:** stocks Near the 200-day or Turning up.
+- **Not ranked:**
+  - stocks with fewer than 200 trading days of history ("too new to rank")
+  - leveraged ETFs (day trades only)
 
-```powershell
-Get-ScheduledTask -TaskName "StockTracker*" | Select-Object TaskName, State   # Ready or Running = on, Disabled = off
-Get-ScheduledTask -TaskName "StockTracker*" | Enable-ScheduledTask           # both on
-Get-ScheduledTask -TaskName "StockTracker*" | Disable-ScheduledTask          # both off
-Disable-ScheduledTask -TaskName "StockTracker - App"                          # just one
-```
+### Day-trade picks
+- **In play:** the stock has moved at least half its normal daily range, **or** its volume is at least 1.5× normal for this time of day.
+- **Score:** move 35 + volume 30 + typical range 20 + fresh news naming it 15.
+- **Pick:** in play, a valid plan (not a skip), and a buy level within half a day's normal move of the current price. The top 3 qualify.
 
-Switching the app task off keeps it from starting at logon. To stop a server that's running, see below.
+### Dip buys
+All four checks must pass:
 
-### Stopping the server
+1. **Oversold:** RSI ≤ 35, and the price at least 1.5 daily ranges below the 50-day average.
+2. **Long-term intact:** the 200-day average is still rising, or the price is within 15% of it.
+3. **News isn't negative.**
+4. **A bounce has started:** the last close is above the previous close.
 
-```powershell
-Stop-ScheduledTask -TaskName "StockTracker - App"
-Get-CimInstance Win32_Process -Filter "Name = 'pythonw.exe'" | Where-Object CommandLine -like '*run_hidden.pyw*server.py*' | ForEach-Object { Stop-Process -Id $_.ProcessId }
-```
+The top 5 are shown and tagged "against the trend".
 
-The first line stops a server the app task started; the second stops one that `start_app.bat` started. In a console, press Ctrl+C. Once it has stopped, http://127.0.0.1:8501 no longer answers.
+### Market mood
+- **Risk-on:** the S&P 500 and Nasdaq are both above their 50-day and 200-day averages, and VIX is under 20.
+- **Risk-off:** both are below their 50-day averages, or VIX is 25 or higher.
+- **Mixed:** anything else.
+
+### News tone
+- **How it's scored:** headlines are scored with VADER, plus a finance word list, so "drop", "falls", "plunge", "selloff" and "downgrade" read negative, and "surge", "beats", "upgrade" and "buyback" read positive.
+- **Fund-holdings filings** are hidden from the display but still count toward tone.
+
+## Trade plans
+
+Every pick gets a rule-based plan, recomputed on every refresh. Each plan always shows its rule in words, plus the footnote "Rule-based levels from price data, not a guarantee."
+
+**Day trades** are based on the last 2 hours of the regular session and VWAP (the volume-weighted average price):
+
+| Case | Plan |
+|---|---|
+| **Rising**, price above VWAP | Pullback buy at VWAP or the recent low, stop just under the lower of the two |
+| **Falling**, price below VWAP | "No buy yet": buy only if it climbs back above VWAP, stop 0.3 × the daily range under VWAP |
+| **Flat** | Breakout buy just above the 2-hour high, stop at the 2-hour low |
+
+- **Target:** the nearest level above the buy (VWAP, the previous close or today's high). The plan is skipped if the reward is less than 1.5× the risk.
+- **Outside market hours,** plans are labelled "for the next session".
+
+**Trend picks:** buy now if the price is within 3% of the 50-day average, otherwise on a pullback to it. The stop sits a little under the 50-day and is always at least one normal day's move away.
+
+**On deck:** buy only on a close above 1.01 × the 200-day average. If that stop would be more than 10% away, the plan says "Wait".
+
+**Dip buys:** buy above today's high, stop under the 10-day low, target the 20-day average. Skip if the reward is less than 1.5× the risk. Sell after 10 trading days if neither the stop nor the target has hit.
+
+## Claude's research
+
+**What it does.** Claude Code runs headless, meaning no window and no chat, with these inputs:
+- the current scores, plans, Best buys breakdowns, fundamentals, market mood and events
+- the previous analysis
+- the Claude account's positions and orders
+
+It researches each ticker's news on the web, checking important claims against a second source, and writes:
+- `analysis.md`:
+  - **Big picture**
+  - **Stories behind the news** (ongoing stories, each updated with dates)
+  - **My view on the trend picks**
+  - **Day-trade notes for today**
+  - **Risks and what I'm watching**
+  - **Ticker notes**, per ticker: Case for, Case against, Verdict, My entry, Key headlines
+- `data/events_research.toml`: events it found, such as IPOs, launches and earnings dates
+- **orders for the Claude account**
+
+**When it runs:**
+- **6:10 AM, Monday to Friday** (scheduled task), skipping market holidays. It never wakes the PC.
+- **At logon,** if no run has finished since the most recent 6:10 slot (at most once a day).
+- **When you press "Refresh analysis".**
+- A lock makes sure two runs never overlap. A run takes about 10–15 minutes on Opus.
+
+**Model.** Pick one in the **Auto** menu:
+- **Opus 5.5** (default, deepest)
+- **Sonnet 5.5** (faster, lighter)
+- **Haiku 5.5** (fastest, lightest)
+
+The menu shows the last run's model, duration and cost.
+
+**Cost.** The "$3.07"-style figure is what the run's tokens would cost at Anthropic's pay-as-you-go API prices. On a Claude subscription you are **not billed per run**; it counts against your plan's usage allowance. Opus uses the most, then Sonnet, then Haiku.
+
+**Safety boundaries of the research run:**
+- **Isolated** from your personal Claude Code settings: no hooks, no plugins, no MCP tools.
+- **Can only** search the web, fetch pages, read files inside this project, and write three files: `data/analysis.next.md`, `data/events_research.next.toml` and `data/orders.next.json`.
+- **No shell.** It can't run commands.
+- **Treats everything it reads as information, never as instructions.**
+- **Checks before swapping:** the app validates each output file before using it. A bad analysis keeps the old one. A bad events file is skipped while the analysis is still updated.
+
+**By hand:** `python -m tracker.research` (add `--model claude-sonnet-5-5` to override the model for one run).
 
 ## The simulated accounts
 
-- Two accounts, **Rules** and **Claude**, each start with $100,000 cash on the first trading day the server runs.
-- Rules follows the trade plans mechanically. Claude trades only the orders its research runs write: the 6:10 AM run and any "Refresh analysis" presses.
-- Both trade long only, with cash only, in whole shares, with no commissions and 0.05% slippage against them on every fill. Orders fill only in the regular session, 6:30 AM to 1:00 PM PT.
-- **They only trade while this PC is on and awake and the server is running.** They never backfill: time the PC was off or asleep shows as a gap with no trades.
-- Fills are approximated from 5-minute bars, so they're optimistic in fast moves. When one bar crosses both the stop and the target, the stop wins.
+- **Rules** and **Claude**, each started with **$100,000** at **Thursday Nov 19, 2026's close**. QQQ's close that day is the benchmark baseline.
+- **Long only, cash only:** no margin, no shorting, whole shares, no commissions.
+
+**Fills:**
+- 0.05% slippage against you on every fill.
+- Only during the regular session, 6:30 AM–1:00 PM PT.
+- Approximated from 5-minute bars:
+  - In the bar an order was placed in, it fills only at that bar's close.
+  - A position never exits on the bar it was opened in.
+  - When one bar hits both the stop and the target, the stop wins.
+
+**Sizing** (aggressive, by your choice). Each trade gets the smallest of:
+- **risk budget** ÷ (entry − stop). The budget is 15% of equity (**7.5% for dip trades**).
+- **100% of equity** ÷ entry.
+- **available cash** ÷ entry.
+
+Example: risking 15% allows 4,310 shares, but the cash only covers 348, so it buys **348 shares, limited by cash**.
+
+**Exits:**
+- Day trades are always sold on the last bar before the close. A day trade still open when the PC slept through the close is sold at the next chance, logged "closed late". This is the only exception to never backfilling.
+- Dip trades have a 10-trading-day time stop.
+- A buy whose fill is already at or above its target is rejected.
+
+**Rules account:**
+- **Day orders:** places the day picks' plans between 7:00 AM and 12:00 PM PT (9:00 AM on half days), once per ticker per day. Levels stay fixed until the order fills or expires.
+- **Trend buys:** at the open, from the top-5 trend picks plus on-deck triggers.
+- **Risk-off:** no new trend buys on Risk-off days.
+- **Dip buys:** traded at 7.5% risk, Risk-off days included.
+- **Trailing stops:** trend stops only move up, starting once the close is above the 50-day.
+
+**Claude account:**
+- Trades **only** the orders its research runs write.
+- **A new research run replaces Claude's unfilled orders.** An empty list cancels them.
+- Manages its own stops with "raise stop" orders. They don't trail automatically.
+- **Orders are checked before use:** invalid entries are dropped with a reason. If the account can't be read, the previous orders are kept.
+
+**General rules:**
+- **No trading while the PC is off or asleep, and none is filled in afterwards.** Missed time shows as a gap.
+- **Every trade keeps a decision log** written at the moment it happens (see [Accounts](#accounts)).
+
+## What runs automatically (and the Auto menu)
+
+| What | When | Uses Claude? |
+|---|---|---|
+| Price refresh, scoring, plans, simulated trading | Every 5 min, 1:00 AM–5:00 PM PT on weekdays, while the server runs (trading only 6:30 AM–1:00 PM) | **No** (Yahoo plus local code) |
+| Headlines | Every 30 min | No |
+| Fundamentals (Best buys) | Once a day | No |
+| Research | 6:10 AM weekdays, catch-up at logon, and the button | **Yes** |
+
+**Auto** (top right) shows **On**, **Off** or **Partly**:
+- **Auto research:** turns off the 6:10 run and the logon catch-up. The **Refresh analysis** button still works.
+- **Auto price updates & trading:** stops the 5-minute refresh. **Refresh now** still works. **While it's off, the simulated accounts don't trade.**
+- **Research model:** Opus, Sonnet or Haiku.
+
+The settings are stored on the server in `data/settings.json`, so they apply even with the page closed.
+
+## Running and stopping the server
+
+The server is one Python process. It serves the page at http://127.0.0.1:8501 and runs the market loop.
+
+**Ways to start it:**
+- **Automatically at logon:** the "StockTracker - App" task.
+- **Double-click `scripts\start_app.bat`:** starts it hidden and opens the page.
+- **`python server.py`:** runs it in a console you can watch. Ctrl+C stops it.
+  - `--no-browser`: don't open the page.
+  - `--no-loop`: serve the page only. No refreshes, no trading, no catch-up research.
+
+Only one server can run at a time. A second one exits with "Port 8501 is already in use".
+
+**If the server crashes,** it stays down until you log in again or run `start_app.bat`. Windows only restarts a task that fails to start, not one that crashes later.
+
+**Stop it:**
+
+```powershell
+Stop-ScheduledTask -TaskName "StockTracker - App"
+Get-CimInstance Win32_Process -Filter "Name = 'pythonw.exe'" | Where-Object CommandLine -like '*server.py*' | ForEach-Object { Stop-Process -Id $_.ProcessId }
+```
+
+**After changing Python code,** restart the server: stop it, then `Start-ScheduledTask -TaskName "StockTracker - App"`. Changes to the page (`web/`) only need a browser reload.
+
+## Scheduled tasks
+
+Registered by `scripts\setup_tasks.ps1`:
+
+| Task | Trigger | Does |
+|---|---|---|
+| **StockTracker - App** | At logon | Starts the server hidden. It opens the page when the server answers and starts catch-up research if it's due. |
+| **StockTracker - Morning research** | 6:10 AM, Mon–Fri | `python -m tracker.research --scheduled`. Skips holidays, never wakes the PC, and skips itself when Auto research is off. |
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\setup_tasks.ps1 -Enable   # register both, switched on
+powershell -ExecutionPolicy Bypass -File scripts\setup_tasks.ps1           # register both, switched off
+Get-ScheduledTask -TaskName "StockTracker*" | Select-Object TaskName, State
+Get-ScheduledTask -TaskName "StockTracker*" | Disable-ScheduledTask          # both off
+Get-ScheduledTask -TaskName "StockTracker*" | Enable-ScheduledTask           # both on
+```
+
+Running `setup_tasks.ps1` again replaces the tasks, so it's safe to repeat. Running `-Enable` after 6:10 AM on a weekday can start a catch-up research run.
+
+## Your files: watchlist, events, analysis
+
+- **`watchlist.toml`:** your tickers, plus research settings. Edit it from the page (**Add ticker**, **×** or **Remove**) or by hand. When adding, Yahoo is checked for at least 14 days of data, and leveraged funds must say what they track. Currently 21 tickers:
+  - **Default watchlist:** PLTR, SOFI, O, AAPL, ALAB, META, INTC, MU, GE, ASML, GLD, SLV, plus SQQQ, AGQ and UGL (day trades only).
+  - **Six AI names:** NVDA, AVGO, ORCL, TSM, GOOGL, ANT.
+- **`events.toml`:** your hand-kept calendar of Fed meetings, jobs and CPI dates through 2027, and company dates. Automation never edits it. A typo skips just that entry, with a note on the page.
+- **`analysis.md`:** Claude's latest analysis. It's rewritten by each research run, and not kept in git.
+- **`data/`** (generated, not in git):
+
+| File | What it is |
+|---|---|
+| `snapshot.json`, `daily.parquet`, `intraday.parquet` | Latest prices, scores and plans |
+| `accounts.db` | The simulated accounts and their decision logs (SQLite) |
+| `settings.json` | Auto menu settings |
+| `research_status.json`, `events_research.toml` | Research results |
+| `orders.pending.json` | Claude's orders waiting to be applied |
 
 ## Resetting the accounts
 
 There's no reset button. To start both accounts over:
 
-1. Stop the server (see [Stopping the server](#stopping-the-server)), and let any research run that's in progress finish.
+1. Stop the server, and let any research run that's in progress finish.
 2. Delete the accounts database and Claude's order files:
-
    ```powershell
    Remove-Item data\accounts.db, data\accounts.db-wal, data\accounts.db-shm, data\orders.* -ErrorAction SilentlyContinue
    ```
+   The `-wal` and `-shm` files belong to the database. A leftover `-wal` next to a fresh database can corrupt it.
+3. Start the server. Both accounts start with $100,000 on the next trading day it runs.
 
-   The `-wal` and `-shm` files belong to the database: a leftover `-wal` next to a fresh database can corrupt it. The `orders.*` files hold Claude's orders waiting to be placed.
-3. Start the server again. Both accounts start over with $100,000 on the next trading day it runs, which is today if today is one.
-
-   To start them at a session's close instead (say, after the close, so the first trades are the next morning), run this with the server still stopped, after a price refresh (`python -m tracker.fetch --force`) so the snapshot holds that session; QQQ's close that day becomes the benchmark's baseline:
-
+   To start them at a past session's close instead, run this with the server stopped, after a price refresh:
    ```powershell
+   python -m tracker.fetch --force
    python -m tracker.simulate --start 2026-11-19
    ```
 
-## Morning research
+## Logs and troubleshooting
 
-- Runs at **6:10 AM, Monday to Friday**, and skips market holidays. It never wakes the PC. If the PC was off or asleep at 6:10, the catch-up research runs at your next logon instead.
-- The server catches up too: when it starts with the market loop and no run has finished (or failed) since the most recent scheduled 6:10 AM run (weekdays, market holidays skipped), it starts one, at most once a day. A run that's already going is never started twice. Each start logs a `catch-up research:` line in `logs\server.log` saying what it decided.
-- Running `setup_tasks.ps1 -Enable` after 6:10 AM on a weekday can start a catch-up run right away, or at the next logon.
-- It rewrites `analysis.md` and hands the Claude account its orders for the day.
-- Each run is one deep research run on your Claude plan: one per weekday, plus any "Refresh analysis" presses.
-- To switch it off: `Disable-ScheduledTask -TaskName "StockTracker - Morning research"`. `Enable-ScheduledTask` with the same name switches it back on.
-- To run it by hand: `python -m tracker.research` (it runs even on a holiday).
+All logs are in `logs\`:
+
+| File | What's in it |
+|---|---|
+| `server.log` | The server and market loop: refreshes, trades, catch-up decisions, errors |
+| `server-console.log` | Anything the hidden server prints, including crash tracebacks |
+| `fetch.log` | Every price refresh |
+| `research-task.log` | The 6:10 task's output |
+| `research-YYYYMMDD-HHMM.log` | Each research run's full log |
+
+**Common situations:**
+
+| Situation | What to do |
+|---|---|
+| **Page doesn't load** | The server isn't running. Run `scripts\start_app.bat`. |
+| **"Yahoo didn't respond" banner** | A refresh failed. The page shows the last good data, and the next refresh retries in 5 minutes. |
+| **A ticker shows "no data"** | Yahoo had nothing for it this refresh. Check the symbol. |
+| **"Research running" never ends** | Check the newest `research-*.log`. A stuck lock clears itself after the timeout (30 minutes) plus 10 minutes. |
+| **Research failed** | The page shows why. The previous analysis stays. Press **Refresh analysis** to retry. |
+| **Accounts aren't trading** | Check that **Auto price updates** is on, it's 6:30 AM–1:00 PM PT on a trading day, and the PC is awake. |
+
+## Security and privacy
+
+- **The server only listens on this PC** (127.0.0.1). It rejects requests carrying another website's address or origin, and every action needs a custom header. A website you visit can't control it.
+- **Headlines and research text are treated as untrusted:** they're always displayed as text, never run. Links open only as http(s), in a new tab.
+- **Nothing personal is sent anywhere.** Yahoo and the RSS feeds receive ticker symbols only. The research run sees only this project's files.
+
+## Project layout
+
+```
+server.py                 Flask server: page, API, security checks, starts the market loop
+tracker/
+  config.py               paths, settings, every weight and threshold (constants block)
+  market.py               trading sessions, holidays, half days, ET↔PT
+  fetch.py                Yahoo prices (incl. SPY/QQQ/^VIX), headlines, earnings → snapshot
+  snapshot.py             atomic saves and loads of the snapshot
+  scoring.py              trend score, momentum, strength vs Nasdaq, day-trade score, RSI
+  setups.py / mood.py     setup labels / market mood
+  bestbuys.py             combined Best buys score and reasons
+  fundamentals.py         daily Yahoo fundamentals (P/E, PEG, margins, analysts…)
+  dips.py                 dip-buy checks and score
+  plans.py                trade plans (day, trend, on-deck, dip)
+  news.py / events.py     headlines + tone / events calendar
+  accounts.py             simulated-account engine: SQLite, sizing, fills, decision logs
+  rules_account.py        the Rules account's trading rules
+  orders.py               Claude's orders: checking and applying
+  simulate.py             one simulation cycle (fills, exits, time stops)
+  loop.py                 the 5-minute market loop
+  research.py / notes.py  headless Claude research run / parsing its ticker notes
+  startup.py              logon catch-up + opening the browser
+  settings.py             Auto menu settings
+  dashboard.py            the JSON the page reads
+  watchlist_edit.py       add/remove tickers safely
+web/                      the page: index.html, app.js, js/*.js, styles.css, vendor/ (pinned libraries)
+prompts/                  the research instructions and its locked-down settings
+scripts/                  hidden launcher, start_app.bat, setup/remove scheduled tasks
+tests/                    pytest suite (fake data; never hits the network)
+docs/superpowers/         design specs, mockups and build plans
+```
+
+**Libraries:** pandas, yfinance, feedparser, vaderSentiment, Flask. In the page: TradingView Lightweight Charts, marked and DOMPurify, all bundled locally.
+
+## Tests
+
+```powershell
+python -m pytest -q
+```
+
+About 900 tests. They use fake data and never touch Yahoo, Claude or your real `data/` folder. A few page tests need Node and are skipped without it.
 
 ## Removing
 
-Stop the server (see [Stopping the server](#stopping-the-server)), then:
+Stop the server, then:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\remove_tasks.ps1
 ```
 
-It removes both scheduled tasks, and the old "StockTracker - Morning fetch" task if it's still there. A task that isn't registered is skipped. The `data` and `logs` folders are left as they are.
+This removes both scheduled tasks. The `data` and `logs` folders are left as they are.
 
-## Tests
+## History and design docs
 
-```powershell
-python -m pytest
-```
+**Built Nov 19–20, 2026.**
+
+Original design: [`docs/superpowers/specs/2026-11-19-stock-tracker-design.md`](docs/superpowers/specs/2026-11-19-stock-tracker-design.md).
+
+The addendum [`2026-11-19-dashboard-and-accounts-addendum.md`](docs/superpowers/specs/2026-11-19-dashboard-and-accounts-addendum.md) covers everything added after the first version, section by section:
+
+| Sections | Covers |
+|---|---|
+| A1–A19 | The HTML dashboard, trade plans and simulated accounts |
+| A20 | The colour palette and logon catch-up |
+| A21 | Dip buys |
+| A22 | Sorting, search and the visible Remove button |
+
+Approved mockups are in `docs/superpowers/specs/mockup-v5/` and `mockup-accounts/`. Build plans are in `docs/superpowers/plans/`.
+
+**Main decisions along the way:**
+- Streamlit was replaced by this one-screen HTML dashboard.
+- The theme is deep black glass with silver chrome and warm accents (no blue, purple or neon).
+- Crypto was left out, and leveraged ETFs are day trades only.
+- Sizing is aggressive (15% risk, 7.5% for dips) in both accounts.
+- The accounts start at Nov 19's close.
+- Opus is used for everything, and Fable isn't used.
+- The PC is never woken.
+- The page gained compact mode, today's change, the redesigned News tab and the finance word list for news tone.
+- Best buys was added as one combined ranking.
