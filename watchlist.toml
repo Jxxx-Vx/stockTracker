@@ -151,3 +151,10 @@ name = "Anthropic"
 kind = "stock"
 news_query = "Anthropic"
 aliases = ["Anthropic"]
+
+[[ticker]]
+symbol = "COST"
+name = "Costco Wholesale Corporation"
+kind = "stock"
+news_query = "Costco Wholesale Corporation"
+aliases = ["Costco Wholesale Corporation"]

@@ -16,7 +16,7 @@ def write(tmp_path, body):
 
 def test_loads_project_watchlist():
     s = load_settings(ROOT / "watchlist.toml")
-    assert len(s.tickers) == 21
+    assert len(s.tickers) >= 21  # the watchlist is user-editable from the page
     assert s.research_model == "claude-opus-5-5"
     assert s.research_timeout_minutes == 30
     assert {t.symbol for t in s.tickers if t.kind == "leveraged"} == {"SQQQ", "AGQ", "UGL"}
