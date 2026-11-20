@@ -369,7 +369,7 @@ def _account_views(conn: Connection | None, loaded: Loaded | None, now: datetime
         return []
     prices = market_view(loaded, now).prices if loaded else {}
     series = equity_series(conn)
-    views = [account_view(conn, name, prices) for name in ACCOUNTS]
+    views = [account_view(conn, name, prices, now) for name in ACCOUNTS]
     return [view | {"today": day_change(series, view["name"], view["equity"], now)} for view in views]
 
 

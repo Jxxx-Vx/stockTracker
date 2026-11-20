@@ -1,0 +1,1517 @@
+# The Traders: 100 rule-based personas, each trading its own simulated $100,000 account. No Claude.
+# Written by scripts/make_personas.py (run it again to start over); hand edits are fine.
+# Fields and their ranges are described at the top of tracker/personas.py. A bad entry is skipped and
+# shown on the Traders tab. The tech universe is: AAPL, ALAB, ASML, AVGO, GOOGL, INTC, META, MU, NVDA, ORCL, PLTR, TSM.
+
+[[persona]]
+id = "all-in-alice"
+name = "All-in Alice"
+bio = "The gambler: puts the whole account into the single best Best buys name, risks 15% on a loose stop, no target, no time limit, never sits out."
+strategy = "best_top"
+risk_fraction = 0.15
+max_position_pct = 1.0
+max_positions = 1
+stop_mult = 1.5
+target = "none"
+max_hold_days = "none"
+sit_out_risk_off = false
+universe = "all"
+top_n = 1
+
+[[persona]]
+id = "nervous-nate"
+name = "Nervous Nate"
+bio = "Buys only uptrends, risks 1%, tight stops, sells after 10 days, sits out Risk-off days."
+strategy = "trend"
+risk_fraction = 0.01
+max_position_pct = 0.25
+max_positions = 3
+stop_mult = 0.5
+target = "plan"
+max_hold_days = 10
+sit_out_risk_off = true
+universe = "no_leveraged"
+top_n = 3
+
+[[persona]]
+id = "ultra-cautious-ursula"
+name = "Ultra-cautious Ursula"
+bio = "Ten tiny trend positions: risks 0.5%, at most 10% in any one, tight stops, takes 1.5R, out within 5 days, sits out Risk-off days."
+strategy = "trend"
+risk_fraction = 0.005
+max_position_pct = 0.1
+max_positions = 10
+stop_mult = 0.5
+target = 1.5
+max_hold_days = 5
+sit_out_risk_off = true
+universe = "no_leveraged"
+top_n = 5
+
+[[persona]]
+id = "timid-tilly"
+name = "Timid Tilly"
+bio = "Buys the cheapest names on a go plan, risks 0.5%, tight stops, takes 1R and runs, sits out Risk-off days."
+strategy = "value"
+risk_fraction = 0.005
+max_position_pct = 0.15
+max_positions = 4
+stop_mult = 0.5
+target = 1.0
+max_hold_days = 5
+sit_out_risk_off = true
+universe = "no_leveraged"
+top_n = 4
+
+[[persona]]
+id = "leverage-larry"
+name = "Leverage Larry"
+bio = "All-in day trades in SQQQ, AGQ and UGL only: 15% risk, loose stop, aims for 3R, sold by the close."
+strategy = "leveraged_day"
+risk_fraction = 0.15
+max_position_pct = 1.0
+max_positions = 1
+stop_mult = 1.5
+target = 3.0
+max_hold_days = "none"
+sit_out_risk_off = false
+universe = "leveraged_only"
+top_n = 3
+
+[[persona]]
+id = "yolo-yvonne"
+name = "Yolo Yvonne"
+bio = "Day trades only, regular and leveraged: 15% risk on tight stops, the plan's targets, never sits out."
+strategy = "mixed"
+mix = ["day", "leveraged_day"]
+risk_fraction = 0.15
+max_position_pct = 1.0
+max_positions = 2
+stop_mult = 0.5
+target = "plan"
+max_hold_days = "none"
+sit_out_risk_off = false
+universe = "all"
+top_n = 3
+
+[[persona]]
+id = "steady-stan"
+name = "Steady Stan"
+bio = "A bit of everything long-term: trend picks, Best buys and dip buys at 2% risk, the plans' stops, out within 20 days, sits out Risk-off days."
+strategy = "mixed"
+mix = ["trend", "best_top", "dip"]
+risk_fraction = 0.02
+max_position_pct = 0.33
+max_positions = 6
+stop_mult = 1.0
+target = "plan"
+max_hold_days = 20
+sit_out_risk_off = true
+universe = "all"
+top_n = 3
+
+[[persona]]
+id = "hesitant-hattie"
+name = "Hesitant Hattie"
+bio = "Buys the top 7 dip buys, risks 0.5%, tight stops, takes 1R, max 1 at 20% each, sells after 10 days, trades every day."
+strategy = "dip"
+risk_fraction = 0.005
+max_position_pct = 0.2
+max_positions = 1
+stop_mult = 0.5
+target = 1.0
+max_hold_days = 10
+sit_out_risk_off = false
+universe = "all"
+top_n = 7
+
+[[persona]]
+id = "rowdy-ray"
+name = "Rowdy Ray"
+bio = "Buys the top 2 trend picks (no leveraged funds), risks 5%, the plan's stops, takes 3R, max 7 at 40% each, sits out Risk-off days."
+strategy = "trend"
+risk_fraction = 0.05
+max_position_pct = 0.4
+max_positions = 7
+stop_mult = 1.0
+target = 3.0
+max_hold_days = "none"
+sit_out_risk_off = true
+universe = "no_leveraged"
+top_n = 2
+
+[[persona]]
+id = "nimble-nina"
+name = "Nimble Nina"
+bio = "Buys the 1 cheapest names, risks 3%, the plan's stops, takes 2R, max 8 at 15% each, sells after 20 days, sits out Risk-off days."
+strategy = "value"
+risk_fraction = 0.03
+max_position_pct = 0.15
+max_positions = 8
+stop_mult = 1.0
+target = 2.0
+max_hold_days = 20
+sit_out_risk_off = true
+universe = "all"
+top_n = 1
+
+[[persona]]
+id = "turbo-toby"
+name = "Turbo Toby"
+bio = "Buys the top 8 trend picks (no leveraged funds), risks 12%, the plan's stops, takes 3R, max 6 at 60% each, trades every day."
+strategy = "trend"
+risk_fraction = 0.12
+max_position_pct = 0.6
+max_positions = 6
+stop_mult = 1.0
+target = 3.0
+max_hold_days = "none"
+sit_out_risk_off = false
+universe = "no_leveraged"
+top_n = 8
+
+[[persona]]
+id = "twitchy-toby"
+name = "Twitchy Toby"
+bio = "Buys the top 2 day picks (no leveraged funds), risks 3%, the plan's stops, takes 1.5R, max 2 at 50% each, sells after 5 days, trades every day."
+strategy = "day"
+risk_fraction = 0.03
+max_position_pct = 0.5
+max_positions = 2
+stop_mult = 1.0
+target = 1.5
+max_hold_days = 5
+sit_out_risk_off = false
+universe = "no_leveraged"
+top_n = 2
+
+[[persona]]
+id = "speedy-stu"
+name = "Speedy Stu"
+bio = "Buys the top 3 day picks, risks 0.75%, the plan's stops, no targets, max 4 at 100% each, sells after 5 days, trades every day."
+strategy = "day"
+risk_fraction = 0.0075
+max_position_pct = 1.0
+max_positions = 4
+stop_mult = 1.0
+target = "none"
+max_hold_days = 5
+sit_out_risk_off = false
+universe = "all"
+top_n = 3
+
+[[persona]]
+id = "plucky-polly"
+name = "Plucky Polly"
+bio = "Buys the top 3 trend picks, risks 7.5%, tight stops, the plan's targets, max 7 at 100% each, sells after 5 days, sits out Risk-off days."
+strategy = "trend"
+risk_fraction = 0.075
+max_position_pct = 1.0
+max_positions = 7
+stop_mult = 0.5
+target = "plan"
+max_hold_days = 5
+sit_out_risk_off = true
+universe = "all"
+top_n = 3
+
+[[persona]]
+id = "rowdy-rex"
+name = "Rowdy Rex"
+bio = "Buys leveraged day plans, risks 10%, the plan's stops, takes 1.5R, max 9 at 40% each, sells after 5 days, sits out Risk-off days."
+strategy = "leveraged_day"
+risk_fraction = 0.1
+max_position_pct = 0.4
+max_positions = 9
+stop_mult = 1.0
+target = 1.5
+max_hold_days = 5
+sit_out_risk_off = true
+universe = "all"
+top_n = 8
+
+[[persona]]
+id = "honest-hazel"
+name = "Honest Hazel"
+bio = "Buys the top 7 dip buys + the 7 most resilient names + the top 7 day picks, risks 4%, tight stops, no targets, max 10 at 33% each, trades every day."
+strategy = "mixed"
+mix = ["dip", "resilience", "day"]
+risk_fraction = 0.04
+max_position_pct = 0.33
+max_positions = 10
+stop_mult = 0.5
+target = "none"
+max_hold_days = "none"
+sit_out_risk_off = false
+universe = "all"
+top_n = 7
+
+[[persona]]
+id = "diligent-dora"
+name = "Diligent Dora"
+bio = "Buys the top 2 day picks, risks 1.5%, loose stops, takes 3R, max 5 at 25% each, sells after 20 days, sits out Risk-off days."
+strategy = "day"
+risk_fraction = 0.015
+max_position_pct = 0.25
+max_positions = 5
+stop_mult = 1.5
+target = 3.0
+max_hold_days = 20
+sit_out_risk_off = true
+universe = "all"
+top_n = 2
+
+[[persona]]
+id = "reckless-rosa"
+name = "Reckless Rosa"
+bio = "Buys leveraged day plans (leveraged funds only), risks 12%, the plan's stops, takes 2R, max 8 at 15% each, sells after 10 days, sits out Risk-off days."
+strategy = "leveraged_day"
+risk_fraction = 0.12
+max_position_pct = 0.15
+max_positions = 8
+stop_mult = 1.0
+target = 2.0
+max_hold_days = 10
+sit_out_risk_off = true
+universe = "leveraged_only"
+top_n = 4
+
+[[persona]]
+id = "honest-hank"
+name = "Honest Hank"
+bio = "Buys the 8 most resilient names in tech only, risks 4%, loose stops, the plan's targets, max 10 at 33% each, sells after 10 days, trades every day."
+strategy = "resilience"
+risk_fraction = 0.04
+max_position_pct = 0.33
+max_positions = 10
+stop_mult = 1.5
+target = "plan"
+max_hold_days = 10
+sit_out_risk_off = false
+universe = "tech"
+top_n = 8
+
+[[persona]]
+id = "fearless-finn"
+name = "Fearless Finn"
+bio = "Buys leveraged day plans + the top 6 dip buys, risks 7.5%, loose stops, takes 3R, max 3 at 20% each, sells after 10 days, trades every day."
+strategy = "mixed"
+mix = ["leveraged_day", "dip"]
+risk_fraction = 0.075
+max_position_pct = 0.2
+max_positions = 3
+stop_mult = 1.5
+target = 3.0
+max_hold_days = 10
+sit_out_risk_off = false
+universe = "all"
+top_n = 6
+
+[[persona]]
+id = "reckless-rex"
+name = "Reckless Rex"
+bio = "Buys the 1 cheapest names + the 1 most resilient names + leveraged day plans, risks 12%, loose stops, takes 3R, max 6 at 25% each, sells after 20 days, trades every day."
+strategy = "mixed"
+mix = ["value", "resilience", "leveraged_day"]
+risk_fraction = 0.12
+max_position_pct = 0.25
+max_positions = 6
+stop_mult = 1.5
+target = 3.0
+max_hold_days = 20
+sit_out_risk_off = false
+universe = "all"
+top_n = 1
+
+[[persona]]
+id = "lurking-lenny"
+name = "Lurking Lenny"
+bio = "Buys the first 7 on-deck breakouts, risks 9%, tight stops, no targets, max 4 at 75% each, sells after 20 days, trades every day."
+strategy = "on_deck"
+risk_fraction = 0.09
+max_position_pct = 0.75
+max_positions = 4
+stop_mult = 0.5
+target = "none"
+max_hold_days = 20
+sit_out_risk_off = false
+universe = "all"
+top_n = 7
+
+[[persona]]
+id = "coupon-carl"
+name = "Coupon Carl"
+bio = "Buys the 3 cheapest names, risks 12%, tight stops, no targets, max 2 at 100% each, sells after 20 days, trades every day."
+strategy = "value"
+risk_fraction = 0.12
+max_position_pct = 1.0
+max_positions = 2
+stop_mult = 0.5
+target = "none"
+max_hold_days = 20
+sit_out_risk_off = false
+universe = "all"
+top_n = 3
+
+[[persona]]
+id = "vigilant-vera"
+name = "Vigilant Vera"
+bio = "Buys the top 1 trend picks in tech only, risks 2.5%, tight stops, takes 3R, max 4 at 75% each, trades every day."
+strategy = "trend"
+risk_fraction = 0.025
+max_position_pct = 0.75
+max_positions = 4
+stop_mult = 0.5
+target = 3.0
+max_hold_days = "none"
+sit_out_risk_off = false
+universe = "tech"
+top_n = 1
+
+[[persona]]
+id = "bottom-fishing-benny"
+name = "Bottom-fishing Benny"
+bio = "Buys the top 2 dip buys (no leveraged funds), risks 9%, the plan's stops, takes 1R, max 2 at 10% each, sells after 5 days, sits out Risk-off days."
+strategy = "dip"
+risk_fraction = 0.09
+max_position_pct = 0.1
+max_positions = 2
+stop_mult = 1.0
+target = 1.0
+max_hold_days = 5
+sit_out_risk_off = true
+universe = "no_leveraged"
+top_n = 2
+
+[[persona]]
+id = "bold-barb"
+name = "Bold Barb"
+bio = "Buys the 4 cheapest names in tech only, risks 5%, the plan's stops, the plan's targets, max 6 at 100% each, sits out Risk-off days."
+strategy = "value"
+risk_fraction = 0.05
+max_position_pct = 1.0
+max_positions = 6
+stop_mult = 1.0
+target = "plan"
+max_hold_days = "none"
+sit_out_risk_off = true
+universe = "tech"
+top_n = 4
+
+[[persona]]
+id = "daredevil-dave"
+name = "Daredevil Dave"
+bio = "Buys the top 6 trend picks + the 6 cheapest names, risks 12%, tight stops, takes 1.5R, max 5 at 33% each, sells after 5 days, trades every day."
+strategy = "mixed"
+mix = ["trend", "value"]
+risk_fraction = 0.12
+max_position_pct = 0.33
+max_positions = 5
+stop_mult = 0.5
+target = 1.5
+max_hold_days = 5
+sit_out_risk_off = false
+universe = "all"
+top_n = 6
+
+[[persona]]
+id = "orderly-ozzie"
+name = "Orderly Ozzie"
+bio = "Buys the first 5 on-deck breakouts + the 5 cheapest names, risks 2%, loose stops, the plan's targets, max 5 at 100% each, sells after 10 days, trades every day."
+strategy = "mixed"
+mix = ["on_deck", "value"]
+risk_fraction = 0.02
+max_position_pct = 1.0
+max_positions = 5
+stop_mult = 1.5
+target = "plan"
+max_hold_days = 10
+sit_out_risk_off = false
+universe = "all"
+top_n = 5
+
+[[persona]]
+id = "zen-zelda"
+name = "Zen Zelda"
+bio = "Buys the top 6 trend picks, risks 1.25%, tight stops, takes 2R, max 8 at 15% each, sells after 10 days, trades every day."
+strategy = "trend"
+risk_fraction = 0.0125
+max_position_pct = 0.15
+max_positions = 8
+stop_mult = 0.5
+target = 2.0
+max_hold_days = 10
+sit_out_risk_off = false
+universe = "all"
+top_n = 6
+
+[[persona]]
+id = "hasty-hazel"
+name = "Hasty Hazel"
+bio = "Buys the top 7 trend picks, risks 9%, tight stops, takes 1.5R, max 1 at 75% each, sits out Risk-off days."
+strategy = "trend"
+risk_fraction = 0.09
+max_position_pct = 0.75
+max_positions = 1
+stop_mult = 0.5
+target = 1.5
+max_hold_days = "none"
+sit_out_risk_off = true
+universe = "all"
+top_n = 7
+
+[[persona]]
+id = "methodical-mia"
+name = "Methodical Mia"
+bio = "Buys the top 6 trend picks (no leveraged funds), risks 3%, tight stops, takes 2R, max 8 at 20% each, sits out Risk-off days."
+strategy = "trend"
+risk_fraction = 0.03
+max_position_pct = 0.2
+max_positions = 8
+stop_mult = 0.5
+target = 2.0
+max_hold_days = "none"
+sit_out_risk_off = true
+universe = "no_leveraged"
+top_n = 6
+
+[[persona]]
+id = "brash-bob"
+name = "Brash Bob"
+bio = "Buys the top 3 dip buys (no leveraged funds), risks 9%, loose stops, takes 2R, max 10 at 25% each, sells after 20 days, trades every day."
+strategy = "dip"
+risk_fraction = 0.09
+max_position_pct = 0.25
+max_positions = 10
+stop_mult = 1.5
+target = 2.0
+max_hold_days = 20
+sit_out_risk_off = false
+universe = "no_leveraged"
+top_n = 3
+
+[[persona]]
+id = "daring-dex"
+name = "Daring Dex"
+bio = "Buys the 1 most resilient names, risks 10%, tight stops, takes 3R, max 5 at 100% each, sits out Risk-off days."
+strategy = "resilience"
+risk_fraction = 0.1
+max_position_pct = 1.0
+max_positions = 5
+stop_mult = 0.5
+target = 3.0
+max_hold_days = "none"
+sit_out_risk_off = true
+universe = "all"
+top_n = 1
+
+[[persona]]
+id = "tidy-tess"
+name = "Tidy Tess"
+bio = "Buys the top 7 trend picks, risks 0.5%, the plan's stops, the plan's targets, max 1 at 25% each, sells after 10 days, trades every day."
+strategy = "trend"
+risk_fraction = 0.005
+max_position_pct = 0.25
+max_positions = 1
+stop_mult = 1.0
+target = "plan"
+max_hold_days = 10
+sit_out_risk_off = false
+universe = "all"
+top_n = 7
+
+[[persona]]
+id = "picky-polly"
+name = "Picky Polly"
+bio = "Buys the top 7 Best buys, risks 1.25%, the plan's stops, takes 3R, max 4 at 25% each, sells after 20 days, trades every day."
+strategy = "best_top"
+risk_fraction = 0.0125
+max_position_pct = 0.25
+max_positions = 4
+stop_mult = 1.0
+target = 3.0
+max_hold_days = 20
+sit_out_risk_off = false
+universe = "all"
+top_n = 7
+
+[[persona]]
+id = "quiet-quinn"
+name = "Quiet Quinn"
+bio = "Buys the 1 most resilient names in tech only, risks 0.5%, loose stops, the plan's targets, max 1 at 75% each, sells after 5 days, trades every day."
+strategy = "resilience"
+risk_fraction = 0.005
+max_position_pct = 0.75
+max_positions = 1
+stop_mult = 1.5
+target = "plan"
+max_hold_days = 5
+sit_out_risk_off = false
+universe = "tech"
+top_n = 1
+
+[[persona]]
+id = "curious-carl"
+name = "Curious Carl"
+bio = "Buys the first 8 on-deck breakouts, risks 2%, tight stops, takes 1R, max 6 at 25% each, trades every day."
+strategy = "on_deck"
+risk_fraction = 0.02
+max_position_pct = 0.25
+max_positions = 6
+stop_mult = 0.5
+target = 1.0
+max_hold_days = "none"
+sit_out_risk_off = false
+universe = "all"
+top_n = 8
+
+[[persona]]
+id = "chatty-cora"
+name = "Chatty Cora"
+bio = "Buys the top 4 Best buys (no leveraged funds), risks 1.5%, loose stops, the plan's targets, max 1 at 33% each, trades every day."
+strategy = "best_top"
+risk_fraction = 0.015
+max_position_pct = 0.33
+max_positions = 1
+stop_mult = 1.5
+target = "plan"
+max_hold_days = "none"
+sit_out_risk_off = false
+universe = "no_leveraged"
+top_n = 4
+
+[[persona]]
+id = "rowdy-rosa"
+name = "Rowdy Rosa"
+bio = "Buys the top 7 Best buys, risks 9%, tight stops, takes 2R, max 7 at 100% each, sells after 5 days, trades every day."
+strategy = "best_top"
+risk_fraction = 0.09
+max_position_pct = 1.0
+max_positions = 7
+stop_mult = 0.5
+target = 2.0
+max_hold_days = 5
+sit_out_risk_off = false
+universe = "all"
+top_n = 7
+
+[[persona]]
+id = "zen-zoe"
+name = "Zen Zoe"
+bio = "Buys the 6 cheapest names, risks 4%, loose stops, takes 3R, max 3 at 33% each, sells after 10 days, trades every day."
+strategy = "value"
+risk_fraction = 0.04
+max_position_pct = 0.33
+max_positions = 3
+stop_mult = 1.5
+target = 3.0
+max_hold_days = 10
+sit_out_risk_off = false
+universe = "all"
+top_n = 6
+
+[[persona]]
+id = "sharp-sid"
+name = "Sharp Sid"
+bio = "Buys the 2 cheapest names, risks 1%, tight stops, no targets, max 8 at 50% each, sells after 10 days, sits out Risk-off days."
+strategy = "value"
+risk_fraction = 0.01
+max_position_pct = 0.5
+max_positions = 8
+stop_mult = 0.5
+target = "none"
+max_hold_days = 10
+sit_out_risk_off = true
+universe = "all"
+top_n = 2
+
+[[persona]]
+id = "nitro-nina"
+name = "Nitro Nina"
+bio = "Buys leveraged day plans, risks 15%, the plan's stops, takes 3R, max 10 at 50% each, sells after 10 days, trades every day."
+strategy = "leveraged_day"
+risk_fraction = 0.15
+max_position_pct = 0.5
+max_positions = 10
+stop_mult = 1.0
+target = 3.0
+max_hold_days = 10
+sit_out_risk_off = false
+universe = "all"
+top_n = 5
+
+[[persona]]
+id = "rock-steady-rex"
+name = "Rock-steady Rex"
+bio = "Buys the 6 most resilient names, risks 6%, loose stops, takes 3R, max 8 at 25% each, sells after 20 days, sits out Risk-off days."
+strategy = "resilience"
+risk_fraction = 0.06
+max_position_pct = 0.25
+max_positions = 8
+stop_mult = 1.5
+target = 3.0
+max_hold_days = 20
+sit_out_risk_off = true
+universe = "all"
+top_n = 6
+
+[[persona]]
+id = "jumpy-jeb"
+name = "Jumpy Jeb"
+bio = "Buys the top 7 dip buys, risks 7.5%, loose stops, takes 3R, max 5 at 15% each, sells after 20 days, sits out Risk-off days."
+strategy = "dip"
+risk_fraction = 0.075
+max_position_pct = 0.15
+max_positions = 5
+stop_mult = 1.5
+target = 3.0
+max_hold_days = 20
+sit_out_risk_off = true
+universe = "all"
+top_n = 7
+
+[[persona]]
+id = "humble-hugo"
+name = "Humble Hugo"
+bio = "Buys the top 1 Best buys + the top 1 trend picks + leveraged day plans, risks 0.75%, loose stops, takes 2R, max 9 at 75% each, sells after 20 days, trades every day."
+strategy = "mixed"
+mix = ["best_top", "trend", "leveraged_day"]
+risk_fraction = 0.0075
+max_position_pct = 0.75
+max_positions = 9
+stop_mult = 1.5
+target = 2.0
+max_hold_days = 20
+sit_out_risk_off = false
+universe = "all"
+top_n = 1
+
+[[persona]]
+id = "focused-finn"
+name = "Focused Finn"
+bio = "Buys the top 3 dip buys, risks 1.25%, loose stops, takes 1R, max 4 at 33% each, sells after 5 days, sits out Risk-off days."
+strategy = "dip"
+risk_fraction = 0.0125
+max_position_pct = 0.33
+max_positions = 4
+stop_mult = 1.5
+target = 1.0
+max_hold_days = 5
+sit_out_risk_off = true
+universe = "all"
+top_n = 3
+
+[[persona]]
+id = "wary-wes"
+name = "Wary Wes"
+bio = "Buys the top 3 day picks in tech only, risks 0.5%, tight stops, takes 1R, max 3 at 50% each, sells after 20 days, trades every day."
+strategy = "day"
+risk_fraction = 0.005
+max_position_pct = 0.5
+max_positions = 3
+stop_mult = 0.5
+target = 1.0
+max_hold_days = 20
+sit_out_risk_off = false
+universe = "tech"
+top_n = 3
+
+[[persona]]
+id = "sober-sally"
+name = "Sober Sally"
+bio = "Buys the top 8 dip buys, risks 2.5%, the plan's stops, takes 2R, max 8 at 75% each, sells after 20 days, trades every day."
+strategy = "dip"
+risk_fraction = 0.025
+max_position_pct = 0.75
+max_positions = 8
+stop_mult = 1.0
+target = 2.0
+max_hold_days = 20
+sit_out_risk_off = false
+universe = "all"
+top_n = 8
+
+[[persona]]
+id = "honest-hugo"
+name = "Honest Hugo"
+bio = "Buys the top 2 dip buys, risks 4%, the plan's stops, takes 2R, max 10 at 15% each, sells after 20 days, sits out Risk-off days."
+strategy = "dip"
+risk_fraction = 0.04
+max_position_pct = 0.15
+max_positions = 10
+stop_mult = 1.0
+target = 2.0
+max_hold_days = 20
+sit_out_risk_off = true
+universe = "all"
+top_n = 2
+
+[[persona]]
+id = "solid-stu"
+name = "Solid Stu"
+bio = "Buys leveraged day plans, risks 1%, loose stops, takes 2R, max 3 at 10% each, sells after 10 days, sits out Risk-off days."
+strategy = "leveraged_day"
+risk_fraction = 0.01
+max_position_pct = 0.1
+max_positions = 3
+stop_mult = 1.5
+target = 2.0
+max_hold_days = 10
+sit_out_risk_off = true
+universe = "all"
+top_n = 1
+
+[[persona]]
+id = "loud-lenny"
+name = "Loud Lenny"
+bio = "Buys the 1 cheapest names (no leveraged funds), risks 6%, tight stops, takes 1.5R, max 2 at 75% each, sits out Risk-off days."
+strategy = "value"
+risk_fraction = 0.06
+max_position_pct = 0.75
+max_positions = 2
+stop_mult = 0.5
+target = 1.5
+max_hold_days = "none"
+sit_out_risk_off = true
+universe = "no_leveraged"
+top_n = 1
+
+[[persona]]
+id = "feisty-fay"
+name = "Feisty Fay"
+bio = "Buys the top 6 dip buys, risks 10%, loose stops, takes 2R, max 8 at 75% each, sells after 10 days, trades every day."
+strategy = "dip"
+risk_fraction = 0.1
+max_position_pct = 0.75
+max_positions = 8
+stop_mult = 1.5
+target = 2.0
+max_hold_days = 10
+sit_out_risk_off = false
+universe = "all"
+top_n = 6
+
+[[persona]]
+id = "triple-tina"
+name = "Triple Tina"
+bio = "Buys leveraged day plans, risks 7.5%, loose stops, takes 2R, max 10 at 75% each, sells after 5 days, sits out Risk-off days."
+strategy = "leveraged_day"
+risk_fraction = 0.075
+max_position_pct = 0.75
+max_positions = 10
+stop_mult = 1.5
+target = 2.0
+max_hold_days = 5
+sit_out_risk_off = true
+universe = "all"
+top_n = 2
+
+[[persona]]
+id = "focused-fred"
+name = "Focused Fred"
+bio = "Buys the top 2 trend picks, risks 2.5%, the plan's stops, takes 1R, max 8 at 33% each, sells after 5 days, sits out Risk-off days."
+strategy = "trend"
+risk_fraction = 0.025
+max_position_pct = 0.33
+max_positions = 8
+stop_mult = 1.0
+target = 1.0
+max_hold_days = 5
+sit_out_risk_off = true
+universe = "all"
+top_n = 2
+
+[[persona]]
+id = "thrifty-tess"
+name = "Thrifty Tess"
+bio = "Buys the 2 cheapest names, risks 1.25%, loose stops, takes 3R, max 5 at 40% each, sells after 10 days, sits out Risk-off days."
+strategy = "value"
+risk_fraction = 0.0125
+max_position_pct = 0.4
+max_positions = 5
+stop_mult = 1.5
+target = 3.0
+max_hold_days = 10
+sit_out_risk_off = true
+universe = "all"
+top_n = 2
+
+[[persona]]
+id = "sober-sam"
+name = "Sober Sam"
+bio = "Buys the top 7 dip buys, risks 1.25%, loose stops, the plan's targets, max 3 at 15% each, sells after 10 days, trades every day."
+strategy = "dip"
+risk_fraction = 0.0125
+max_position_pct = 0.15
+max_positions = 3
+stop_mult = 1.5
+target = "plan"
+max_hold_days = 10
+sit_out_risk_off = false
+universe = "all"
+top_n = 7
+
+[[persona]]
+id = "studious-sam"
+name = "Studious Sam"
+bio = "Buys the first 1 on-deck breakouts, risks 1%, the plan's stops, no targets, max 2 at 40% each, sits out Risk-off days."
+strategy = "on_deck"
+risk_fraction = 0.01
+max_position_pct = 0.4
+max_positions = 2
+stop_mult = 1.0
+target = "none"
+max_hold_days = "none"
+sit_out_risk_off = true
+universe = "all"
+top_n = 1
+
+[[persona]]
+id = "spirited-suki"
+name = "Spirited Suki"
+bio = "Buys the top 2 trend picks, risks 6%, the plan's stops, takes 2R, max 8 at 60% each, trades every day."
+strategy = "trend"
+risk_fraction = 0.06
+max_position_pct = 0.6
+max_positions = 8
+stop_mult = 1.0
+target = 2.0
+max_hold_days = "none"
+sit_out_risk_off = false
+universe = "all"
+top_n = 2
+
+[[persona]]
+id = "bargain-bob"
+name = "Bargain Bob"
+bio = "Buys the top 5 dip buys, risks 5%, loose stops, takes 1.5R, max 2 at 40% each, sells after 5 days, sits out Risk-off days."
+strategy = "dip"
+risk_fraction = 0.05
+max_position_pct = 0.4
+max_positions = 2
+stop_mult = 1.5
+target = 1.5
+max_hold_days = 5
+sit_out_risk_off = true
+universe = "all"
+top_n = 5
+
+[[persona]]
+id = "manic-mabel"
+name = "Manic Mabel"
+bio = "Buys leveraged day plans, risks 15%, loose stops, the plan's targets, max 9 at 50% each, sits out Risk-off days."
+strategy = "leveraged_day"
+risk_fraction = 0.15
+max_position_pct = 0.5
+max_positions = 9
+stop_mult = 1.5
+target = "plan"
+max_hold_days = "none"
+sit_out_risk_off = true
+universe = "all"
+top_n = 7
+
+[[persona]]
+id = "sharp-suki"
+name = "Sharp Suki"
+bio = "Buys the 3 most resilient names, risks 1%, loose stops, no targets, max 8 at 20% each, sits out Risk-off days."
+strategy = "resilience"
+risk_fraction = 0.01
+max_position_pct = 0.2
+max_positions = 8
+stop_mult = 1.5
+target = "none"
+max_hold_days = "none"
+sit_out_risk_off = true
+universe = "all"
+top_n = 3
+
+[[persona]]
+id = "dapper-dave"
+name = "Dapper Dave"
+bio = "Buys the top 8 Best buys (no leveraged funds), risks 1%, tight stops, no targets, max 4 at 10% each, sells after 20 days, trades every day."
+strategy = "best_top"
+risk_fraction = 0.01
+max_position_pct = 0.1
+max_positions = 4
+stop_mult = 0.5
+target = "none"
+max_hold_days = 20
+sit_out_risk_off = false
+universe = "no_leveraged"
+top_n = 8
+
+[[persona]]
+id = "groovy-gus"
+name = "Groovy Gus"
+bio = "Buys the top 5 Best buys, risks 4%, tight stops, no targets, max 4 at 20% each, sells after 5 days, trades every day."
+strategy = "best_top"
+risk_fraction = 0.04
+max_position_pct = 0.2
+max_positions = 4
+stop_mult = 0.5
+target = "none"
+max_hold_days = 5
+sit_out_risk_off = false
+universe = "all"
+top_n = 5
+
+[[persona]]
+id = "groovy-gabe"
+name = "Groovy Gabe"
+bio = "Buys the first 7 on-deck breakouts + the 7 most resilient names in tech only, risks 3%, tight stops, takes 3R, max 7 at 75% each, sells after 5 days, sits out Risk-off days."
+strategy = "mixed"
+mix = ["on_deck", "resilience"]
+risk_fraction = 0.03
+max_position_pct = 0.75
+max_positions = 7
+stop_mult = 0.5
+target = 3.0
+max_hold_days = 5
+sit_out_risk_off = true
+universe = "tech"
+top_n = 7
+
+[[persona]]
+id = "speedy-sam"
+name = "Speedy Sam"
+bio = "Buys the top 3 day picks (no leveraged funds), risks 2%, loose stops, takes 1R, max 2 at 33% each, sells after 10 days, sits out Risk-off days."
+strategy = "day"
+risk_fraction = 0.02
+max_position_pct = 0.33
+max_positions = 2
+stop_mult = 1.5
+target = 1.0
+max_hold_days = 10
+sit_out_risk_off = true
+universe = "no_leveraged"
+top_n = 3
+
+[[persona]]
+id = "penny-wise-pam"
+name = "Penny-wise Pam"
+bio = "Buys the 3 cheapest names + the top 3 dip buys (no leveraged funds), risks 1.25%, tight stops, takes 2R, max 5 at 33% each, sells after 20 days, sits out Risk-off days."
+strategy = "mixed"
+mix = ["value", "dip"]
+risk_fraction = 0.0125
+max_position_pct = 0.33
+max_positions = 5
+stop_mult = 0.5
+target = 2.0
+max_hold_days = 20
+sit_out_risk_off = true
+universe = "no_leveraged"
+top_n = 3
+
+[[persona]]
+id = "tidy-trix"
+name = "Tidy Trix"
+bio = "Buys the top 3 trend picks, risks 0.5%, loose stops, takes 1R, max 10 at 33% each, sells after 10 days, trades every day."
+strategy = "trend"
+risk_fraction = 0.005
+max_position_pct = 0.33
+max_positions = 10
+stop_mult = 1.5
+target = 1.0
+max_hold_days = 10
+sit_out_risk_off = false
+universe = "all"
+top_n = 3
+
+[[persona]]
+id = "fierce-finn"
+name = "Fierce Finn"
+bio = "Buys the 4 cheapest names, risks 6%, the plan's stops, takes 2R, max 7 at 25% each, sells after 20 days, trades every day."
+strategy = "value"
+risk_fraction = 0.06
+max_position_pct = 0.25
+max_positions = 7
+stop_mult = 1.0
+target = 2.0
+max_hold_days = 20
+sit_out_risk_off = false
+universe = "all"
+top_n = 4
+
+[[persona]]
+id = "vigilant-vince"
+name = "Vigilant Vince"
+bio = "Buys the top 2 Best buys in tech only, risks 2%, loose stops, takes 3R, max 6 at 15% each, sells after 20 days, trades every day."
+strategy = "best_top"
+risk_fraction = 0.02
+max_position_pct = 0.15
+max_positions = 6
+stop_mult = 1.5
+target = 3.0
+max_hold_days = 20
+sit_out_risk_off = false
+universe = "tech"
+top_n = 2
+
+[[persona]]
+id = "spirited-sally"
+name = "Spirited Sally"
+bio = "Buys the 1 most resilient names (no leveraged funds), risks 6%, tight stops, takes 3R, max 2 at 33% each, sells after 10 days, sits out Risk-off days."
+strategy = "resilience"
+risk_fraction = 0.06
+max_position_pct = 0.33
+max_positions = 2
+stop_mult = 0.5
+target = 3.0
+max_hold_days = 10
+sit_out_risk_off = true
+universe = "no_leveraged"
+top_n = 1
+
+[[persona]]
+id = "manic-moe"
+name = "Manic Moe"
+bio = "Buys the first 7 on-deck breakouts, risks 15%, tight stops, no targets, max 9 at 33% each, trades every day."
+strategy = "on_deck"
+risk_fraction = 0.15
+max_position_pct = 0.33
+max_positions = 9
+stop_mult = 0.5
+target = "none"
+max_hold_days = "none"
+sit_out_risk_off = false
+universe = "all"
+top_n = 7
+
+[[persona]]
+id = "zippy-zack"
+name = "Zippy Zack"
+bio = "Buys the top 3 day picks, risks 5%, tight stops, takes 3R, max 1 at 60% each, sits out Risk-off days."
+strategy = "day"
+risk_fraction = 0.05
+max_position_pct = 0.6
+max_positions = 1
+stop_mult = 0.5
+target = 3.0
+max_hold_days = "none"
+sit_out_risk_off = true
+universe = "all"
+top_n = 3
+
+[[persona]]
+id = "solid-sadie"
+name = "Solid Sadie"
+bio = "Buys leveraged day plans, risks 1%, tight stops, takes 1R, max 6 at 100% each, sells after 10 days, trades every day."
+strategy = "leveraged_day"
+risk_fraction = 0.01
+max_position_pct = 1.0
+max_positions = 6
+stop_mult = 0.5
+target = 1.0
+max_hold_days = 10
+sit_out_risk_off = false
+universe = "all"
+top_n = 5
+
+[[persona]]
+id = "wild-winnie"
+name = "Wild Winnie"
+bio = "Buys the first 8 on-deck breakouts, risks 15%, loose stops, takes 3R, max 1 at 40% each, trades every day."
+strategy = "on_deck"
+risk_fraction = 0.15
+max_position_pct = 0.4
+max_positions = 1
+stop_mult = 1.5
+target = 3.0
+max_hold_days = "none"
+sit_out_risk_off = false
+universe = "all"
+top_n = 8
+
+[[persona]]
+id = "nimble-ned"
+name = "Nimble Ned"
+bio = "Buys the top 2 day picks, risks 4%, loose stops, takes 1.5R, max 2 at 33% each, sells after 20 days, sits out Risk-off days."
+strategy = "day"
+risk_fraction = 0.04
+max_position_pct = 0.33
+max_positions = 2
+stop_mult = 1.5
+target = 1.5
+max_hold_days = 20
+sit_out_risk_off = true
+universe = "all"
+top_n = 2
+
+[[persona]]
+id = "bold-bruno"
+name = "Bold Bruno"
+bio = "Buys the top 7 Best buys, risks 9%, the plan's stops, takes 3R, max 9 at 50% each, sells after 10 days, sits out Risk-off days."
+strategy = "best_top"
+risk_fraction = 0.09
+max_position_pct = 0.5
+max_positions = 9
+stop_mult = 1.0
+target = 3.0
+max_hold_days = 10
+sit_out_risk_off = true
+universe = "all"
+top_n = 7
+
+[[persona]]
+id = "trendy-ted"
+name = "Trendy Ted"
+bio = "Buys the top 1 trend picks, risks 0.75%, tight stops, the plan's targets, max 2 at 15% each, sells after 20 days, trades every day."
+strategy = "trend"
+risk_fraction = 0.0075
+max_position_pct = 0.15
+max_positions = 2
+stop_mult = 0.5
+target = "plan"
+max_hold_days = 20
+sit_out_risk_off = false
+universe = "all"
+top_n = 1
+
+[[persona]]
+id = "jumpy-jack"
+name = "Jumpy Jack"
+bio = "Buys the 1 most resilient names, risks 10%, loose stops, the plan's targets, max 1 at 75% each, sells after 10 days, trades every day."
+strategy = "resilience"
+risk_fraction = 0.1
+max_position_pct = 0.75
+max_positions = 1
+stop_mult = 1.5
+target = "plan"
+max_hold_days = 10
+sit_out_risk_off = false
+universe = "all"
+top_n = 1
+
+[[persona]]
+id = "zippy-zelda"
+name = "Zippy Zelda"
+bio = "Buys the top 5 trend picks (no leveraged funds), risks 5%, tight stops, takes 2R, max 2 at 15% each, sells after 5 days, sits out Risk-off days."
+strategy = "trend"
+risk_fraction = 0.05
+max_position_pct = 0.15
+max_positions = 2
+stop_mult = 0.5
+target = 2.0
+max_hold_days = 5
+sit_out_risk_off = true
+universe = "no_leveraged"
+top_n = 5
+
+[[persona]]
+id = "pushy-pete"
+name = "Pushy Pete"
+bio = "Buys the top 1 day picks (no leveraged funds), risks 7.5%, tight stops, takes 1.5R, max 3 at 10% each, sells after 5 days, trades every day."
+strategy = "day"
+risk_fraction = 0.075
+max_position_pct = 0.1
+max_positions = 3
+stop_mult = 0.5
+target = 1.5
+max_hold_days = 5
+sit_out_risk_off = false
+universe = "no_leveraged"
+top_n = 1
+
+[[persona]]
+id = "hasty-hattie"
+name = "Hasty Hattie"
+bio = "Buys the 3 most resilient names, risks 6%, the plan's stops, no targets, max 5 at 40% each, sells after 10 days, sits out Risk-off days."
+strategy = "resilience"
+risk_fraction = 0.06
+max_position_pct = 0.4
+max_positions = 5
+stop_mult = 1.0
+target = "none"
+max_hold_days = 10
+sit_out_risk_off = true
+universe = "all"
+top_n = 3
+
+[[persona]]
+id = "hasty-hugo"
+name = "Hasty Hugo"
+bio = "Buys leveraged day plans + the top 2 dip buys, risks 5%, tight stops, no targets, max 8 at 100% each, sells after 5 days, trades every day."
+strategy = "mixed"
+mix = ["leveraged_day", "dip"]
+risk_fraction = 0.05
+max_position_pct = 1.0
+max_positions = 8
+stop_mult = 0.5
+target = "none"
+max_hold_days = 5
+sit_out_risk_off = false
+universe = "all"
+top_n = 2
+
+[[persona]]
+id = "dapper-dot"
+name = "Dapper Dot"
+bio = "Buys the top 5 Best buys in tech only, risks 3%, loose stops, takes 2R, max 3 at 40% each, sells after 5 days, sits out Risk-off days."
+strategy = "best_top"
+risk_fraction = 0.03
+max_position_pct = 0.4
+max_positions = 3
+stop_mult = 1.5
+target = 2.0
+max_hold_days = 5
+sit_out_risk_off = true
+universe = "tech"
+top_n = 5
+
+[[persona]]
+id = "quick-quinn"
+name = "Quick Quinn"
+bio = "Buys the top 3 day picks in tech only, risks 1.5%, loose stops, takes 1.5R, max 2 at 40% each, sells after 20 days, trades every day."
+strategy = "day"
+risk_fraction = 0.015
+max_position_pct = 0.4
+max_positions = 2
+stop_mult = 1.5
+target = 1.5
+max_hold_days = 20
+sit_out_risk_off = false
+universe = "tech"
+top_n = 3
+
+[[persona]]
+id = "waiting-winnie"
+name = "Waiting Winnie"
+bio = "Buys the first 4 on-deck breakouts in tech only, risks 0.5%, the plan's stops, takes 2R, max 6 at 60% each, sells after 5 days, trades every day."
+strategy = "on_deck"
+risk_fraction = 0.005
+max_position_pct = 0.6
+max_positions = 6
+stop_mult = 1.0
+target = 2.0
+max_hold_days = 5
+sit_out_risk_off = false
+universe = "tech"
+top_n = 4
+
+[[persona]]
+id = "measured-milo"
+name = "Measured Milo"
+bio = "Buys the 8 cheapest names in tech only, risks 1.5%, tight stops, takes 1R, max 2 at 10% each, trades every day."
+strategy = "value"
+risk_fraction = 0.015
+max_position_pct = 0.1
+max_positions = 2
+stop_mult = 0.5
+target = 1.0
+max_hold_days = "none"
+sit_out_risk_off = false
+universe = "tech"
+top_n = 8
+
+[[persona]]
+id = "balanced-bruno"
+name = "Balanced Bruno"
+bio = "Buys the 1 most resilient names + the top 1 dip buys, risks 2.5%, the plan's stops, takes 1R, max 6 at 40% each, sits out Risk-off days."
+strategy = "mixed"
+mix = ["resilience", "dip"]
+risk_fraction = 0.025
+max_position_pct = 0.4
+max_positions = 6
+stop_mult = 1.0
+target = 1.0
+max_hold_days = "none"
+sit_out_risk_off = true
+universe = "all"
+top_n = 1
+
+[[persona]]
+id = "gentle-gabe"
+name = "Gentle Gabe"
+bio = "Buys the top 1 day picks, risks 0.75%, the plan's stops, takes 1.5R, max 5 at 10% each, sells after 5 days, trades every day."
+strategy = "day"
+risk_fraction = 0.0075
+max_position_pct = 0.1
+max_positions = 5
+stop_mult = 1.0
+target = 1.5
+max_hold_days = 5
+sit_out_risk_off = false
+universe = "all"
+top_n = 1
+
+[[persona]]
+id = "dapper-dina"
+name = "Dapper Dina"
+bio = "Buys the top 7 Best buys, risks 1.5%, the plan's stops, takes 2R, max 3 at 15% each, trades every day."
+strategy = "best_top"
+risk_fraction = 0.015
+max_position_pct = 0.15
+max_positions = 3
+stop_mult = 1.0
+target = 2.0
+max_hold_days = "none"
+sit_out_risk_off = false
+universe = "all"
+top_n = 7
+
+[[persona]]
+id = "bold-bea"
+name = "Bold Bea"
+bio = "Buys the top 7 dip buys + the top 7 Best buys (no leveraged funds), risks 10%, loose stops, takes 3R, max 6 at 100% each, sells after 5 days, sits out Risk-off days."
+strategy = "mixed"
+mix = ["dip", "best_top"]
+risk_fraction = 0.1
+max_position_pct = 1.0
+max_positions = 6
+stop_mult = 1.5
+target = 3.0
+max_hold_days = 5
+sit_out_risk_off = true
+universe = "no_leveraged"
+top_n = 7
+
+[[persona]]
+id = "clever-cass"
+name = "Clever Cass"
+bio = "Buys the first 1 on-deck breakouts, risks 3%, tight stops, takes 2R, max 8 at 33% each, sits out Risk-off days."
+strategy = "on_deck"
+risk_fraction = 0.03
+max_position_pct = 0.33
+max_positions = 8
+stop_mult = 0.5
+target = 2.0
+max_hold_days = "none"
+sit_out_risk_off = true
+universe = "all"
+top_n = 1
+
+[[persona]]
+id = "restless-ray"
+name = "Restless Ray"
+bio = "Buys the top 3 Best buys, risks 2%, loose stops, takes 3R, max 10 at 50% each, sells after 10 days, sits out Risk-off days."
+strategy = "best_top"
+risk_fraction = 0.02
+max_position_pct = 0.5
+max_positions = 10
+stop_mult = 1.5
+target = 3.0
+max_hold_days = 10
+sit_out_risk_off = true
+universe = "all"
+top_n = 3
+
+[[persona]]
+id = "waiting-wendy"
+name = "Waiting Wendy"
+bio = "Buys the first 2 on-deck breakouts, risks 2%, the plan's stops, takes 1R, max 4 at 75% each, sells after 10 days, sits out Risk-off days."
+strategy = "on_deck"
+risk_fraction = 0.02
+max_position_pct = 0.75
+max_positions = 4
+stop_mult = 1.0
+target = 1.0
+max_hold_days = 10
+sit_out_risk_off = true
+universe = "all"
+top_n = 2
+
+[[persona]]
+id = "brash-bruno"
+name = "Brash Bruno"
+bio = "Buys the top 7 Best buys, risks 7.5%, the plan's stops, takes 2R, max 6 at 20% each, sits out Risk-off days."
+strategy = "best_top"
+risk_fraction = 0.075
+max_position_pct = 0.2
+max_positions = 6
+stop_mult = 1.0
+target = 2.0
+max_hold_days = "none"
+sit_out_risk_off = true
+universe = "all"
+top_n = 7
+
+[[persona]]
+id = "humble-hank"
+name = "Humble Hank"
+bio = "Buys the top 2 dip buys (no leveraged funds), risks 0.75%, the plan's stops, takes 2R, max 2 at 40% each, sells after 20 days, sits out Risk-off days."
+strategy = "dip"
+risk_fraction = 0.0075
+max_position_pct = 0.4
+max_positions = 2
+stop_mult = 1.0
+target = 2.0
+max_hold_days = 20
+sit_out_risk_off = true
+universe = "no_leveraged"
+top_n = 2
+
+[[persona]]
+id = "hotshot-hank"
+name = "Hotshot Hank"
+bio = "Buys the top 1 day picks (no leveraged funds), risks 12%, tight stops, takes 1.5R, max 8 at 25% each, trades every day."
+strategy = "day"
+risk_fraction = 0.12
+max_position_pct = 0.25
+max_positions = 8
+stop_mult = 0.5
+target = 1.5
+max_hold_days = "none"
+sit_out_risk_off = false
+universe = "no_leveraged"
+top_n = 1
+
+[[persona]]
+id = "dapper-dora"
+name = "Dapper Dora"
+bio = "Buys the first 2 on-deck breakouts, risks 1.5%, the plan's stops, takes 1.5R, max 10 at 25% each, trades every day."
+strategy = "on_deck"
+risk_fraction = 0.015
+max_position_pct = 0.25
+max_positions = 10
+stop_mult = 1.0
+target = 1.5
+max_hold_days = "none"
+sit_out_risk_off = false
+universe = "all"
+top_n = 2
+
+[[persona]]
+id = "crazy-cleo"
+name = "Crazy Cleo"
+bio = "Buys the 3 most resilient names, risks 15%, loose stops, takes 2R, max 7 at 20% each, sells after 20 days, trades every day."
+strategy = "resilience"
+risk_fraction = 0.15
+max_position_pct = 0.2
+max_positions = 7
+stop_mult = 1.5
+target = 2.0
+max_hold_days = 20
+sit_out_risk_off = false
+universe = "all"
+top_n = 3
+
+[[persona]]
+id = "calm-cliff"
+name = "Calm Cliff"
+bio = "Buys leveraged day plans, risks 0.75%, loose stops, takes 2R, max 2 at 33% each, sells after 5 days, trades every day."
+strategy = "leveraged_day"
+risk_fraction = 0.0075
+max_position_pct = 0.33
+max_positions = 2
+stop_mult = 1.5
+target = 2.0
+max_hold_days = 5
+sit_out_risk_off = false
+universe = "all"
+top_n = 3
+
+[[persona]]
+id = "frantic-finn"
+name = "Frantic Finn"
+bio = "Buys the 3 cheapest names in tech only, risks 15%, the plan's stops, no targets, max 3 at 20% each, sells after 10 days, trades every day."
+strategy = "value"
+risk_fraction = 0.15
+max_position_pct = 0.2
+max_positions = 3
+stop_mult = 1.0
+target = "none"
+max_hold_days = 10
+sit_out_risk_off = false
+universe = "tech"
+top_n = 3

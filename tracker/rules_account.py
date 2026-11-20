@@ -427,15 +427,17 @@ def _dip_order(conn: Connection, now: datetime, meta: dict, symbol: str, today: 
 
 
 def trail_stops(
-    conn: Connection, now: datetime, meta: dict, session: date, close_on: Callable[[str, date], float | None]
+    conn: Connection, now: datetime, meta: dict, session: date, close_on: Callable[[str, date], float | None],
+    account: str = ACCOUNT,
 ) -> None:
-    """Raise each Rules trend stop once the session has closed (A11); Claude's positions never trail.
+    """Raise each Rules trend stop once the session has closed (A11); Claude's positions never trail. A Traders
+    persona's trend stops trail by the same rule (`account`).
 
     A position trails only when its close, 50-day and ATR are all known and the close is above the 50-day; the
     new stop is the lower of the 50-day less half an ATR and the close less one ATR, and a stop never moves down.
     """
     trend = meta.get("trend")
-    for position in open_positions(conn, ACCOUNT):
+    for position in open_positions(conn, account):
         if position["style"] != "trend":
             continue
         row = _row(trend, position["symbol"])

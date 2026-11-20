@@ -1,0 +1,447 @@
+"""The Traders: 100 rule-based personas (tracker.personas), each trading its own $100,000 account, after the Rules
+and Claude accounts on every cycle of the market loop. No Claude anywhere: plain Python on the snapshot's plans.
+
+Each persona is an account named "persona:<id>" in accounts.db and goes through the same engine as the Rules
+account (tracker.accounts: sizing, fills, slippage, decision logs) with its own risk, position cap and limit on
+open positions. The shared rules hold: long only, cash only, regular-session fills only, never backfilling, and
+day positions always sold before the close. A persona starts with $100,000 the first trading-day cycle that sees
+it, so one added to personas.toml later starts then.
+
+One cycle, for each persona in its own transaction (one commit each):
+- start it if it is new; close a day position whose end-of-day exit was missed; expire earlier orders
+- with fresh regular-session bars: turn its armed close-above orders into market orders (or cancel them when it
+  sits out a Risk-off day), expire day buys on the last bar, the fill pass, new orders from 7:00 AM to 12:00 PM PT
+  (an hour before an early close), the end-of-day exit on the last bar and its time stops
+- once after the close: settle today's orders, trail its trend stops the Rules way
+- an equity point whenever the fills or the after-the-close step ran
+After the close the day's leaderboard ranks are kept (trader_ranks), once per session, for the rank movement.
+
+A persona's order uses the plan's levels with its modifiers on top: the stop's distance × stop_mult, the target
+from the plan, none, or a multiple of the risk, its risk fraction, position cap and maximum positions, its
+universe, and no new buys on Risk-off days when it sits them out. Each order's decision log names the persona and
+the rule that picked the ticker.
+"""
+
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import date, datetime
+from sqlite3 import Connection, Row
+
+from tracker import rules_account
+from tracker.accounts import (
+    PERSONA_PREFIX,
+    batch,
+    equity_of,
+    get_note,
+    live_orders,
+    open_positions,
+    place_order,
+    process_fills,
+    record_equity,
+    session_orders,
+    set_note,
+    set_order_status,
+    start_account,
+)
+from tracker.config import (
+    ACCOUNT_START_CASH,
+    DIP_ENTRY_FACTOR,
+    DIP_TIME_STOP_DAYS,
+    MARKET_BENCHMARK,
+    RULES_DAY_ORDERS_FROM_ET,
+)
+from tracker.market import ET, is_trading_day, last_regular_bar_start, regular_close
+from tracker.personas import LEVERAGED_DAY, STRATEGY_LABELS, TECH, Persona, load_personas, pct_words
+from tracker.plans import money
+from tracker.simulate import (
+    MarketView,
+    _close_missed_day_exits,
+    _day_exits,
+    _day_orders_until,
+    _expire_day_buys,
+    _expire_earlier_orders,
+    _settle_orders,
+    _time_stops,
+)
+
+log = logging.getLogger(__name__)
+
+CLOSE_DONE_NOTE = "traders_close_done"  # the ET date whose after-the-close step the personas have run
+RISK_OFF = "Risk-off"
+SIT_OUT_CANCEL = "cancelled: this trader sits out Risk-off days"
+ARMED_TO_MARKET = "closed above the trigger at the last close; fill = first regular bar seen"
+STYLE_WORDS = {"day": "Day-trade plan", "trend": "Trend plan", "dip": "Dip-buy plan"}
+
+
+
+@dataclass(frozen=True)
+class Candidate:
+    symbol: str
+    plan: dict  # the plan as the snapshot stores it
+    why: str  # how the rule picked it: "trend pick #2 of the top 3"
+    score: float | None = None  # the day row's in-play score, for a day plan's context line
+
+
+# --- Picking tickers: one function per strategy -------------------------------------------------
+
+
+def _ok(raw, *, fresh: bool = False) -> bool:
+    """A plan that may be traded: status ok, with levels; with `fresh`, not stale either (day and dip plans)."""
+    if not isinstance(raw, dict) or raw.get("status") != "ok":
+        return False
+    if fresh and raw.get("stale"):
+        return False
+    entry, stop = raw.get("entry"), raw.get("stop")
+    return rules_account._positive(entry) is not None and rules_account._positive(stop) is not None and stop < entry
+
+
+def _component(row: dict, key: str) -> float | None:
+    for part in (row.get("best") or {}).get("components") or []:
+        if part.get("key") == key:
+            return rules_account._finite(part.get("score"))
+    return None
+
+
+def _day_score(meta: dict, symbol: str) -> float | None:
+    return rules_account._finite(rules_account._row(meta.get("day"), symbol).get("score"))
+
+
+def _listed(meta: dict, key: str, plans: str, n: int, words: str, *, fresh: bool = False) -> list[Candidate]:
+    """The first `n` symbols of a snapshot list whose plan may be traded."""
+    picked = []
+    for i, symbol in enumerate((meta.get(key) or [])[:n], start=1):
+        raw = (meta.get(plans) or {}).get(symbol)
+        if _ok(raw, fresh=fresh):
+            picked.append(Candidate(symbol, raw, f"{words} #{i} of the top {n}", _day_score(meta, symbol)))
+    return picked
+
+
+def _ranked(meta: dict, n: int, score: Callable[[dict], float | None], words: str) -> list[Candidate]:
+    """The top `n` trend rows by `score` (ties keep the snapshot's order), each with its trend plan when ok."""
+    scored = [(row["symbol"], value) for row in meta.get("trend") or [] if (value := score(row)) is not None]
+    scored.sort(key=lambda item: -item[1])
+    picked = []
+    for i, (symbol, value) in enumerate(scored[:n], start=1):
+        raw = (meta.get("trend_plans") or {}).get(symbol)
+        if _ok(raw):
+            picked.append(Candidate(symbol, raw, f"{words} {value:.0f}, #{i} of the top {n}"))
+    return picked
+
+
+def pick(meta: dict, strategy: str, n: int) -> list[Candidate]:
+    """What a strategy would buy now from the snapshot, best first, before the persona's universe and limits."""
+    if strategy == "trend":
+        return _listed(meta, "trend_picks", "trend_plans", n, "trend pick")
+    if strategy == "on_deck":
+        return [c for c in _listed(meta, "on_deck", "trend_plans", n, "on-deck name") if c.plan.get("kind") == "on_deck"]
+    if strategy == "day":
+        return _listed(meta, "day_picks", "day_plans", n, "day pick", fresh=True)
+    if strategy == "dip":
+        return _listed(meta, "dip_picks", "dip_plans", n, "dip buy", fresh=True)
+    if strategy == "best_top":
+        return _ranked(meta, n, lambda row: rules_account._finite((row.get("best") or {}).get("total")),
+                       "Best buys score")
+    if strategy == "value":
+        return _ranked(meta, n, lambda row: _component(row, "value"), "value score")
+    if strategy == "resilience":
+        return _ranked(meta, n, lambda row: _component(row, "resilience"), "resilience score")
+    if strategy == "leveraged_day":
+        plans = meta.get("day_plans") or {}
+        picked = [s for s in LEVERAGED_DAY if _ok(plans.get(s), fresh=True)][:n]
+        return [Candidate(s, plans[s], "leveraged day plan", _day_score(meta, s)) for s in picked]
+    raise ValueError(f"unknown strategy {strategy!r}")
+
+
+def leveraged(meta: dict) -> set[str]:
+    """The leveraged funds: the snapshot's trend rows marked leveraged, and the three the strategy names."""
+    return {row["symbol"] for row in meta.get("trend") or [] if row.get("status") == "leveraged"} | set(LEVERAGED_DAY)
+
+
+def in_universe(persona: Persona, symbol: str, levered: set[str]) -> bool:
+    if persona.universe == "no_leveraged":
+        return symbol not in levered
+    if persona.universe == "tech":
+        return symbol in TECH
+    if persona.universe == "leveraged_only":
+        return symbol in levered
+    return True
+
+
+# --- Levels: the plan's, with the persona's modifiers ----------------------------------------------
+
+
+@dataclass(frozen=True)
+class Levels:
+    entry: float  # the plan's entry: the reference the stop distance and an R target are measured from
+    stop: float
+    target: float | None
+    stop_line: str
+    target_line: str
+
+
+def levels(persona: Persona, plan: dict) -> Levels | None:
+    """The persona's stop and target on a plan; None when the stop would not be a price below the entry."""
+    entry, plan_stop = float(plan["entry"]), float(plan["stop"])
+    distance = entry - plan_stop
+    stop = round(entry - persona.stop_mult * distance, 2)
+    if not 0 < stop < entry:
+        return None
+    if persona.stop_mult == 1:
+        stop_line = f"the plan's stop {money(plan_stop)}"
+    else:
+        stop_line = (
+            f"the entry {money(entry)} − {persona.stop_mult:g} × the plan's stop distance {money(distance)} "
+            f"(plan stop {money(plan_stop)})"
+        )
+    plan_target = rules_account._positive(plan.get("target"))
+    if persona.target == "plan":
+        target = plan_target
+        target_line = "the plan's target" if target is not None else ""
+    elif persona.target == "none":
+        target, target_line = None, ""
+    else:
+        target = round(entry + persona.target * (entry - stop), 2)
+        target_line = f"the entry + {persona.target:g}R = {money(entry)} + {persona.target:g} × {money(entry - stop)}"
+    return Levels(entry, stop, target, stop_line, target_line)
+
+
+def _modifiers_line(p: Persona, lv: Levels, plan: dict) -> str:
+    if p.target == "plan":
+        target = "the plan's target" if lv.target is not None else "no target (the plan has none)"
+    elif p.target == "none":
+        target = "no target"
+    else:
+        target = f"target {p.target:g}R"
+    return (
+        f"{p.name}'s modifiers: risk {pct_words(p.risk_fraction)} · stop {p.stop_mult:g}× the plan's distance "
+        f"({money(plan['stop'])} → {money(lv.stop)}) · {target} · at most {pct_words(p.max_position_pct)} of "
+        f"equity in one position · at most {p.max_positions} positions"
+    )
+
+
+# --- One persona's cycle -------------------------------------------------------------------------
+
+
+@dataclass
+class Cycle:
+    """What every persona sees this cycle, worked out once."""
+
+    now: datetime
+    meta: dict
+    market: MarketView
+    today: date
+    fills: bool  # fresh regular-session bars: fills, orders and exits may run
+    window: bool  # new orders may be placed
+    last_bar: bool  # the session's last regular bar
+    settle: bool  # the once-a-day after-the-close step is due
+    risk_off: bool
+    levered: set[str]
+    picks: dict  # (strategy, n) → candidates
+
+    def candidates(self, strategy: str, n: int) -> list[Candidate]:
+        key = (strategy, n)
+        if key not in self.picks:
+            self.picks[key] = pick(self.meta, strategy, n)
+        return self.picks[key]
+
+
+def _hold_days(persona: Persona) -> Callable[[Row], int | None]:
+    """The persona's time stop: its max_hold_days, else the dip plan's 10 days on a dip position; never on a day
+    position, which the end-of-day exit sells."""
+    def days(position: Row) -> int | None:
+        if position["style"] == "day":
+            return None
+        if persona.max_hold_days is not None:
+            return persona.max_hold_days
+        return DIP_TIME_STOP_DAYS if position["style"] == "dip" else None
+
+    return days
+
+
+def _armed(conn: Connection, p: Persona, c: Cycle) -> None:
+    """Armed close-above orders for today become market orders, or are cancelled while it sits out Risk-off."""
+    for order in live_orders(conn, p.account):
+        if order["status"] != "armed" or order["session_date"] != c.today.isoformat():
+            continue
+        if p.sit_out_risk_off and c.risk_off:
+            set_order_status(conn, order["id"], "cancelled", SIT_OUT_CANCEL, c.now)
+        else:
+            set_order_status(conn, order["id"], "open", ARMED_TO_MARKET, c.now, step=2, type="market")
+
+
+def _where(plan: dict) -> str:
+    """Where the order's level came from, as the Rules account says it (step 2 at the fill)."""
+    obj = rules_account._plan(plan)
+    try:
+        if obj.style == "day":
+            return rules_account._day_where(obj)
+        if obj.style == "trend":
+            return rules_account._trend_where(obj)
+        return f"trigger = today's high {money(obj.inputs['day_high'])} × {DIP_ENTRY_FACTOR:g}"
+    except (KeyError, TypeError, ValueError):
+        return f"{obj.order} order at the plan's entry {money(obj.entry)}"
+
+
+def place_orders(conn: Connection, p: Persona, c: Cycle) -> int:
+    """New buy orders by the persona's rules; returns how many it placed.
+
+    Each ticker is ordered at most once per session, never while held or with a live order, never outside its
+    universe, and never beyond its maximum positions (held plus live buys). Nothing on a Risk-off day when it
+    sits those out.
+    """
+    if p.sit_out_risk_off and c.risk_off:
+        return 0
+    held = open_positions(conn, p.account)
+    live = live_orders(conn, p.account)
+    taken = {row["symbol"] for row in held} | {row["symbol"] for row in live}
+    taken |= {row["symbol"] for row in session_orders(conn, p.account, c.today) if row["side"] == "buy"}
+    slots = p.max_positions - len(held) - sum(row["side"] == "buy" for row in live)
+    placed = 0
+    for strategy in p.strategies:
+        for candidate in c.candidates(strategy, p.top_n):
+            if slots <= 0:
+                return placed
+            if candidate.symbol in taken or not in_universe(p, candidate.symbol, c.levered):
+                continue
+            try:
+                ok = _order(conn, p, c, strategy, candidate)
+            except Exception:
+                log.exception("%s: no order for %s", p.account, candidate.symbol)
+                ok = False
+            if ok:
+                taken.add(candidate.symbol)
+                slots -= 1
+                placed += 1
+    return placed
+
+
+def _order(conn: Connection, p: Persona, c: Cycle, strategy: str, candidate: Candidate) -> bool:
+    plan = candidate.plan
+    lv = levels(p, plan)
+    if lv is None:
+        return False
+    style, order = plan["style"], plan.get("order")
+    if style == "dip":
+        order = "trigger"
+    market = order == "market"
+    cap = rules_account._positive((plan.get("inputs") or {}).get("cap")) if market else None
+    why = [
+        f"{p.name} ({p.id}), {STRATEGY_LABELS[strategy]} rule: {candidate.why}",
+        f"{STYLE_WORDS.get(style, 'Plan')}, {plan.get('headline', '')}",
+        rules_account._context_line(c.meta, candidate.symbol, candidate.score if style == "day" else None),
+        _modifiers_line(p, lv, plan),
+    ]
+    place_order(
+        conn,
+        p.account,
+        symbol=candidate.symbol,
+        side="buy",
+        style=style,
+        type=order,
+        price=None if market else lv.entry,
+        stop=lv.stop,
+        target=lv.target,
+        expires="today",
+        session_date=c.today,
+        reason=f"{p.name} · {STRATEGY_LABELS[strategy]}: {plan.get('rule', '')}",
+        source=p.account,
+        why=why,
+        where=[_where(plan)],
+        now=c.now,
+        cap=cap if market and style == "trend" else None,
+        risk_fraction=p.risk_fraction,
+        levels=[lv.stop_line, lv.target_line],
+    )
+    return True
+
+
+def _start(conn: Connection, p: Persona, c: Cycle) -> bool:
+    """Start the persona's account on a trading day (or update its limits); False while it hasn't started."""
+    exists = conn.execute("SELECT 1 FROM accounts WHERE name = ?", (p.account,)).fetchone() is not None
+    if not exists and not is_trading_day(c.today):
+        return False
+    start_account(
+        conn, p.account, c.now, c.market.prices.get(MARKET_BENCHMARK),
+        position_cap=p.max_position_pct, max_positions=p.max_positions,
+    )
+    return True
+
+
+def persona_cycle(conn: Connection, p: Persona, c: Cycle) -> None:
+    """One persona's turn, in the order the module docstring gives."""
+    if not _start(conn, p, c):
+        return
+    account, clock = p.account, c.now.astimezone(ET).time()
+    _close_missed_day_exits(conn, c.now, c.market, account)
+    _expire_earlier_orders(conn, c.now, c.today, account)
+    if c.fills:
+        _armed(conn, p, c)
+        if c.last_bar:
+            _expire_day_buys(conn, c.now, account)
+        process_fills(conn, c.now, c.market.bars, c.market.prices, account)
+        if c.window:
+            place_orders(conn, p, c)
+        if c.last_bar:
+            _day_exits(conn, c.now, c.market.bars, account)
+        _time_stops(conn, c.now, c.market.bars, c.today, clock, account, _hold_days(p))
+    if c.settle:
+        _settle_orders(conn, c.now, c.today, c.market, account)
+        rules_account.trail_stops(conn, c.now, c.meta, c.today, c.market.close_on, account=account)
+    if c.fills or c.settle:
+        record_equity(conn, c.now, c.market.prices, (account,))
+
+
+def make_cycle(conn: Connection, now: datetime, meta: dict, market: MarketView) -> Cycle:
+    et = now.astimezone(ET)
+    today, clock = et.date(), et.time()
+    trading = is_trading_day(today)
+    return Cycle(
+        now=now,
+        meta=meta,
+        market=market,
+        today=today,
+        fills=bool(market.bars),
+        window=trading and RULES_DAY_ORDERS_FROM_ET <= clock < _day_orders_until(today),
+        last_bar=trading and clock >= last_regular_bar_start(today),
+        settle=trading and clock >= regular_close(today) and get_note(conn, CLOSE_DONE_NOTE) != today.isoformat(),
+        risk_off=(meta.get("mood") or {}).get("mood") == RISK_OFF,
+        levered=leveraged(meta),
+        picks={},
+    )
+
+
+def run(
+    conn: Connection, now: datetime, meta: dict, market: MarketView, personas: list[Persona] | None = None
+) -> None:
+    """Every persona's cycle, each in its own transaction; one that raises is rolled back and logged, and the
+    rest carry on. After the close, the day's ranks are kept once."""
+    if personas is None:
+        personas, errors = load_personas()
+        for error in errors:
+            log.debug("personas.toml: %s", error)
+    if not personas:
+        return
+    c = make_cycle(conn, now, meta, market)
+    for persona in personas:
+        try:
+            with batch(conn):
+                persona_cycle(conn, persona, c)
+        except Exception:
+            log.exception("%s: this cycle was rolled back", persona.account)
+    if c.settle:
+        with batch(conn):
+            record_ranks(conn, c.today, market.prices)
+            set_note(conn, CLOSE_DONE_NOTE, c.today.isoformat())
+
+
+def record_ranks(conn: Connection, session: date, prices: dict) -> None:
+    """Every started persona's rank by return since its start, at this session's close (once per session)."""
+    names = [row["name"] for row in conn.execute("SELECT name FROM accounts WHERE name LIKE ?", (f"{PERSONA_PREFIX}%",))]
+    returns = sorted(((equity_of(conn, name, prices) / ACCOUNT_START_CASH - 1, name) for name in names),
+                     key=lambda item: (-item[0], item[1]))
+    with conn:
+        conn.executemany(
+            "INSERT OR REPLACE INTO trader_ranks (session, account, rank, total_return) VALUES (?, ?, ?, ?)",
+            [(session.isoformat(), name, rank, ret) for rank, (ret, name) in enumerate(returns, start=1)],
+        )

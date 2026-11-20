@@ -12,7 +12,8 @@ rebuilt. Steps follow A11: 1 why this trade, 2 why this price, 3 why this many s
 import json
 import math
 import sqlite3
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -44,6 +45,7 @@ from tracker.market import (
 from tracker.plans import money
 
 ACCOUNTS = ("rules", "claude")
+PERSONA_PREFIX = "persona:"  # a Traders persona's account: "persona:<id>", beside the two above
 DB_FILE = "accounts.db"
 LABELS = {"rules": "Rules", "claude": "Claude"}
 SIDES = ("buy", "sell")
@@ -71,7 +73,9 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS accounts (
     name TEXT PRIMARY KEY,
     cash REAL NOT NULL,
-    started_at TEXT NOT NULL
+    started_at TEXT NOT NULL,
+    position_cap REAL,                       -- the most of equity one position may take; NULL: ACCOUNT_POSITION_CAP
+    max_positions INTEGER                    -- open positions at most, day ones included; NULL: the shared limits
 );
 CREATE TABLE IF NOT EXISTS orders (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -129,6 +133,16 @@ CREATE TABLE IF NOT EXISTS equity (
     qqq REAL
 );
 CREATE INDEX IF NOT EXISTS equity_by_time ON equity (ts);
+CREATE INDEX IF NOT EXISTS equity_by_account ON equity (account, ts);
+CREATE INDEX IF NOT EXISTS positions_by_account ON positions (account, status);
+CREATE INDEX IF NOT EXISTS orders_by_account ON orders (account, status);
+CREATE TABLE IF NOT EXISTS trader_ranks (  -- the Traders leaderboard at each session's close (tracker.traders)
+    session TEXT NOT NULL,
+    account TEXT NOT NULL,
+    rank INTEGER NOT NULL,                   -- 1 = the best return since its start
+    total_return REAL NOT NULL,
+    PRIMARY KEY (session, account)
+);
 CREATE TABLE IF NOT EXISTS notes (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -159,6 +173,7 @@ class Sizing:
     dollars_at_risk: float
     pct_at_risk: float
     risk_fraction: float = ACCOUNT_RISK_FRACTION
+    position_cap: float = ACCOUNT_POSITION_CAP
 
 
 # --- Small helpers ----------------------------------------------------------------
@@ -234,22 +249,65 @@ def _db_path(path: Path | None) -> Path:
     return Path(path) if path is not None else paths().data / DB_FILE
 
 
+# Columns added after the first version: a database from before gains each one, NULL or [] on its existing rows.
+_ADDED_COLUMNS = (
+    ("orders", "risk_fraction", "REAL"),
+    ("orders", "levels_lines", "TEXT NOT NULL DEFAULT '[]'"),
+    ("accounts", "position_cap", "REAL"),
+    ("accounts", "max_positions", "INTEGER"),
+)
+
+
+class BatchingConnection(sqlite3.Connection):
+    """The writer's connection. Inside `batch(conn)` the engine's own `with conn:` blocks join the batch's one
+    transaction instead of each committing, so many small changes cost one commit."""
+
+    batch_depth = 0
+
+    def __exit__(self, exc_type, exc, tb):
+        if self.batch_depth:
+            return False  # the batch commits or rolls back
+        return super().__exit__(exc_type, exc, tb)
+
+
+@contextmanager
+def batch(conn: sqlite3.Connection) -> Iterator[None]:
+    """One transaction for everything the block does: committed at the end, rolled back whole when it raises.
+
+    Nested batches join the outermost. On a connection that isn't a BatchingConnection it is a plain `with conn:`.
+    """
+    if not isinstance(conn, BatchingConnection):
+        with conn:
+            yield
+        return
+    conn.batch_depth += 1
+    try:
+        yield
+    except BaseException:
+        conn.batch_depth -= 1
+        if not conn.batch_depth:
+            conn.rollback()
+        raise
+    conn.batch_depth -= 1
+    if not conn.batch_depth:
+        conn.commit()
+
+
 def connect(path: Path | None = None) -> sqlite3.Connection:
     """The writer's (the loop's) connection: creates the file and tables if needed, in WAL mode; rows are Rows.
 
-    A database from before the orders table had `risk_fraction` or `levels_lines` gains the column: NULL and
-    [] on its existing rows.
+    A database from an earlier version gains the columns added since (_ADDED_COLUMNS).
     """
-    conn = sqlite3.connect(_db_path(path))
+    conn = sqlite3.connect(_db_path(path), factory=BatchingConnection)
     try:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
-        columns = {row["name"] for row in conn.execute("PRAGMA table_info(orders)")}
-        for column, definition in (("risk_fraction", "REAL"), ("levels_lines", "TEXT NOT NULL DEFAULT '[]'")):
+        for table, column, definition in _ADDED_COLUMNS:
+            columns = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
             if column not in columns:
                 with conn:
-                    conn.execute(f"ALTER TABLE orders ADD COLUMN {column} {definition}")
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
     except Exception:
         conn.close()
         raise
@@ -264,6 +322,25 @@ def connect_readonly(path: Path | None = None) -> sqlite3.Connection | None:
     conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+def is_account(name) -> bool:
+    """One of the two accounts, or a persona's ("persona:<id>")."""
+    if not isinstance(name, str):
+        return False
+    return name in ACCOUNTS or (name.startswith(PERSONA_PREFIX) and len(name) > len(PERSONA_PREFIX))
+
+
+def _scope(account: str | Iterable[str] | None) -> tuple[str, list[str]]:
+    """The SQL test and parameters for "these accounts": None is the two accounts (never the personas), a name
+    one account, and a list of names those accounts."""
+    names = list(ACCOUNTS) if account is None else [account] if isinstance(account, str) else list(account)
+    if not names:
+        return "0", []
+    return f"account IN ({', '.join('?' * len(names))})", names
+
+
+_IN_ACCOUNTS = f"IN ({', '.join('?' * len(ACCOUNTS))})"
 
 
 def _account(conn: sqlite3.Connection, account: str) -> sqlite3.Row | None:
@@ -283,7 +360,7 @@ def _add_cash(conn: sqlite3.Connection, account: str, amount: float) -> None:
 
 def ensure_started(conn: sqlite3.Connection, now: datetime) -> bool:
     """Create both accounts with ACCOUNT_START_CASH on a trading day; True once they exist."""
-    count = conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
+    count = conn.execute(f"SELECT COUNT(*) FROM accounts WHERE name {_IN_ACCOUNTS}", ACCOUNTS).fetchone()[0]
     if count >= len(ACCOUNTS):
         return True
     if not is_trading_day(now.astimezone(ET).date()):
@@ -306,7 +383,8 @@ def start_at_close(conn: sqlite3.Connection, day: date, qqq_close: float) -> dat
     _require(is_trading_day(day), f"{day} is not a trading day")
     qqq = _number(qqq_close)
     _require(qqq is not None, "QQQ's close must be a price")
-    _require(conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] == 0, "the accounts have already started")
+    started = conn.execute(f"SELECT COUNT(*) FROM accounts WHERE name {_IN_ACCOUNTS}", ACCOUNTS).fetchone()[0]
+    _require(started == 0, "the accounts have already started")
     at = datetime.combine(day, regular_close(day), tzinfo=ET)
     with conn:
         conn.executemany(
@@ -322,8 +400,49 @@ def start_at_close(conn: sqlite3.Connection, day: date, qqq_close: float) -> dat
 
 def started_on(conn: sqlite3.Connection) -> date | None:
     """The ET date the accounts started, or None before they exist."""
-    value = conn.execute("SELECT MIN(started_at) FROM accounts").fetchone()[0]
+    value = conn.execute(f"SELECT MIN(started_at) FROM accounts WHERE name {_IN_ACCOUNTS}", ACCOUNTS).fetchone()[0]
     return None if value is None else datetime.fromisoformat(value).astimezone(ET).date()
+
+
+def start_account(
+    conn: sqlite3.Connection, account: str, now: datetime, qqq: float | None, *, position_cap: float, max_positions: int
+) -> bool:
+    """Start a persona's account with ACCOUNT_START_CASH at `now`, with an opening equity point beside QQQ's price
+    (its benchmark baseline), or bring an existing one's limits up to date. True when it was started now."""
+    _require(account.startswith(PERSONA_PREFIX) and is_account(account), f"not a persona account {account!r}")
+    _require(_number(position_cap) is not None and position_cap <= 1, f"bad position cap {position_cap!r}")
+    _require(
+        isinstance(max_positions, int) and not isinstance(max_positions, bool) and max_positions >= 1,
+        f"bad max positions {max_positions!r}",
+    )
+    with conn:
+        row = _account(conn, account)
+        if row is not None:
+            if row["position_cap"] != position_cap or row["max_positions"] != max_positions:
+                conn.execute(
+                    "UPDATE accounts SET position_cap = ?, max_positions = ? WHERE name = ?",
+                    (position_cap, max_positions, account),
+                )
+            return False
+        conn.execute(
+            "INSERT INTO accounts (name, cash, started_at, position_cap, max_positions) VALUES (?, ?, ?, ?, ?)",
+            (account, ACCOUNT_START_CASH, _iso(now), position_cap, max_positions),
+        )
+        conn.execute(
+            "INSERT INTO equity (account, ts, equity, cash, qqq) VALUES (?, ?, ?, ?, ?)",
+            (account, _iso(now), ACCOUNT_START_CASH, ACCOUNT_START_CASH, _number(qqq)),
+        )
+    return True
+
+
+def _limits(conn: sqlite3.Connection, account: str) -> tuple[float, int, int]:
+    """An account's position cap, most open positions and most day positions. A persona keeps its own limits in
+    its accounts row, and its day positions count against its one maximum."""
+    row = _account(conn, account)
+    cap = ACCOUNT_POSITION_CAP if row is None or row["position_cap"] is None else row["position_cap"]
+    if row is None or row["max_positions"] is None:
+        return cap, MAX_OPEN_POSITIONS, MAX_DAY_POSITIONS
+    return cap, row["max_positions"], row["max_positions"]
 
 
 def get_note(conn: sqlite3.Connection, key: str) -> str | None:
@@ -350,18 +469,20 @@ def _whole(amount: float, per_share: float) -> int:
 
 
 def size_position(
-    equity: float, cash: float, entry: float, stop: float, risk_fraction: float = ACCOUNT_RISK_FRACTION
+    equity: float, cash: float, entry: float, stop: float, risk_fraction: float = ACCOUNT_RISK_FRACTION,
+    position_cap: float = ACCOUNT_POSITION_CAP,
 ) -> Sizing:
     """A11's sizing: the fewest shares allowed by the risk budget, the position cap and the cash.
 
-    The risk budget is `risk_fraction` of equity: the shared 15%, or less for a half-size dip buy (A21).
+    The risk budget is `risk_fraction` of equity: the shared 15%, or less for a half-size dip buy (A21) or a
+    persona's own risk. `position_cap` is the most of equity one position may take; a persona's may be less.
     On a tie the binding limit is cash, then the position cap, then risk.
     """
     risk_budget = risk_fraction * equity
     risk_per_share = entry - stop
     limits = {
         "cash": _whole(cash, entry),
-        "position cap": _whole(ACCOUNT_POSITION_CAP * equity, entry),
+        "position cap": _whole(position_cap * equity, entry),
         "risk": _whole(risk_budget, risk_per_share),
     }
     binding = min(limits, key=limits.get)  # the first of equal limits wins: cash, then the cap, then risk
@@ -380,6 +501,7 @@ def size_position(
         dollars_at_risk=dollars_at_risk,
         pct_at_risk=dollars_at_risk / equity if equity > 0 else 0.0,
         risk_fraction=risk_fraction,
+        position_cap=position_cap,
     )
 
 
@@ -390,7 +512,7 @@ def sizing_lines(s: Sizing, entry: float, stop: float) -> list[str]:
         f"risk budget: {round(s.risk_fraction * 100, 2):g}% = {money(s.risk_budget)}",
         f"risk per share = entry {_MINUS} stop = {money(entry)} {_MINUS} {money(stop)} = {money(s.risk_per_share)} "
         f"→ the risk limit allows {_shares(s.risk_shares)}",
-        f"position cap: {ACCOUNT_POSITION_CAP:.0%} of equity = {money(ACCOUNT_POSITION_CAP * s.equity)} "
+        f"position cap: {s.position_cap:.0%} of equity = {money(s.position_cap * s.equity)} "
         f"→ {_shares(s.cap_shares)}",
         f"cash available: {money(s.cash)} → {_shares(s.cash_shares)}",
         f"chosen: {_shares(s.shares)}, limited by {_BINDING_WORDS[s.binding]}",
@@ -485,7 +607,7 @@ def place_order(
     `cap` makes a buy market order a buy-now order: it is rejected when the bar closes above the cap.
     `risk_fraction` sizes the buy on a smaller risk budget than the shared ACCOUNT_RISK_FRACTION (None).
     """
-    _require(account in ACCOUNTS, f"unknown account {account!r}")
+    _require(is_account(account), f"unknown account {account!r}")
     _require(side in SIDES, f"side must be buy or sell, got {side!r}")
     _require(style in STYLES, f"style must be day, trend or dip, got {style!r}")
     _require(
@@ -533,7 +655,7 @@ def record_rejected(
 
     `entry` (an order as written, e.g. from Claude's file) fills in the order's levels where they are usable.
     """
-    _require(account in ACCOUNTS, f"unknown account {account!r}")
+    _require(is_account(account), f"unknown account {account!r}")
     entry = entry if isinstance(entry, Mapping) else {}
 
     def pick(key: str, allowed: tuple[str, ...]) -> str:
@@ -597,8 +719,8 @@ def append_log(conn: sqlite3.Connection, order_id: int, step: int, text: str, no
         _append(conn, "orders", order_id, [_entry(step, [text], now)])
 
 
-def live_orders(conn: sqlite3.Connection, account: str | None = None) -> list[sqlite3.Row]:
-    """Orders that are open or armed, oldest first."""
+def live_orders(conn: sqlite3.Connection, account: str | Iterable[str] | None = None) -> list[sqlite3.Row]:
+    """Orders that are open or armed, oldest first: of one account, a list of them, or (None) the two accounts."""
     return _orders(conn, account, LIVE_STATUSES)
 
 
@@ -610,13 +732,11 @@ def session_orders(conn: sqlite3.Connection, account: str, session: date) -> lis
 
 
 def _orders(
-    conn: sqlite3.Connection, account: str | None, statuses: tuple[str, ...], side: str | None = None
+    conn: sqlite3.Connection, account: str | Iterable[str] | None, statuses: tuple[str, ...], side: str | None = None
 ) -> list[sqlite3.Row]:
-    sql = f"SELECT * FROM orders WHERE status IN ({', '.join('?' * len(statuses))})"
-    params: list = list(statuses)
-    if account is not None:
-        sql += " AND account = ?"
-        params.append(account)
+    where, names = _scope(account)
+    sql = f"SELECT * FROM orders WHERE status IN ({', '.join('?' * len(statuses))}) AND {where}"
+    params: list = [*statuses, *names]
     if side is not None:
         sql += " AND side = ?"
         params.append(side)
@@ -633,18 +753,15 @@ def _order_line(order: sqlite3.Row) -> str:
 # --- Positions --------------------------------------------------------------------
 
 
-def open_positions(conn: sqlite3.Connection, account: str | None = None) -> list[sqlite3.Row]:
-    """Open positions, oldest first."""
-    if account is None:
-        return conn.execute("SELECT * FROM positions WHERE status = 'open' ORDER BY id").fetchall()
-    return conn.execute(
-        "SELECT * FROM positions WHERE status = 'open' AND account = ? ORDER BY id", (account,)
-    ).fetchall()
+def open_positions(conn: sqlite3.Connection, account: str | Iterable[str] | None = None) -> list[sqlite3.Row]:
+    """Open positions, oldest first: of one account, a list of them, or (None) the two accounts."""
+    where, names = _scope(account)
+    return conn.execute(f"SELECT * FROM positions WHERE status = 'open' AND {where} ORDER BY id", names).fetchall()
 
 
 def open_symbols(conn: sqlite3.Connection) -> set[str]:
-    """Symbols with an open position in either account."""
-    return {row["symbol"] for row in open_positions(conn)}
+    """Symbols with an open position in any account, the personas' included: each still needs a price."""
+    return {row["symbol"] for row in conn.execute("SELECT DISTINCT symbol FROM positions WHERE status = 'open'")}
 
 
 def _position(conn: sqlite3.Connection, position_id: int) -> sqlite3.Row | None:
@@ -726,9 +843,11 @@ def _as_seen(bar: Bar, since: str, what: str) -> tuple[Bar, list[str]]:
 
 
 def process_fills(
-    conn: sqlite3.Connection, now: datetime, bars: Mapping[str, Bar], prices: Mapping[str, float]
+    conn: sqlite3.Connection, now: datetime, bars: Mapping[str, Bar], prices: Mapping[str, float],
+    accounts: str | Iterable[str] | None = None,
 ) -> None:
-    """One pass over both accounts on the latest bars: exits, then sell orders, then buy orders (oldest first).
+    """One pass over the accounts on the latest bars: exits, then sell orders, then buy orders (oldest first).
+    `accounts` is one account or a list of them; None, the two accounts.
 
     Only bars that started in a regular session and carry finite prices count, so nothing fills before the open
     or after the close, or on a bar with missing prices. An order or position that came into being after its
@@ -736,9 +855,9 @@ def process_fills(
     """
     bars = {symbol: bar for symbol, bar in bars.items() if _usable(bar)}
     with conn:
-        _exits(conn, now, bars)
-        _sell_orders(conn, now, bars)
-        for order in _orders(conn, None, ("open",), side="buy"):
+        _exits(conn, now, bars, accounts)
+        _sell_orders(conn, now, bars, accounts)
+        for order in _orders(conn, accounts, ("open",), side="buy"):
             bar = bars.get(order["symbol"])
             if order["type"] == "close_above" or bar is None:
                 continue
@@ -748,9 +867,9 @@ def process_fills(
                 _buy(conn, order, bar, note, *filled, prices, now)
 
 
-def _exits(conn: sqlite3.Connection, now: datetime, bars: Mapping[str, Bar]) -> None:
+def _exits(conn: sqlite3.Connection, now: datetime, bars: Mapping[str, Bar], accounts=None) -> None:
     """Each open position's stop and target, never on the bar that opened it."""
-    for position in open_positions(conn):
+    for position in open_positions(conn, accounts):
         bar = bars.get(position["symbol"])
         if bar is None or _on_entry_bar(position, bar):
             continue
@@ -766,9 +885,9 @@ def _exits(conn: sqlite3.Connection, now: datetime, bars: Mapping[str, Bar]) -> 
         _close(conn, position, fill, reason, [f"{reason} {money(level)}", _bar_line(bar), *note, *lines], now)
 
 
-def _sell_orders(conn: sqlite3.Connection, now: datetime, bars: Mapping[str, Bar]) -> None:
+def _sell_orders(conn: sqlite3.Connection, now: datetime, bars: Mapping[str, Bar], accounts=None) -> None:
     """Open sell orders; one whose position has already closed (say, stopped out) is cancelled."""
-    for order in _orders(conn, None, ("open",), side="sell"):
+    for order in _orders(conn, accounts, ("open",), side="sell"):
         held = [p for p in open_positions(conn, order["account"]) if p["symbol"] == order["symbol"]]
         if not held:
             _set_status(conn, order["id"], "cancelled", "no open position to sell", now)
@@ -816,6 +935,7 @@ def _buy(
     """
     account, symbol, stop, target = order["account"], order["symbol"], order["stop"], order["target"]
     held = open_positions(conn, account)
+    position_cap, max_open, max_day = _limits(conn, account)
     sizing = None
     if order["cap"] is not None and bar.close > order["cap"]:
         problem, detail = "above the buy-now cap", [f"{_bar_line(bar)}, above the buy-now cap {money(order['cap'])}"]
@@ -823,17 +943,19 @@ def _buy(
         detail = [_bar_line(bar), *note, *fill_lines]
         if any(p["symbol"] == symbol for p in held):
             problem = "already held"
-        elif len(held) >= MAX_OPEN_POSITIONS:
-            problem = f"{MAX_OPEN_POSITIONS} positions already open"
-        elif order["style"] == "day" and sum(p["style"] == "day" for p in held) >= MAX_DAY_POSITIONS:
-            problem = f"{MAX_DAY_POSITIONS} day positions already open"
+        elif len(held) >= max_open:
+            problem = f"{max_open} positions already open"
+        elif order["style"] == "day" and sum(p["style"] == "day" for p in held) >= max_day:
+            problem = f"{max_day} day positions already open"
         elif not stop < fill:
             problem = "stop is not below the fill price"
         elif target is not None and not fill < target:
             problem = "fill is at or above the target"
         else:
             fraction = order["risk_fraction"] if order["risk_fraction"] is not None else ACCOUNT_RISK_FRACTION
-            sizing = size_position(_equity(conn, account, prices), _cash(conn, account), fill, stop, fraction)
+            sizing = size_position(
+                _equity(conn, account, prices), _cash(conn, account), fill, stop, fraction, position_cap
+            )
             problem = None
             if sizing.shares == 0:
                 problem = "no cash" if sizing.cash_shares == 0 else "0-share size"
@@ -867,11 +989,13 @@ def equity_of(conn: sqlite3.Connection, account: str, prices: Mapping[str, float
     return _equity(conn, account, prices)
 
 
-def record_equity(conn: sqlite3.Connection, now: datetime, prices: Mapping[str, float]) -> None:
-    """One equity row per started account, with QQQ's latest price beside it."""
+def record_equity(
+    conn: sqlite3.Connection, now: datetime, prices: Mapping[str, float], accounts: Iterable[str] = ACCOUNTS
+) -> None:
+    """One equity row per started account (the two, or the ones named), with QQQ's latest price beside it."""
     qqq = _number(prices.get(MARKET_BENCHMARK))
     with conn:
-        for account in ACCOUNTS:
+        for account in accounts:
             if _account(conn, account) is not None:
                 conn.execute(
                     "INSERT INTO equity (account, ts, equity, cash, qqq) VALUES (?, ?, ?, ?, ?)",
@@ -910,9 +1034,26 @@ def _vs_qqq(rows: list[sqlite3.Row], total_return: float, prices: Mapping[str, f
     return total_return - (latest / quotes[0] - 1)
 
 
-def account_view(conn: sqlite3.Connection, account: str, prices: Mapping[str, float]) -> dict:
-    """Everything the Accounts tab shows for one account, with each decision log parsed."""
-    _require(account in ACCOUNTS, f"unknown account {account!r}")
+def tracker_fields(position: Mapping, price: float, now: datetime | None) -> dict:
+    """What the position tracker bar shows under an open position, worked out here so the page only places it:
+    the R multiple against the initial risk, the distance to the stop and to the target as fractions of the
+    price, the 2R level standing in for a missing target, and the time held so far."""
+    entry, stop, initial, target = position["entry_price"], position["stop"], position["initial_stop"], position["target"]
+    risk = entry - initial
+    return {
+        "r_multiple": (price - entry) / risk if risk > 0 else None,
+        "to_stop": (price - stop) / price if price > 0 else None,
+        "to_target": (target - price) / price if target is not None and price > 0 else None,
+        "two_r": entry + 2 * (entry - stop) if target is None and entry > stop else None,
+        "held": None if now is None else _held(now - datetime.fromisoformat(position["entry_at"]))[5:],
+    }
+
+
+def account_view(
+    conn: sqlite3.Connection, account: str, prices: Mapping[str, float], now: datetime | None = None
+) -> dict:
+    """Everything the Accounts tab shows for one account (or a persona's), with each decision log parsed."""
+    _require(is_account(account), f"unknown account {account!r}")
     row = _account(conn, account)
     started = None if row is None else datetime.fromisoformat(row["started_at"]).astimezone(ET).date()
     cash = ACCOUNT_START_CASH if row is None else row["cash"]
@@ -929,6 +1070,7 @@ def account_view(conn: sqlite3.Connection, account: str, prices: Mapping[str, fl
         positions.append(
             _dict(position)
             | {"entry": entry, "price": price, "priced": latest is not None, "pnl": pnl, "pnl_pct": price / entry - 1}
+            | tracker_fields(position, price, now)
         )
     trades = [
         _dict(trade) | {"pnl_pct": trade["exit_price"] / trade["entry_price"] - 1 if trade["exit_price"] else None}
@@ -943,7 +1085,7 @@ def account_view(conn: sqlite3.Connection, account: str, prices: Mapping[str, fl
     ).fetchall()
     return {
         "name": account,
-        "label": LABELS[account],
+        "label": LABELS.get(account, account),
         "started_on": started,
         "cash": cash,
         "equity": equity,
@@ -968,7 +1110,8 @@ def equity_series(conn: sqlite3.Connection) -> list[dict]:
     chart breaks there; nights and weekends alone are not gaps.
     """
     points: dict[str, dict] = {}
-    for row in conn.execute("SELECT account, ts, equity, qqq FROM equity ORDER BY ts, rowid"):
+    rows = conn.execute(f"SELECT account, ts, equity, qqq FROM equity WHERE account {_IN_ACCOUNTS} ORDER BY ts, rowid", ACCOUNTS)
+    for row in rows:
         point = points.setdefault(row["ts"], {"t": row["ts"], "rules": None, "claude": None, "qqq": None})
         point[row["account"]] = row["equity"]
         if row["qqq"] is not None:

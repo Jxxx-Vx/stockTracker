@@ -66,6 +66,17 @@ ANALYST_UPSIDE_FULL = 0.30; ANALYST_MIN_COUNT = 3
 RESILIENCE_PARTS = {"today": 0.6, "month": 0.4}; RESILIENCE_TODAY_FULL = 0.03; RESILIENCE_MONTH_FULL = 0.15
 RET_1M_DAYS = 21
 
+# The Traders tab's risk bands, by a persona's risk_fraction: each holds risk up to its limit, "<" (below) or "<="
+# (up to and including). Cautious <1%, Moderate 1-5%, Aggressive 5-10%, Reckless >10%.
+TRADER_RISK_BANDS = (
+    ("cautious", "Cautious", "<", 0.01),
+    ("moderate", "Moderate", "<", 0.05),
+    ("aggressive", "Aggressive", "<=", 0.10),
+    ("reckless", "Reckless", "<=", float("inf")),
+)
+TRADER_SHARPE_MIN_DAYS = 5   # daily returns needed before the Sharpe-like ratio shows; fewer is n/a
+TRADER_CROWD_SHOWN = 30      # tickers in the Traders crowd view
+
 # Full-day NYSE closures, checked against nyse.com/markets/hours-calendars.
 NYSE_HOLIDAYS: frozenset[date] = frozenset(
     date(year, month, day)

@@ -30,7 +30,7 @@ from flask import Flask, Response, request
 from werkzeug.exceptions import HTTPException
 
 import tracker.dashboard as payloads
-from tracker import accounts, loop, research, settings, startup, watchlist_edit
+from tracker import accounts, loop, personas, research, settings, startup, traders_view, watchlist_edit
 from tracker.config import REQUEST_HEADER, SERVER_HOST, SERVER_PORT, Paths, paths
 from tracker.snapshot import FETCH_STATUS_FILE, SNAPSHOT_FILE
 
@@ -64,6 +64,11 @@ DASHBOARD_DATA_FILES = (
 )
 
 _SYMBOL = re.compile(watchlist_edit.SYMBOL_PATTERN)
+BAD_TRADER = "bad trader id"
+COMPARE_HELP = "Compare takes 2 to 4 different trader ids: ?ids=a,b"
+COMPARE_MIN, COMPARE_MAX = 2, 4
+# What /api/traders is built from: the personas, the accounts database and the snapshot's prices.
+TRADERS_DATA_FILES = (accounts.DB_FILE, f"{accounts.DB_FILE}-wal", SNAPSHOT_FILE)
 
 
 def _utc_now() -> datetime:
@@ -111,6 +116,29 @@ def _dashboard_files(p: Paths) -> list[Path]:
     return [p.watchlist, p.events, p.analysis, *(p.data / name for name in DASHBOARD_DATA_FILES)]
 
 
+def _traders_files(p: Paths) -> list[Path]:
+    return [p.home / personas.FILE, *(p.data / name for name in TRADERS_DATA_FILES)]
+
+
+class _TradersCache:
+    """The /api/traders body, built again only when personas.toml, the accounts or the snapshot change, or the
+    minute turns (its "today" and week boundaries move with the clock)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._key: tuple | None = None
+        self._body = ""
+
+    def body(self, now: datetime) -> str:
+        stamps = payloads.file_stamps(_traders_files(paths()))
+        key = (stamps, now.replace(second=0, microsecond=0))
+        with self._lock:
+            if key != self._key:
+                self._body = _dumps(traders_view.traders_payload(now))
+                self._key = key
+            return self._body
+
+
 class _DashboardCache:
     """The /api/dashboard body, built again only when one of the files it comes from changes or the minute turns,
     which keeps its time-dependent parts (the session, the banner, ages, is_running) at most a minute old."""
@@ -141,6 +169,7 @@ def create_app(
     only `main` does, so a test's app can't leave a loop running against the real project folder."""
     app = Flask(__name__, static_folder=str(WEB), static_url_path="/static")
     cache = _DashboardCache()
+    traders_cache = _TradersCache()
 
     @app.before_request
     def check_request():
@@ -194,6 +223,27 @@ def create_app(
     @app.get("/api/accounts")
     def accounts_tab():
         return _json(payloads.accounts_payload(clock()))
+
+    @app.get("/api/traders")
+    def traders():
+        return Response(traders_cache.body(clock()), mimetype="application/json")
+
+    @app.get("/api/traders/compare")
+    def compare_traders():
+        ids = [part for part in (request.args.get("ids") or "").split(",") if part]
+        if not (COMPARE_MIN <= len(ids) <= COMPARE_MAX) or len(set(ids)) != len(ids):
+            return _error(COMPARE_HELP, 400)
+        if not all(personas.ID_PATTERN.fullmatch(i) for i in ids):
+            return _error(BAD_TRADER, 400)
+        body = traders_view.compare_payload(ids, clock())
+        return _error("unknown trader", 404) if body is None else _json(body)
+
+    @app.get("/api/traders/<ident>")
+    def trader(ident: str):
+        if personas.ID_PATTERN.fullmatch(ident) is None:
+            return _error(BAD_TRADER, 400)
+        body = traders_view.trader_payload(ident, clock())
+        return _error("unknown trader", 404) if body is None else _json(body)
 
     @app.post("/api/refresh")
     def refresh():

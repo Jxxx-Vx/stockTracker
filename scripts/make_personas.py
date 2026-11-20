@@ -1,0 +1,246 @@
+"""Write personas.toml: the 100 Traders personas, the same every run (a fixed seed).
+
+    python scripts/make_personas.py            # writes personas.toml at the project root
+    python scripts/make_personas.py out.toml   # or somewhere else
+
+Every strategy is covered, the whole risk range is used, a few personas are deliberately extreme (an all-in
+gambler, ultra-cautious ones), and no two share a name or a set of rules. Each bio says the persona's real rules
+in plain English. Hand edits to personas.toml are fine; running this again replaces them.
+"""
+
+import random
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from tracker.personas import STRATEGIES, TECH, parse_persona, pct_words  # noqa: E402
+
+SEED = 20261120
+COUNT = 100
+# How many personas trade each strategy alone; the rest mix two or three.
+ALONE = {"trend": 13, "best_top": 11, "dip": 11, "day": 11, "on_deck": 9, "value": 10, "resilience": 9,
+         "leveraged_day": 8}
+RISKS = (0.005, 0.0075, 0.01, 0.0125, 0.015, 0.02, 0.025, 0.03, 0.04, 0.05, 0.06, 0.075, 0.09, 0.1, 0.12, 0.15)
+POSITION_PCTS = (0.1, 0.15, 0.2, 0.25, 0.33, 0.4, 0.5, 0.6, 0.75, 1.0)
+TARGETS = ("plan", "none", 1.0, 1.5, 2.0, 3.0)
+HOLDS = ("none", 5, 10, 20)
+
+# Hand-made extremes first: they keep their names, and the generated ones fill in around them.
+EXTREMES = [
+    dict(id="all-in-alice", name="All-in Alice", strategy="best_top", risk_fraction=0.15, max_position_pct=1.0,
+         max_positions=1, stop_mult=1.5, target="none", max_hold_days="none", sit_out_risk_off=False,
+         universe="all", top_n=1,
+         bio="The gambler: puts the whole account into the single best Best buys name, risks 15% on a loose stop, "
+             "no target, no time limit, never sits out."),
+    dict(id="nervous-nate", name="Nervous Nate", strategy="trend", risk_fraction=0.01, max_position_pct=0.25,
+         max_positions=3, stop_mult=0.5, target="plan", max_hold_days=10, sit_out_risk_off=True,
+         universe="no_leveraged", top_n=3,
+         bio="Buys only uptrends, risks 1%, tight stops, sells after 10 days, sits out Risk-off days."),
+    dict(id="ultra-cautious-ursula", name="Ultra-cautious Ursula", strategy="trend", risk_fraction=0.005,
+         max_position_pct=0.1, max_positions=10, stop_mult=0.5, target=1.5, max_hold_days=5,
+         sit_out_risk_off=True, universe="no_leveraged", top_n=5,
+         bio="Ten tiny trend positions: risks 0.5%, at most 10% in any one, tight stops, takes 1.5R, out within "
+             "5 days, sits out Risk-off days."),
+    dict(id="timid-tilly", name="Timid Tilly", strategy="value", risk_fraction=0.005, max_position_pct=0.15,
+         max_positions=4, stop_mult=0.5, target=1.0, max_hold_days=5, sit_out_risk_off=True,
+         universe="no_leveraged", top_n=4,
+         bio="Buys the cheapest names on a go plan, risks 0.5%, tight stops, takes 1R and runs, sits out "
+             "Risk-off days."),
+    dict(id="leverage-larry", name="Leverage Larry", strategy="leveraged_day", risk_fraction=0.15,
+         max_position_pct=1.0, max_positions=1, stop_mult=1.5, target=3.0, max_hold_days="none",
+         sit_out_risk_off=False, universe="leveraged_only", top_n=3,
+         bio="All-in day trades in SQQQ, AGQ and UGL only: 15% risk, loose stop, aims for 3R, sold by the close."),
+    dict(id="yolo-yvonne", name="Yolo Yvonne", strategy="mixed", mix=["day", "leveraged_day"], risk_fraction=0.15,
+         max_position_pct=1.0, max_positions=2, stop_mult=0.5, target="plan", max_hold_days="none",
+         sit_out_risk_off=False, universe="all", top_n=3,
+         bio="Day trades only, regular and leveraged: 15% risk on tight stops, the plan's targets, never sits out."),
+    dict(id="steady-stan", name="Steady Stan", strategy="mixed", mix=["trend", "best_top", "dip"],
+         risk_fraction=0.02, max_position_pct=0.33, max_positions=6, stop_mult=1.0, target="plan",
+         max_hold_days=20, sit_out_risk_off=True, universe="all", top_n=3,
+         bio="A bit of everything long-term: trend picks, Best buys and dip buys at 2% risk, the plans' stops, "
+             "out within 20 days, sits out Risk-off days."),
+]
+
+ADJECTIVES = {
+    "cautious": ["Careful", "Prudent", "Wary", "Gentle", "Quiet", "Modest", "Patient", "Humble", "Mild", "Sensible",
+                 "Calm", "Polite", "Shy", "Tidy", "Fussy", "Hesitant"],
+    "moderate": ["Methodical", "Balanced", "Sober", "Practical", "Diligent", "Measured", "Studious", "Earnest",
+                 "Focused", "Honest", "Solid", "Keen", "Sharp", "Clever", "Savvy", "Brisk", "Jolly", "Curious",
+                 "Restless", "Chatty", "Dapper", "Groovy", "Lucky", "Nimble", "Orderly", "Upbeat", "Vigilant",
+                 "Witty", "Zen"],
+    "aggressive": ["Bold", "Daring", "Brash", "Fearless", "Hungry", "Fierce", "Gutsy", "Plucky", "Spirited",
+                   "Zippy", "Rowdy", "Hasty", "Feisty", "Jumpy", "Pushy", "Loud"],
+    "reckless": ["Reckless", "Wild", "Crazy", "Mad", "Frantic", "Manic", "Rogue", "Daredevil", "Kamikaze",
+                 "Gonzo", "Turbo", "Hotshot"],
+}
+STRATEGY_ADJECTIVES = {
+    "trend": ["Trendy", "Surfing", "Momentum", "Riding"],
+    "best_top": ["Picky", "Choosy", "Classy", "Top-shelf"],
+    "dip": ["Bargain", "Contrarian", "Bottom-fishing", "Bouncy"],
+    "day": ["Twitchy", "Speedy", "Quick", "Scalping"],
+    "on_deck": ["Watchful", "Waiting", "Breakout", "Lurking"],
+    "value": ["Thrifty", "Frugal", "Penny-wise", "Coupon"],
+    "resilience": ["Sturdy", "Stubborn", "Tough", "Rock-steady"],
+    "leveraged_day": ["Rocket", "Triple", "Juiced", "Nitro"],
+}
+FIRST_NAMES = {
+    "A": ["Amy", "Arlo", "Ava", "Abe"], "B": ["Barb", "Bob", "Bea", "Benny", "Bruno"], "C": ["Carl", "Cora", "Cliff",
+    "Cass", "Chad", "Cleo"], "D": ["Dora", "Dave", "Dina", "Dex", "Dot"], "E": ["Ed", "Elsa", "Ezra", "Edie"],
+    "F": ["Fran", "Fred", "Fay", "Finn"], "G": ["Gus", "Gina", "Greta", "Gabe"], "H": ["Hank", "Hazel", "Hugo",
+    "Hattie"], "I": ["Ivy", "Ike"], "J": ["Jack", "Jill", "June", "Jeb", "Jojo"], "K": ["Kate", "Kurt", "Kiki",
+    "Kip"], "L": ["Lou", "Lola", "Lenny", "Liz"], "M": ["Max", "Mabel", "Milo", "Moe", "Mia"], "N": ["Ned", "Nina",
+    "Nora"], "O": ["Otto", "Olive", "Ozzie"], "P": ["Pam", "Pete", "Polly", "Percy", "Pip"], "Q": ["Quinn"],
+    "R": ["Rita", "Ray", "Rex", "Rosa", "Rudy", "Roxy"], "S": ["Sam", "Sally", "Sid", "Suki", "Stu", "Sadie"],
+    "T": ["Ted", "Tina", "Toby", "Tess", "Trix"], "U": ["Uma", "Ulf"], "V": ["Vic", "Vera", "Vince"],
+    "W": ["Walt", "Wendy", "Wes", "Winnie"], "Z": ["Zoe", "Zack", "Zelda"],
+}
+STRATEGY_PHRASES = {
+    "trend": "the top {n} trend picks", "best_top": "the top {n} Best buys", "dip": "the top {n} dip buys",
+    "day": "the top {n} day picks", "on_deck": "the first {n} on-deck breakouts", "value": "the {n} cheapest names",
+    "resilience": "the {n} most resilient names", "leveraged_day": "leveraged day plans",
+}
+UNIVERSE_PHRASES = {"all": "", "no_leveraged": " (no leveraged funds)", "tech": " in tech only",
+                    "leveraged_only": " (leveraged funds only)"}
+
+
+def temperament(risk: float) -> str:
+    if risk < 0.01:
+        return "cautious"
+    if risk < 0.05:
+        return "moderate"
+    return "aggressive" if risk <= 0.10 else "reckless"
+
+
+def bio(p: dict) -> str:
+    """The persona's real rules in one plain-English line."""
+    mix = p.get("mix") or [p["strategy"]]
+    what = " + ".join(STRATEGY_PHRASES[s].format(n=p["top_n"]) for s in mix)
+    parts = [f"Buys {what}{UNIVERSE_PHRASES[p['universe']]}", f"risks {pct_words(p['risk_fraction'])}"]
+    parts.append({0.5: "tight stops", 1.0: "the plan's stops", 1.5: "loose stops"}[p["stop_mult"]])
+    target = p["target"]
+    parts.append("the plan's targets" if target == "plan" else "no targets" if target == "none" else f"takes {target:g}R")
+    parts.append(f"max {p['max_positions']} at {pct_words(p['max_position_pct'])} each")
+    if p["max_hold_days"] != "none":
+        parts.append(f"sells after {p['max_hold_days']} days")
+    parts.append("sits out Risk-off days" if p["sit_out_risk_off"] else "trades every day")
+    return ", ".join(parts) + "."
+
+
+def _universe(rng: random.Random, strategies: list[str]) -> str:
+    if strategies == ["leveraged_day"]:
+        return rng.choice(["leveraged_only", "all"])
+    if "leveraged_day" in strategies:
+        return "all"
+    if any(s in ("dip",) for s in strategies):
+        return rng.choice(["all", "no_leveraged"])
+    return rng.choice(["all", "all", "no_leveraged", "tech"])
+
+
+def generate() -> list[dict]:
+    rng = random.Random(SEED)
+    personas = [dict(p) for p in EXTREMES]
+    used_names = {p["name"] for p in personas}
+    used_rules = {_rules(parse_persona(p)) for p in personas}
+    plan = [s for s, n in ALONE.items() for _ in range(n)]
+    plan += ["mixed"] * (COUNT - len(personas) - len(plan))
+    rng.shuffle(plan)
+    risks = list(RISKS) * (len(plan) // len(RISKS) + 1)
+    rng.shuffle(risks)
+    for i, strategy in enumerate(plan):
+        while True:
+            if strategy == "mixed":
+                pool = [s for s in STRATEGIES if s != "leveraged_day"] + ["leveraged_day"]
+                mix = rng.sample(pool, rng.choice([2, 2, 3]))
+            else:
+                mix = [strategy]
+            p = dict(
+                strategy=strategy, risk_fraction=risks[i], max_position_pct=rng.choice(POSITION_PCTS),
+                max_positions=rng.randint(1, 10), stop_mult=rng.choice((0.5, 1.0, 1.5)), target=rng.choice(TARGETS),
+                max_hold_days=rng.choice(HOLDS), sit_out_risk_off=rng.random() < 0.5, universe=_universe(rng, mix),
+                top_n=rng.randint(1, 3) if mix == ["day"] else rng.randint(1, 8),
+            )
+            if strategy == "mixed":
+                p["mix"] = mix
+            key = _rules(parse_persona(_with_identity(p, "x", "X x")))
+            if key not in used_rules:
+                break
+            risks[i] = rng.choice(RISKS)
+        used_rules.add(key)
+        name = _name(rng, p, mix, used_names)
+        used_names.add(name)
+        personas.append(_with_identity(p, name.lower().replace(" ", "-"), name))
+    return personas
+
+
+def _rules(persona) -> tuple:
+    return persona.rules_key()
+
+
+def _with_identity(p: dict, ident: str, name: str) -> dict:
+    out = {"id": ident, "name": name, "bio": "x"} | p
+    out["bio"] = bio(out)
+    return out
+
+
+def _name(rng: random.Random, p: dict, mix: list[str], used: set[str]) -> str:
+    """An alliterative name: an adjective from the strategy or the temperament, and a first name with its letter."""
+    adjectives = STRATEGY_ADJECTIVES[mix[0]] + ADJECTIVES[temperament(p["risk_fraction"])]
+    rng.shuffle(adjectives)
+    for adjective in adjectives:
+        for first in rng.sample(FIRST_NAMES.get(adjective[0].upper(), []), len(FIRST_NAMES.get(adjective[0].upper(), []))):
+            name = f"{adjective} {first}"
+            if name not in used:
+                return name
+    for adjective in sorted(a for group in ADJECTIVES.values() for a in group):
+        for first in FIRST_NAMES.get(adjective[0], []):
+            if f"{adjective} {first}" not in used:
+                return f"{adjective} {first}"
+    raise RuntimeError("ran out of names")
+
+
+def _toml_value(value) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, str):
+        return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_value(v) for v in value) + "]"
+    if isinstance(value, float):
+        return repr(value)
+    return str(value)
+
+
+ORDER = ("id", "name", "bio", "strategy", "mix", "risk_fraction", "max_position_pct", "max_positions", "stop_mult",
+         "target", "max_hold_days", "sit_out_risk_off", "universe", "top_n")
+
+
+def to_toml(personas: list[dict]) -> str:
+    lines = [
+        "# The Traders: 100 rule-based personas, each trading its own simulated $100,000 account. No Claude.",
+        "# Written by scripts/make_personas.py (run it again to start over); hand edits are fine.",
+        "# Fields and their ranges are described at the top of tracker/personas.py. A bad entry is skipped and",
+        f"# shown on the Traders tab. The tech universe is: {', '.join(TECH)}.",
+        "",
+    ]
+    for p in personas:
+        lines.append("[[persona]]")
+        for key in [*ORDER, *(k for k in p if k not in ORDER)]:
+            if key in p:
+                lines.append(f"{key} = {_toml_value(p[key])}")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    out = Path(argv[0]) if argv else ROOT / "personas.toml"
+    personas = generate()
+    out.write_text(to_toml(personas), encoding="utf-8", newline="\n")
+    print(f"Wrote {len(personas)} personas to {out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -9,7 +9,7 @@ import argparse
 import logging
 import math
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from sqlite3 import Connection, Row
@@ -140,6 +140,8 @@ def run(conn: Connection, now: datetime, meta: dict, market: MarketView) -> None
       exit runs after it
     - once after the close on a trading day: expire today's orders, judge close-above triggers, trail the stops
     - an equity point whenever the fill pass or the after-the-close step ran
+    - then the Traders personas, each in its own account (tracker.traders); a failure there is logged and never
+      touches the two accounts
     """
     if not ensure_started(conn, now):
         return
@@ -170,6 +172,17 @@ def run(conn: Connection, now: datetime, meta: dict, market: MarketView) -> None
     settled = _after_the_close(conn, now, today, clock, meta, market)
     if fills_ran or settled:
         record_equity(conn, now, market.prices)
+    _run_traders(conn, now, meta, market)
+
+
+def _run_traders(conn: Connection, now: datetime, meta: dict, market: "MarketView") -> None:
+    """The personas' turn, after the two accounts; nothing it raises reaches the cycle."""
+    from tracker import traders  # imported here: traders builds on this module
+
+    try:
+        traders.run(conn, now, meta, market)
+    except Exception:
+        log.exception("the Traders personas could not run this cycle")
 
 
 def _day_orders_until(day: date) -> time:
@@ -189,7 +202,10 @@ def _sold(price: float) -> tuple[float, str]:
     return fill, f"slippage {_MINUS}{SLIPPAGE:.2%} = {money(price - fill)} → {money(fill)}"
 
 
-def _close_missed_day_exits(conn: Connection, now: datetime, market: MarketView) -> None:
+Scope = str | Iterable[str] | None  # one account, a list of them, or None: the two accounts
+
+
+def _close_missed_day_exits(conn: Connection, now: datetime, market: MarketView, scope: Scope = None) -> None:
     """Close each day position the end-of-day exit missed, at its session's last regular close.
 
     That is one entered before today, or today once the session has closed. The latest price stands in for an
@@ -197,7 +213,7 @@ def _close_missed_day_exits(conn: Connection, now: datetime, market: MarketView)
     """
     et = now.astimezone(ET)
     today, after_close = et.date(), et.time() >= regular_close(et.date())
-    for position in open_positions(conn):
+    for position in open_positions(conn, scope):
         if position["style"] != "day":
             continue
         symbol = position["symbol"]
@@ -219,9 +235,9 @@ def _close_missed_day_exits(conn: Connection, now: datetime, market: MarketView)
         close_position(conn, position["id"], fill, "end of day (late)", [line, slippage], now)
 
 
-def _expire_earlier_orders(conn: Connection, now: datetime, today: date) -> None:
+def _expire_earlier_orders(conn: Connection, now: datetime, today: date, scope: Scope = None) -> None:
     """Expire live orders from an earlier session: today-only orders, and armed orders whose session passed."""
-    for order in live_orders(conn):
+    for order in live_orders(conn, scope):
         if order["session_date"] is None or date.fromisoformat(order["session_date"]) >= today:
             continue
         if order["status"] == "armed":
@@ -230,20 +246,20 @@ def _expire_earlier_orders(conn: Connection, now: datetime, today: date) -> None
             set_order_status(conn, order["id"], "expired", EXPIRED_AT_CLOSE, now)
 
 
-def _expire_day_buys(conn: Connection, now: datetime) -> None:
+def _expire_day_buys(conn: Connection, now: datetime, scope: Scope = None) -> None:
     """Expire every live day buy, in both accounts, before the fill pass on the session's last regular bar:
     a day position opened there would be sold on the same bar."""
-    for order in live_orders(conn):
+    for order in live_orders(conn, scope):
         if order["side"] == "buy" and order["style"] == "day":
             set_order_status(conn, order["id"], "expired", NO_DAY_ENTRIES_ON_LAST_BAR, now)
 
 
-def _day_exits(conn: Connection, now: datetime, bars: dict[str, Bar]) -> None:
+def _day_exits(conn: Connection, now: datetime, bars: dict[str, Bar], scope: Scope = None) -> None:
     """Sell every open day position, in both accounts, at its bar's close: the day's last regular bar.
 
     One with no usable bar now is left for the late exit after the close.
     """
-    for position in open_positions(conn):
+    for position in open_positions(conn, scope):
         if position["style"] != "day":
             continue
         bar = bars.get(position["symbol"])
@@ -262,17 +278,27 @@ def _ordinal(n: int) -> str:
     return f"{n}{suffix}"
 
 
-def _time_stops(conn: Connection, now: datetime, bars: dict[str, Bar], today: date, clock: time) -> None:
-    """Sell every open dip position, in both accounts, at its bar's close after DIP_TIME_STOP_DAYS trading days
-    (A21): on the last regular bar of the due day, or, when no cycle reached that bar, at the next fresh bar.
+def _dip_hold_days(position: Row) -> int | None:
+    """The two accounts' time stop: DIP_TIME_STOP_DAYS for a dip position, none for the others."""
+    return DIP_TIME_STOP_DAYS if position["style"] == "dip" else None
+
+
+def _time_stops(
+    conn: Connection, now: datetime, bars: dict[str, Bar], today: date, clock: time, scope: Scope = None,
+    hold_days: Callable[[Row], int | None] = _dip_hold_days,
+) -> None:
+    """Sell every open position with a time stop (`hold_days`; for the two accounts, the dip positions after
+    DIP_TIME_STOP_DAYS trading days, A21) at its bar's close: on the last regular bar of the due day, or, when no
+    cycle reached that bar, at the next fresh bar.
 
     It runs after the fill pass, so a stop or target hit on the same bar wins. One with no usable bar now waits.
     """
-    for position in open_positions(conn):
-        if position["style"] != "dip":
+    for position in open_positions(conn, scope):
+        days = hold_days(position)
+        if days is None:
             continue
         entered = datetime.fromisoformat(position["entry_at"]).astimezone(ET).date()
-        due = nth_trading_day_after(entered, DIP_TIME_STOP_DAYS)
+        due = nth_trading_day_after(entered, days)
         if not (today > due or (today == due and clock >= last_regular_bar_start(today))):
             continue
         bar = bars.get(position["symbol"])
@@ -282,11 +308,11 @@ def _time_stops(conn: Connection, now: datetime, bars: dict[str, Bar], today: da
             continue
         fill, slippage = _sold(close)
         line = (
-            f"time stop: {DIP_TIME_STOP_DAYS} trading days since the entry on {entered.isoformat()}; "
+            f"time stop: {days} trading days since the entry on {entered.isoformat()}; "
             f"sold on the {format_pt_time(bar.ts)} PT bar, close {money(close)}"
         )
         if today > due:
-            line += f" (late: the {_ordinal(DIP_TIME_STOP_DAYS)} trading day was {due.isoformat()})"
+            line += f" (late: the {_ordinal(days)} trading day was {due.isoformat()})"
         close_position(conn, position["id"], fill, "time stop", [line, slippage], now)
 
 
@@ -303,7 +329,15 @@ def _after_the_close(
         return False
     if get_note(conn, CLOSE_DONE_NOTE) == today.isoformat():
         return False
-    for order in live_orders(conn):
+    _settle_orders(conn, now, today, market)
+    rules_account.trail_stops(conn, now, meta, today, market.close_on)
+    set_note(conn, CLOSE_DONE_NOTE, today.isoformat())
+    return True
+
+
+def _settle_orders(conn: Connection, now: datetime, today: date, market: MarketView, scope: Scope = None) -> None:
+    """After the close: today's today-only orders expire, armed ones too, and close-above triggers are judged."""
+    for order in live_orders(conn, scope):
         if order["expires"] != "today" or order["session_date"] != today.isoformat():
             continue
         if order["status"] == "armed":
@@ -312,9 +346,6 @@ def _after_the_close(
             _judge_close_above(conn, order, now, today, market.close_on(order["symbol"], today))
         else:
             set_order_status(conn, order["id"], "expired", EXPIRED_AT_CLOSE, now)
-    rules_account.trail_stops(conn, now, meta, today, market.close_on)
-    set_note(conn, CLOSE_DONE_NOTE, today.isoformat())
-    return True
 
 
 def _judge_close_above(conn: Connection, order: Row, now: datetime, today: date, close: float | None) -> None:
