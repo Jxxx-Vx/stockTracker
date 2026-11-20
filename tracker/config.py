@@ -3,7 +3,7 @@
 import os
 import tomllib
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, time
 from pathlib import Path
 from typing import Literal
 
@@ -25,6 +25,25 @@ PRICE_REFRESH_SECONDS = 300; SLOW_REFRESH_SECONDS = 1800; STALE_DATA_MINUTES = 1
 EVENTS_WINDOW_DAYS = 14
 RESEARCH_LOCK_STALE_MINUTES = 30; RESEARCH_POLL_SECONDS = 15; ANALYSIS_STALE_HOURS = 24
 MIN_ANALYSIS_CHARS = 1500
+STRENGTH_FULL_EXCESS = 0.20
+BENCHMARKS = ("SPY", "QQQ", "^VIX"); MARKET_BENCHMARK = "QQQ"
+SETUP_NEAR_MA200 = 0.95; SETUP_MA50_LOOKBACK = 10; ON_DECK_SHOWN = 3
+MOOD_VIX_CALM_BELOW = 20.0; MOOD_VIX_FEAR_FROM = 25.0
+PLAN_WINDOW_MINUTES = 120; PLAN_MIN_BARS = 2; PLAN_SLOPE_PER_HOUR = 0.003      # 0.3% per hour
+PLAN_UP_STOP_CHANGE_FRACTION = 0.25; PLAN_DOWN_STOP_ATR = 0.3; PLAN_BREAKOUT_FACTOR = 1.001
+PLAN_FALLBACK_TARGET_R = 1.5; PLAN_MIN_REWARD_RISK = 1.5; PLAN_REACHABLE_ATR = 0.5
+TREND_BUY_NOW_WITHIN = 0.03; TREND_STOP_BELOW_MA50_ATR = 0.5; TREND_STOP_MIN_ATR = 1.0
+ON_DECK_TRIGGER_FACTOR = 1.01; ON_DECK_LOW_DAYS = 20; ON_DECK_MAX_RISK = 0.10
+ACCOUNT_START_CASH = 100_000.0; ACCOUNT_RISK_FRACTION = 0.15; ACCOUNT_POSITION_CAP = 1.00; SLIPPAGE = 0.0005
+MAX_OPEN_POSITIONS = 10; MAX_DAY_POSITIONS = 3
+RULES_DAY_ORDERS_FROM_ET = time(10, 0)    # 7:00 AM PT
+RULES_DAY_ORDERS_UNTIL_ET = time(15, 0)   # 12:00 PM PT
+DAY_EXIT_BAR_ET = time(15, 55)            # the 12:55 PM PT bar
+BAR_FRESH_MINUTES = 10; EQUITY_GAP_MINUTES = 30
+ORDER_REASON_MAX_CHARS = 300; MAX_ORDER_ENTRIES = 50; CLAUDE_TRADES_IN_PROMPT = 20
+RESEARCH_REFRESH_IF_OLDER_MINUTES = 30; RESEARCH_LOCK_STALE_EXTRA_MINUTES = 10; RESEARCH_DEFAULT_TIMEOUT_MINUTES = 30
+SERVER_HOST = "127.0.0.1"; SERVER_PORT = 8501; REQUEST_HEADER = "X-StockTracker"; PAGE_POLL_SECONDS = 60
+WATCHLIST_MIN_DAILY_BARS = 14
 
 # Full-day NYSE closures, checked against nyse.com/markets/hours-calendars.
 NYSE_HOLIDAYS: frozenset[date] = frozenset(
@@ -35,6 +54,10 @@ NYSE_HOLIDAYS: frozenset[date] = frozenset(
     }.items()
     for month, day in days
 )
+
+# NYSE early closes: the regular session ends at 1:00 PM ET (10:00 AM PT) on these days.
+NYSE_EARLY_CLOSES: frozenset[date] = frozenset({date(2026, 11, 27), date(2026, 12, 24), date(2027, 11, 26)})
+EARLY_CLOSE_ET = time(13, 0)
 
 KINDS = ("stock", "etf", "leveraged")
 
@@ -112,13 +135,21 @@ def _ticker(index: int, raw: dict) -> Ticker:
     kind = raw.get("kind")
     if kind not in KINDS:
         raise ConfigError(f"{symbol}: kind must be one of {', '.join(KINDS)}, got {kind!r}")
+    aliases = raw.get("aliases") or [name]
+    if isinstance(aliases, str):
+        aliases = [aliases]
+    if not isinstance(aliases, list) or not all(isinstance(alias, str) for alias in aliases):
+        raise ConfigError(f"{symbol}: aliases must be a list of strings")
+    tracks = raw.get("tracks", "")
+    if kind == "leveraged" and not tracks:
+        raise ConfigError(f"{symbol}: tracks is required for leveraged funds")
     return Ticker(
         symbol=symbol,
         name=name,
         kind=kind,
         news_query=raw.get("news_query") or name,
-        aliases=tuple(raw.get("aliases") or (name,)),
-        tracks=raw.get("tracks", ""),
+        aliases=tuple(aliases),
+        tracks=tracks,
     )
 
 
@@ -131,9 +162,12 @@ def load_settings(path: Path | None = None) -> Settings:
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise ConfigError(f"cannot read {path}: {exc}") from exc
 
+    entries = raw.get("ticker", [])
+    if not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries):
+        raise ConfigError("each ticker must be a [[ticker]] table (double brackets)")
     tickers = []
     seen = set()
-    for index, entry in enumerate(raw.get("ticker", []), start=1):
+    for index, entry in enumerate(entries, start=1):
         ticker = _ticker(index, entry)
         if ticker.symbol in seen:
             raise ConfigError(f"{ticker.symbol}: duplicate symbol")

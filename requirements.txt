@@ -2,8 +2,7 @@ pandas
 pyarrow
 requests
 feedparser
-streamlit>=1.37
-altair>=5
+flask>=3.0
 yfinance
 vaderSentiment
 tzdata
