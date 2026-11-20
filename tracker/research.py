@@ -48,7 +48,7 @@ from tracker.orders import (
 )
 from tracker.plans import money
 from tracker.simulate import market_view
-from tracker.snapshot import Loaded, atomic_write_text, load_snapshot
+from tracker.snapshot import Loaded, atomic_write_text, load_snapshot, replace_with_retry
 
 REQUIRED_HEADINGS = (
     "## Big picture",
@@ -587,10 +587,10 @@ def _check_and_swap(p: Paths) -> tuple[list[str], list[str]]:
     if problems:
         return problems, []
     events_problems = _events_problems(events_next)
-    os.replace(analysis_next, p.analysis)
+    replace_with_retry(analysis_next, p.analysis)
     if events_next.exists() and not events_problems:
         try:
-            os.replace(events_next, p.data / EVENTS_FILE)
+            replace_with_retry(events_next, p.data / EVENTS_FILE)
         except OSError as err:
             events_problems = [str(err)]
     return [], events_problems
@@ -756,7 +756,11 @@ def run_research(
             "duration_seconds": round((finished - started).total_seconds()),
         }
         _append_log(log, "result", json.dumps(status, indent=1))
-        _write_status(p.data, status)
+        try:
+            _write_status(p.data, status)
+        except Exception:
+            with contextlib.suppress(OSError):
+                _append_log(log, "error", f"the status file could not be written\n{traceback.format_exc()}")
     finally:
         release_lock(lock)
     return status

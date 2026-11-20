@@ -35,7 +35,7 @@ from tracker.config import (
 )
 from tracker.market import ET, format_pt_time, is_trading_day, next_trading_day, regular_close
 from tracker.plans import money
-from tracker.snapshot import atomic_write_text
+from tracker.snapshot import atomic_write_text, replace_with_retry
 
 log = logging.getLogger(__name__)
 
@@ -367,7 +367,7 @@ def _apply_claimed(conn: Connection, path: Path, now: datetime, prices: Mapping[
     except (ValueError, KeyError, TypeError, RecursionError) as exc:
         log.warning("Claude's orders file is not a hand-over file, set aside as %s: %s", BAD_FILE, exc)
         try:
-            os.replace(path, path.with_name(BAD_FILE))
+            replace_with_retry(path, path.with_name(BAD_FILE))
         except OSError as rename_exc:
             log.warning("Claude's unreadable orders file could not be set aside: %s", rename_exc)
         return False

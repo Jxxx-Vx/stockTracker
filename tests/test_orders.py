@@ -555,8 +555,26 @@ def test_an_unreadable_file_that_cannot_be_set_aside_never_raises(conn, tmp_path
         real_replace(src, dst)
 
     monkeypatch.setattr(orders.os, "replace", bad_file_locked)
+    monkeypatch.setattr("tracker.snapshot.time.sleep", lambda seconds: None)
     assert apply(conn, tmp_path) is False
     assert "could not be set aside" in caplog.text
+
+
+def test_setting_an_unreadable_file_aside_outlasts_a_brief_permission_error(conn, tmp_path, monkeypatch):
+    (tmp_path / PENDING_FILE).write_text("not json{", encoding="utf-8")
+    real_replace, failed = orders.os.replace, []
+
+    def bad_file_busy_once(src, dst):
+        if str(dst).endswith(BAD_FILE) and not failed:
+            failed.append(dst)
+            raise PermissionError(5, "Access is denied")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(orders.os, "replace", bad_file_busy_once)
+    monkeypatch.setattr("tracker.snapshot.time.sleep", lambda seconds: None)
+    assert apply(conn, tmp_path) is False
+    assert failed and (tmp_path / BAD_FILE).read_text(encoding="utf-8") == "not json{"
+    assert not (tmp_path / APPLYING_FILE).exists()
 
 
 @pytest.mark.parametrize("text", ["not json{", '{"valid": []}', "[]"])

@@ -2,6 +2,7 @@
 
 import json
 import os
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -9,6 +10,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from tracker.config import REPLACE_RETRY_DELAYS_SECONDS
 from tracker.market import ET
 
 SNAPSHOT_FILE = "snapshot.json"
@@ -17,13 +19,26 @@ INTRADAY_FILE = "intraday.parquet"
 FETCH_STATUS_FILE = "fetch_status.json"
 
 
+def replace_with_retry(src: Path, dst: Path) -> None:
+    """os.replace, tried again after a short wait while Windows refuses it with PermissionError, as it does
+    while another process has either file open; the last PermissionError is raised."""
+    for delay in (*REPLACE_RETRY_DELAYS_SECONDS, None):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if delay is None:
+                raise
+            time.sleep(delay)
+
+
 def _atomic_write(path: Path, write: Callable[[Path], None]) -> None:
     """Write to a temp file beside `path`, then swap it in, so readers never see a partial file."""
     path = Path(path)
     temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
         write(temp)
-        os.replace(temp, path)
+        replace_with_retry(temp, path)
     finally:
         temp.unlink(missing_ok=True)
 

@@ -402,6 +402,44 @@ def test_analysis_swap_failure_keeps_the_orders_status(home, monkeypatch):
     assert pending(home)["valid"] == [] and analysis_text(home) == OLD
 
 
+def test_a_brief_permission_error_on_the_swaps_is_retried(home, monkeypatch):
+    real_replace, failed = os.replace, []
+
+    def replace(src, dst):
+        if Path(dst).name in ("analysis.md", "events_research.toml") and Path(dst).name not in failed:
+            failed.append(Path(dst).name)
+            raise PermissionError(5, "Access is denied")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(research.os, "replace", replace)
+    monkeypatch.setattr("tracker.snapshot.time.sleep", lambda seconds: None)
+
+    st = run_research(runner=writing_runner(GOOD), claude_path="claude", now=now)
+
+    assert st["state"] == "done" and st["message"] == "analysis updated"
+    assert failed == ["analysis.md", "events_research.toml"]
+    assert analysis_text(home) == GOOD and (paths().data / "events_research.toml").read_text(encoding="utf-8") == (
+        EVENTS_TOML
+    )
+
+
+def test_a_failed_final_status_write_is_logged_and_never_raises(home, monkeypatch):
+    real_write = research._write_status
+
+    def write(data_dir, status):
+        if status["state"] != "running":
+            raise PermissionError(5, "research_status.json is open in another program")
+        real_write(data_dir, status)
+
+    monkeypatch.setattr(research, "_write_status", write)
+
+    st = run_research(runner=writing_runner(GOOD), claude_path="claude", now=now)
+
+    assert st["state"] == "done"
+    assert "research_status.json is open in another program" in log_text(st)
+    assert not (home / "data" / "research.lock").exists()
+
+
 def test_runner_failure_keeps_old_analysis(home):
     calls = []
 

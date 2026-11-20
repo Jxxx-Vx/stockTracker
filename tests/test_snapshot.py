@@ -1,13 +1,18 @@
+import os
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from tests.series import daily_frame, intraday_frame
+from tracker import snapshot
 from tracker.market import PT
 from tracker.snapshot import (
     atomic_write_text,
     load_snapshot,
     read_fetch_status,
+    replace_with_retry,
     save_snapshot,
     write_fetch_status,
 )
@@ -83,3 +88,43 @@ def test_fetch_status_keeps_last_success_across_a_failure(tmp_path):
         "ok": False,
         "message": "Yahoo didn't respond: timeout",
     }
+
+
+def _flaky_replace(monkeypatch, failures):
+    """os.replace that raises PermissionError `failures` times, as Windows does while another process has the
+    file open, then works; sleeps are recorded instead of slept."""
+    real_replace, calls, sleeps = os.replace, [], []
+
+    def replace(src, dst):
+        calls.append(Path(dst).name)
+        if len(calls) <= failures:
+            raise PermissionError(5, "Access is denied")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(snapshot.os, "replace", replace)
+    monkeypatch.setattr(snapshot.time, "sleep", sleeps.append)
+    return calls, sleeps
+
+
+def test_replace_with_retry_outlasts_a_brief_permission_error(tmp_path, monkeypatch):
+    calls, sleeps = _flaky_replace(monkeypatch, failures=2)
+    (tmp_path / "a.txt").write_text("new", encoding="utf-8")
+    (tmp_path / "b.txt").write_text("old", encoding="utf-8")
+    replace_with_retry(tmp_path / "a.txt", tmp_path / "b.txt")
+    assert (tmp_path / "b.txt").read_text(encoding="utf-8") == "new"
+    assert len(calls) == 3 and len(sleeps) == 2 and all(0.1 <= s <= 0.3 for s in sleeps)
+
+
+def test_replace_with_retry_gives_up_after_five_attempts(tmp_path, monkeypatch):
+    calls, sleeps = _flaky_replace(monkeypatch, failures=99)
+    (tmp_path / "a.txt").write_text("new", encoding="utf-8")
+    with pytest.raises(PermissionError):
+        replace_with_retry(tmp_path / "a.txt", tmp_path / "b.txt")
+    assert len(calls) == 5 and len(sleeps) == 4
+
+
+def test_atomic_write_retries_the_swap(tmp_path, monkeypatch):
+    _flaky_replace(monkeypatch, failures=1)
+    atomic_write_text(tmp_path / "status.json", "{}")
+    assert (tmp_path / "status.json").read_text(encoding="utf-8") == "{}"
+    assert [p.name for p in tmp_path.iterdir()] == ["status.json"]
