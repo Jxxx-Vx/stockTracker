@@ -24,6 +24,7 @@ Everything runs on this PC. Prices and headlines come from free sources: Yahoo F
 5. [Trade plans](#trade-plans)
 6. [Claude's research](#claudes-research)
 7. [The simulated accounts](#the-simulated-accounts)
+   - [Regime sizing](#regime-sizing)
    - [Traders](#traders)
 8. [What runs automatically (and the Auto menu)](#what-runs-automatically-and-the-auto-menu)
 9. [Running and stopping the server](#running-and-stopping-the-server)
@@ -89,7 +90,7 @@ Six tabs. Everything fits on one screen; long panels scroll inside themselves.
 - One ranked list, by **Best buys** score by default. The setup tag (Uptrend, Near the 200-day, Downtrend…) shows each stock's situation, with Dip buys and the not-ranked funds below.
 - **Click a stock** to see:
   - **Why it's ranked here:** the total as a formula, then one card per part (Trend, Value, Quality, Analysts, Resilience, News), each with its score, weight, contribution and reasons using real numbers.
-  - The **trade plan card** (buy, stop, target or risk, and the rule in words).
+  - The **trade plan card** (buy, stop, target or risk, and the rule in words), with the ticker's **volatility chip**, e.g. "High volatility · ATR 4.2%" (see [Regime sizing](#regime-sizing)).
   - The **6-month chart** with the 50-day and 200-day averages and the plan's lines.
   - **Claude's case:** Case for, Case against, Verdict, and My entry.
   - **Headlines:** key ones first, with a link to all of that ticker's news.
@@ -104,7 +105,7 @@ Six tabs. Everything fits on one screen; long panels scroll inside themselves.
   - **No plan (error):** the plan couldn't be computed.
 - **Click a stock** to see:
   - why it's in play, in plain English
-  - the trade plan card
+  - the trade plan card, with the volatility chip
   - the points breakdown: Move /35, Volume /30, Range /20, News /15, with the in-play test ✓/✗
   - key levels: previous close, open, high, low, last and VWAP
   - today's chart with the plan lines
@@ -124,12 +125,13 @@ Six tabs. Everything fits on one screen; long panels scroll inside themselves.
   - **today's change**, e.g. "▲ +$280.25 today (+0.3%)", or the last session's change on a weekend
   - total return and return vs QQQ
   - max drawdown, win rate, average win and loss, overall and split by day, trend and dip
+  - **heat** on the Rules card: "Heat 5.0% of a 30% cap", the risk open now if every stop is hit (hover for open positions and pending buys). It turns amber from 80% of the cap.
 - **One chart:** both accounts and QQQ, each rebased to $100,000 at the start. Times the PC was off show as hatched gaps, never joined up.
 - **Lists:** open positions, open orders, trade history, and orders that never filled (with reasons).
 - **Click any trade, position or order** to open its **decision log:**
   1. **Why this trade:** the plan or rule it followed and each check ✓/✗. For Claude, its reason word for word and whether it followed the rule plan.
   2. **Why this price:** where the level came from, which 5-minute bar triggered it, the fill rule and the slippage.
-  3. **Why this many shares:** the sizing table, with the binding limit marked.
+  3. **Why this many shares:** the sizing table, with the binding limit marked. A Rules buy adds a fourth row, the heat cap.
   4. **Stops and targets:** where each came from, and every trailing-stop raise.
   5. **Why it closed:** stop, target, end of day, time stop or sell order, with P&L and the result in R (multiples of the risk taken).
   6. **Never filled:** expired, rejected, or not enough cash.
@@ -217,7 +219,7 @@ The top 5 are shown and tagged "against the trend".
 
 - **Overall breadth:** add up the points of the signals that have data. **Healthy** at +2 or more, **Weak** at −2 or less, **Mixed** in between. It's **n/a** when fewer than 3 signals have data.
 - **The adjustment:** a **Risk-on** market on **Weak** breadth becomes **Mixed** ("narrow rally"). A **Risk-off** market on **Healthy** breadth with VIX falling becomes **Mixed** ("improving breadth"). Otherwise the mood stands.
-- **The Rules account acts on the adjusted mood:** its Risk-off block on new trend entries only applies when the mood is still Risk-off after breadth.
+- **The Rules account acts on the adjusted mood:** its Risk-off block on new trend entries only applies when the mood is still Risk-off after breadth, and its sizing follows the adjusted mood too (see [Regime sizing](#regime-sizing)).
 - **On the page:** the mood line ends with e.g. "Breadth: Weak · Narrow · 3/11 sectors > 50-day · VIX rising · term inverted". Compact shows just "Breadth: Weak". Click the mood line for a popover with every metric, today's and the 20-day leading and lagging sectors, all 11 sectors, and the reason lines.
 - **Research:** the breadth summary goes into Claude's research prompt as data lines.
 - **In the snapshot and dashboard:** `mood.breadth` (every metric, its points, the label and reason lines), `mood.base_mood` and `mood.adjusted_by`.
@@ -309,6 +311,8 @@ The menu shows the last run's model, duration and cost.
 
 Example: risking 15% allows 4,310 shares, but the cash only covers 348, so it buys **348 shares, limited by cash**.
 
+The Rules account scales that budget for the market first and adds a fourth limit, the portfolio heat cap: see [Regime sizing](#regime-sizing).
+
 **Exits:**
 - Day trades are always sold on the last bar before the close. A day trade still open when the PC slept through the close is sold at the next chance, logged "closed late". This is the only exception to never backfilling.
 - Dip trades have a 10-trading-day time stop.
@@ -320,7 +324,8 @@ Example: risking 15% allows 4,310 shares, but the cash only covers 348, so it bu
 - **Stale orders expire** after 45 minutes unfilled. If the ticker is still a pick with a valid plan, a fresh order is placed on a later cycle, at most 2 times per ticker per day, and only inside the day-order window (never in the last hour). Every cancel and expiry is logged with its numbers.
 - **Trend buys:** at the open, from the top-5 trend picks plus on-deck triggers.
 - **Risk-off:** no new trend buys on Risk-off days.
-- **Dip buys:** traded at 7.5% risk, Risk-off days included.
+- **Dip buys:** traded at 7.5% risk before the market's scaling, Risk-off days included.
+- **Sized for the market:** every buy follows [Regime sizing](#regime-sizing), with the factor and the reason in its decision log.
 - **Trailing stops:** trend stops only move up, starting once the close is above the 50-day.
 
 **Claude account:**
@@ -333,6 +338,36 @@ Example: risking 15% allows 4,310 shares, but the cash only covers 348, so it bu
 - **No trading while the PC is off or asleep, and none is filled in afterwards.** Missed time shows as a gap.
 - **Every trade keeps a decision log** written at the moment it happens (see [Accounts](#accounts)).
 
+### Regime sizing
+
+The Rules account, and the regime-aware Traders, size every buy for the market (`tracker/regime.py`; the constants sit together in `tracker/config.py`). The Claude account keeps the sizing its orders say.
+
+- **The mood sets a factor** on the risk per trade, from the adjusted mood (after breadth):
+
+| Mood | Risk factor | Day and dip buys need reward:risk of |
+|---|---|---|
+| Risk-on | 1.0× | 1.5 (the plans' own minimum) |
+| Mixed | 0.6× | 1.75 |
+| Risk-off | 0.4× | 2.0 |
+| Unknown (no index data) | 1.0× | 1.5 |
+
+- **Volatility** is ATR(14) as a percent of the price, from the completed daily bars:
+
+| Label | ATR % of price | Risk factor | Typical |
+|---|---|---|---|
+| Low | under 1.5% | 1.0× | GLD, O |
+| Normal | 1.5–3.5% | 1.0× | most large caps |
+| High | 3.5–6% | 0.7× | PLTR, SOFI, ALAB |
+| Extreme | 6% and up | 0.4× | 3× funds on a busy week |
+
+  A ticker with fewer than 15 daily bars has no label and keeps its risk. The label is on every plan card, and in the API (`volatility` in `/api/dashboard` and `/api/ticker/<sym>`).
+- **The two multiply:** a Mixed day on a High-volatility name is 15% × 0.6 × 0.7 = **6.3%** risk. Step 1 of the decision log says so: "Mixed market: risk 0.6× · volatility High (ATR 4.2% of the price): risk 0.7× → 15% × 0.42 = 6.3% risk per trade".
+- **Risk-off:** trend buys are still blocked. Day buys go on at 15% × 0.4 = 6%, and dip buys at 7.5% × 0.4 = 3%, each needing a reward:risk of 2.0.
+- **A plan short of the mood's reward:risk** is recorded as rejected, e.g. "Mixed market: reward:risk 1.60 is below the 1.75 it needs", and isn't tried again that session.
+- **Portfolio heat** is the risk open if every stop were hit: (entry − stop) × shares over the open positions, plus the pending buys, as a share of equity. A pending buy counts with the shares it would get if it filled now, oldest first, each on the cash the ones before it leave.
+  - **The cap is 30%.** A buy is sized down to fit under it, shown as a fourth row of the sizing table. If what fits is under a quarter of what it would otherwise get, it is skipped with the reason, both before it is placed and at the fill.
+  - With cash-only sizing, a position can't risk more than its value times its stop distance, so the heat stays under the widest stop distance held (about 5–10% for trend stops). The cap rarely binds: it is a backstop.
+
 ### Traders
 
 100 simulated traders, each a different rule-based persona, compete from $100,000 each. **They use no Claude at all:** each one is a handful of parameters applied to the same rule plans the Rules account trades, run by plain Python on every 5-minute cycle, after the Rules and Claude accounts.
@@ -342,16 +377,17 @@ Example: risking 15% allows 4,310 shares, but the cash only covers 348, so it bu
   - **risk** per trade (0.5%–15%), the most in one position (10%–100%), the most positions (1–10)
   - a **stop** at 0.5×, 1× or 1.5× the plan's distance, a **target** (the plan's, none, or a multiple of the risk), a **time limit** (none, 5, 10 or 20 trading days)
   - whether it **sits out Risk-off days**, its **universe** (all, no leveraged, tech only, leveraged only) and how far down a ranked list it buys (`top_n`)
+  - whether it is **regime-aware** (`regime_aware = true`; false when left out). Exactly 50 are, half of each strategy, spread across the risk range. A regime-aware trader sizes the [Regime sizing](#regime-sizing) way: its own risk × the mood's factor × the volatility factor, under the 30% heat cap, and its decision log says so. The others trade their risk as written, whatever the market.
   - A bad entry is skipped and listed on the tab; the rest still trade. The bands for the risk levels are in `tracker/config.py`.
 - **Accounts:** each trader is its own account (`persona:<id>`) in `accounts.db`, on the same engine: the same fills, slippage, sizing and decision logs, never backfilled, day trades sold before the close. A trader starts the first trading day the loop sees it, so one you add later starts then. The Rules and Claude accounts are never touched. A cycle for all 100 takes well under a second.
 - **The tab:**
   - **Highlights:** best and worst today, the biggest winning trade, the longest win streak, the most active today. Click one to open that trader.
-  - **Strategies:** per strategy, the number of traders, average and median return, the share in profit, and the best and worst member. Click a row to show only that strategy.
+  - **Strategies:** per strategy, the number of traders, average and median return, the share in profit, and the best and worst member. Under them, the same numbers for **Regime-aware** against **Not regime-aware**, to see whether sizing for the market pays. Click a row to show only that strategy or group.
   - **Crowd:** the tickers the traders hold now, "held by 34 · bought today by 5". Click a ticker to show its holders; Trend and Day open its pane.
   - **Leaderboard:** sortable by any column (return, best first, by default) and searchable from the header box. Return and rank follow the period: **Today**, **This week** or **Since start**. Columns: rank, movement since the last close's rank (▲/▼), return, today, vs QQQ, win rate, max drawdown, a Sharpe-like ratio (mean daily return ÷ its standard deviation × √252, n/a under 5 days), profit factor (gross wins ÷ gross losses, n/a with no loss), trades and value.
-  - **Group by** strategy, risk level (Cautious <1%, Moderate 1–5%, Aggressive 5–10%, Reckless >10%) or universe; groups collapse and show their count, average and best member. **Filters:** strategy and risk chips, "Holding positions now", "Traded today". The header says "Filtered: N of 100".
+  - **Group by** strategy, risk level (Cautious <1%, Moderate 1–5%, Aggressive 5–10%, Reckless >10%), universe or regime-aware; groups collapse and show their count, average and best member. **Filters:** strategy, risk and regime-aware chips, "Holding positions now", "Traded today". The header says "Filtered: N of 100".
   - **☆ pins** keep your favourites at the top (saved in this browser). **Compare:** tick 2–4 traders and press Compare for their curves against QQQ.
-  - **The trader:** bio, rules in plain English, stats, rank at each close, value against QQQ, and positions, orders and trades. Click one to read its decision log, which names the persona and the rule that picked it.
+  - **The trader:** bio, a "Regime-aware" tag when it is, rules in plain English, stats, rank at each close, value against QQQ, and positions, orders and trades. Click one to read its decision log, which names the persona and the rule that picked it.
 - **Compact** keeps the highlights, the leaderboard's rank, name, return and today, and a short detail.
 - Every number is worked out on the server (`tracker/traders_view.py`); the page only shows it. Each session's ranks are kept in `accounts.db` (`trader_ranks`) for the rank movement.
 
@@ -497,6 +533,7 @@ tracker/
   news.py / events.py     headlines + tone / events calendar
   accounts.py             simulated-account engine: SQLite, sizing, fills, decision logs
   rules_account.py        the Rules account's trading rules
+  regime.py               regime sizing: the mood's and the volatility's risk factors, the volatility labels
   personas.py             the Traders personas: personas.toml, checks, rules in words
   traders.py              the personas' trading on each cycle
   traders_view.py         the Traders tab's numbers and payloads
@@ -525,7 +562,7 @@ docs/superpowers/         design specs, mockups and build plans
 python -m pytest -q
 ```
 
-About 1,000 tests. They use fake data and never touch Yahoo, Claude or your real `data/` folder. A few page tests need Node and are skipped without it.
+About 1,100 tests. They use fake data and never touch Yahoo, Claude or your real `data/` folder. A few page tests need Node and are skipped without it.
 
 ## Removing
 
@@ -564,3 +601,4 @@ Approved mockups are in `docs/superpowers/specs/mockup-v5/` and `mockup-accounts
 - The PC is never woken.
 - The page gained compact mode, today's change, the redesigned News tab and the finance word list for news tone.
 - Best buys was added as one combined ranking.
+- Regime sizing came after market breadth: the risk per trade scales with the mood and each ticker's volatility, under a 30% portfolio heat cap, for the Rules account and half the Traders.

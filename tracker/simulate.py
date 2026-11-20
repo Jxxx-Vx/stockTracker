@@ -159,7 +159,7 @@ def run(conn: Connection, now: datetime, meta: dict, market: MarketView) -> None
     fills_ran = bool(market.bars)
     if fills_ran:
         if get_note(conn, TREND_DONE_NOTE) != today.isoformat():
-            rules_account.place_trend_orders(conn, now, meta)
+            rules_account.place_trend_orders(conn, now, meta, market.prices)
             set_note(conn, TREND_DONE_NOTE, today.isoformat())
         if clock >= last_regular_bar_start(today):
             _expire_day_buys(conn, now)
@@ -169,8 +169,8 @@ def run(conn: Connection, now: datetime, meta: dict, market: MarketView) -> None
             log.exception("the Rules account's unfilled orders could not be reviewed this cycle")
         process_fills(conn, now, market.bars, market.prices)
         if RULES_DAY_ORDERS_FROM_ET <= clock < _day_orders_until(today):
-            rules_account.place_day_orders(conn, now, meta)
-            rules_account.place_dip_orders(conn, now, meta)
+            rules_account.place_day_orders(conn, now, meta, market.prices)
+            rules_account.place_dip_orders(conn, now, meta, market.prices)
         if clock >= last_regular_bar_start(today):
             _day_exits(conn, now, market.bars)
         _time_stops(conn, now, market.bars, today, clock)

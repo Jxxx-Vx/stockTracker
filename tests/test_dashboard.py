@@ -21,14 +21,14 @@ TICKERS = {"UPCO", "DOWNCO", "NEWCO", "LEVX"}
 DASHBOARD_KEYS = {
     "now", "fetched_at", "session", "session_date", "status_line", "banner",
     "mood", "trend", "trend_picks", "best_picks", "on_deck", "day", "day_picks", "most_in_play", "day_badges",
-    "trend_plans", "day_plans", "dip", "dip_picks", "dip_plans", "dip_panel", "errors",
+    "trend_plans", "day_plans", "dip", "dip_picks", "dip_plans", "dip_panel", "volatility", "errors",
     "tickers", "sparks", "events", "event_errors", "analysis", "research", "fetch", "accounts",
     "config_error", "accounts_error", "poll_seconds",
 }
 DETAIL_KEYS = {
     "symbol", "name", "kind", "tracks", "trend", "day", "trend_plan", "day_plan", "badge",
     "daily", "intraday", "levels", "best_breakdown", "trend_breakdown", "day_breakdown", "headlines", "catalysts", "notes",
-    "dip", "dip_plan", "dip_breakdown",
+    "dip", "dip_plan", "dip_breakdown", "volatility",
 }
 UPCO_NOTES = """## Big picture
 
@@ -465,6 +465,16 @@ def test_payloads_are_strict_json_when_the_snapshot_holds_nan(snap):
 # --- Accounts ---------------------------------------------------------------------
 
 
+def test_each_tickers_volatility_reaches_the_page(snap):
+    payload = dashboard(FAKE_NOW)
+    vol = payload["volatility"]
+    assert vol and all(v["label"] in {"Low", "Normal", "High", "Extreme"} for v in vol.values())
+    symbol = next(iter(vol))
+    assert ticker_detail(symbol, FAKE_NOW)["volatility"] == vol[symbol]
+    edit_meta(snap, lambda meta: meta.pop("volatility"))  # a snapshot from before volatility existed
+    assert dashboard(FAKE_NOW)["volatility"] == {} and ticker_detail(symbol, FAKE_NOW)["volatility"] is None
+
+
 def test_accounts_payload_before_and_after_start(snap):
     before = accounts_payload(FAKE_NOW)
     assert before["started_on"] is None and before["accounts"] == [] and before["equity"] == []
@@ -490,6 +500,8 @@ def test_accounts_payload_before_and_after_start(snap):
     assert len(after["equity"]) == 1
     assert after["research_orders"]["dropped"] == [overflow]
     assert after["trend_skipped"] is None
+    heat = after["accounts"][0]["heat"]
+    assert (heat["fraction"], heat["open"], heat["pending"], heat["cap_fraction"]) == (0.0, 0.0, 0.0, 0.30)
     strict(after)
 
     summary = dashboard(FAKE_NOW)["accounts"]

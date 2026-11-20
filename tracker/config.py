@@ -73,6 +73,20 @@ DIP_PICKS = 5; DIP_MA_DAYS = 20; DIP_LOW_DAYS = 10
 DIP_ENTRY_FACTOR = 1.001; DIP_STOP_ATR = 0.5; DIP_MIN_REWARD_RISK = 1.5; DIP_TIME_STOP_DAYS = 10
 DIP_RISK_FRACTION = 0.075   # the Rules account's dip buys: half the shared 15% (Task 20)
 
+# Regime sizing (tracker/regime.py), for the Rules account and the regime-aware Traders personas; Claude's orders
+# keep their own sizing. The risk per trade is the base risk × the mood's factor × the ticker's volatility factor.
+REGIME_RISK_FACTORS = {"Risk-on": 1.0, "Mixed": 0.6, "Risk-off": 0.4}   # by the adjusted mood; Unknown: 1.0
+# The Rules account's day and dip buys need this reward:risk or better (the plans themselves ask for 1.5).
+REGIME_MIN_REWARD_RISK = {"Risk-on": 1.5, "Mixed": 1.75, "Risk-off": 2.0}
+# Volatility: ATR(14) as a fraction of the price, from the completed daily bars. Each label holds values below its
+# limit: Low <1.5% (GLD, O), Normal 1.5-3.5% (most large caps), High 3.5-6% (PLTR, SOFI, ALAB), Extreme 6% and up
+# (the 3× funds on a busy week).
+VOLATILITY_BANDS = (("Low", 0.015), ("Normal", 0.035), ("High", 0.06), ("Extreme", float("inf")))
+VOLATILITY_RISK_FACTORS = {"Low": 1.0, "Normal": 1.0, "High": 0.7, "Extreme": 0.4}
+# Portfolio heat: the open risk, sum of (entry − stop) × shares over open positions and pending buys, over equity.
+HEAT_CAP = 0.30        # a new buy is sized down to stay under it
+HEAT_MIN_FIT = 0.25    # ... and skipped when what fits is under a quarter of the shares it would otherwise get
+
 # Best buys: one combined 0-100 ranking. Each component is 0-100; the total reweights over the ones with data.
 BEST_WEIGHTS = {"trend": 0.25, "value": 0.25, "quality": 0.15, "analysts": 0.15, "resilience": 0.10, "news": 0.10}
 BEST_MIN_COMPONENTS = 3; BEST_PICKS = 5

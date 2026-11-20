@@ -20,6 +20,11 @@ A persona's order uses the plan's levels with its modifiers on top: the stop's d
 from the plan, none, or a multiple of the risk, its risk fraction, position cap and maximum positions, its
 universe, and no new buys on Risk-off days when it sits them out. Each order's decision log names the persona and
 the rule that picked the ticker.
+
+A regime-aware persona (half of them) also sizes like the Rules account (tracker.regime): its risk × the mood's
+factor × the ticker's volatility factor, said in its decision log, with every buy under the portfolio heat cap. A
+buy that would barely fit under the cap is recorded as rejected, with the reason, instead of placed. The others
+trade their risk as written.
 """
 
 import logging
@@ -28,17 +33,19 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from sqlite3 import Connection, Row
 
-from tracker import rules_account
+from tracker import regime, rules_account
 from tracker.accounts import (
     PERSONA_PREFIX,
     batch,
     equity_of,
     get_note,
+    heat_skip,
     live_orders,
     open_positions,
     place_order,
     process_fills,
     record_equity,
+    record_rejected,
     session_orders,
     set_note,
     set_order_status,
@@ -48,6 +55,7 @@ from tracker.config import (
     ACCOUNT_START_CASH,
     DIP_ENTRY_FACTOR,
     DIP_TIME_STOP_DAYS,
+    HEAT_CAP,
     MARKET_BENCHMARK,
     RULES_DAY_ORDERS_FROM_ET,
 )
@@ -317,6 +325,8 @@ def place_orders(conn: Connection, p: Persona, c: Cycle) -> int:
 
 
 def _order(conn: Connection, p: Persona, c: Cycle, strategy: str, candidate: Candidate) -> bool:
+    """Place the persona's buy on the candidate's plan; False when it has no usable levels, or (regime-aware) the
+    heat cap leaves too little room, which is recorded as a rejected order so it isn't tried again this session."""
     plan = candidate.plan
     lv = levels(p, plan)
     if lv is None:
@@ -326,12 +336,25 @@ def _order(conn: Connection, p: Persona, c: Cycle, strategy: str, candidate: Can
         order = "trigger"
     market = order == "market"
     cap = rules_account._positive((plan.get("inputs") or {}).get("cap")) if market else None
+    reason = f"{p.name} · {STRATEGY_LABELS[strategy]}: {plan.get('rule', '')}"
     why = [
         f"{p.name} ({p.id}), {STRATEGY_LABELS[strategy]} rule: {candidate.why}",
         f"{STYLE_WORDS.get(style, 'Plan')}, {plan.get('headline', '')}",
         rules_account._context_line(c.meta, candidate.symbol, candidate.score if style == "day" else None),
         _modifiers_line(p, lv, plan),
     ]
+    fraction, heat_cap = p.risk_fraction, None
+    if p.regime_aware:
+        scale = regime.risk_scale(c.meta, candidate.symbol, p.risk_fraction)
+        fraction, heat_cap = scale.fraction, HEAT_CAP
+        why.append(f"Regime-aware: {scale.line}")
+        price = (cap or c.market.prices.get(candidate.symbol)) if market else lv.entry
+        why_not = heat_skip(conn, p.account, c.market.prices, price=price, stop=lv.stop, risk_fraction=fraction)
+        if why_not is not None:
+            entry = {"order": order, "price": lv.entry, "stop": lv.stop, "target": lv.target, "expires": "today"}
+            record_rejected(conn, p.account, symbol=candidate.symbol, reason=reason, source=p.account,
+                            why_not=why_not, now=c.now, style=style, entry=entry)
+            return False
     place_order(
         conn,
         p.account,
@@ -344,14 +367,15 @@ def _order(conn: Connection, p: Persona, c: Cycle, strategy: str, candidate: Can
         target=lv.target,
         expires="today",
         session_date=c.today,
-        reason=f"{p.name} · {STRATEGY_LABELS[strategy]}: {plan.get('rule', '')}",
+        reason=reason,
         source=p.account,
         why=why,
         where=[_where(plan)],
         now=c.now,
         cap=cap if market and style == "trend" else None,
-        risk_fraction=p.risk_fraction,
+        risk_fraction=fraction,
         levels=[lv.stop_line, lv.target_line],
+        heat_cap=heat_cap,
     )
     return True
 
