@@ -1283,7 +1283,7 @@ def test_scheduled_run_runs_on_a_trading_day(home, monkeypatch):
     monkeypatch.setattr(research, "run_research", fake_run)
 
     assert main(["--scheduled"], now=datetime(2026, 11, 27, 6, 10, tzinfo=PT)) == 0  # an early close still trades
-    assert calls == [{"model": None}]
+    assert calls == [{"model": None, "session": "morning"}]  # the journal records it as the morning run
 
 
 def test_main_without_model_and_failed_run(home, monkeypatch):
@@ -1341,7 +1341,7 @@ def test_a_manual_run_still_works_with_auto_research_off(home, monkeypatch):
     monkeypatch.setattr(research, "run_research", fake_run)
 
     assert main([], now=datetime(2026, 11, 27, 6, 10, tzinfo=PT)) == 0
-    assert calls == [{"model": None}]
+    assert calls == [{"model": None, "session": "manual"}]
 
 
 def test_the_model_setting_is_used_for_every_run(home):

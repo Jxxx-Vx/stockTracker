@@ -68,12 +68,12 @@ def _server_log(home):
 @pytest.mark.launches
 def test_catch_up_launches_once(home, monkeypatch):
     launched = []
-    monkeypatch.setattr(startup, "launch_research", lambda: launched.append(True))
+    monkeypatch.setattr(startup, "launch_research", lambda **kwargs: launched.append(kwargs))
     assert catch_up(at(19, 9, 0)) == "launched: no research run has finished since Thu Nov 19 6:10 AM PT"
-    assert launched == [True]
+    assert launched == [{"session": "catch-up"}]  # the journal records the run as a catch-up
     assert (home / "data" / CATCH_UP_FILE).read_text(encoding="utf-8") == "2026-11-19"
     assert catch_up(at(19, 9, 5)) == "not due: already caught up once today"
-    assert launched == [True]
+    assert len(launched) == 1
     logged = _server_log(home)
     assert "catch-up research: launched: no research run has finished since Thu Nov 19 6:10 AM PT" in logged
     assert "catch-up research: not due: already caught up once today" in logged
@@ -82,7 +82,7 @@ def test_catch_up_launches_once(home, monkeypatch):
 @pytest.mark.launches
 def test_catch_up_writes_the_date_before_launching(home, monkeypatch):
     seen = []
-    monkeypatch.setattr(startup, "launch_research", lambda: seen.append((home / "data" / CATCH_UP_FILE).exists()))
+    monkeypatch.setattr(startup, "launch_research", lambda **kwargs: seen.append((home / "data" / CATCH_UP_FILE).exists()))
     catch_up(at(19, 9, 0))
     assert seen == [True]
 

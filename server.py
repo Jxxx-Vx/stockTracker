@@ -30,7 +30,7 @@ from flask import Flask, Response, request
 from werkzeug.exceptions import HTTPException
 
 import tracker.dashboard as payloads
-from tracker import accounts, loop, personas, research, settings, startup, traders_view, watchlist_edit
+from tracker import accounts, journal, loop, personas, research, settings, startup, traders_view, watchlist_edit
 from tracker.config import REQUEST_HEADER, SERVER_HOST, SERVER_PORT, Paths, paths
 from tracker.snapshot import FETCH_STATUS_FILE, SNAPSHOT_FILE
 
@@ -65,6 +65,7 @@ DASHBOARD_DATA_FILES = (
 
 _SYMBOL = re.compile(watchlist_edit.SYMBOL_PATTERN)
 BAD_TRADER = "bad trader id"
+BAD_JOURNAL_ID = "bad journal entry id"
 COMPARE_HELP = "Compare takes 2 to 4 different trader ids: ?ids=a,b"
 COMPARE_MIN, COMPARE_MAX = 2, 4
 # What /api/traders is built from: the personas, the accounts database and the snapshot's prices.
@@ -244,6 +245,23 @@ def create_app(
             return _error(BAD_TRADER, 400)
         body = traders_view.trader_payload(ident, clock())
         return _error("unknown trader", 404) if body is None else _json(body)
+
+    @app.get("/api/journal")
+    def journal_list():
+        return _json(journal.list_payload(paths().data))
+
+    @app.get("/api/journal/ticker/<symbol>")
+    def journal_ticker(symbol: str):
+        if not _is_symbol(symbol):
+            return _error(BAD_SYMBOL, 400)
+        return _json(journal.ticker_payload(paths().data, symbol))
+
+    @app.get("/api/journal/<ident>")
+    def journal_entry(ident: str):
+        if journal.ID_PATTERN.fullmatch(ident) is None:
+            return _error(BAD_JOURNAL_ID, 400)
+        entry = journal.entry_payload(paths().data, ident)
+        return _error("unknown journal entry", 404) if entry is None else _json(entry)
 
     @app.post("/api/refresh")
     def refresh():

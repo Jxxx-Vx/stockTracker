@@ -21,6 +21,7 @@
     <button role="tab" type="button" data-tab="news" aria-selected="false">News</button>
     <button role="tab" type="button" data-tab="accounts" aria-selected="false">Accounts</button>
     <button role="tab" type="button" data-tab="traders" aria-selected="false">Traders</button>
+    <button role="tab" type="button" data-tab="journal" aria-selected="false">Journal</button>
   </nav>
   <div class="status" id="status">Loading…</div>
   <div class="spacer"></div>
@@ -180,6 +181,17 @@
   </div>
   <section class="panel" id="tr-detail"></section>
   <section class="panel c-hide" id="tr-pane"></section>
+</main>
+<main class="view" id="v-journal">
+  <section class="panel" id="j-runs">
+    <div class="head"><h2 class="sec sec-journal">Research journal</h2><span class="sub" id="j-sub"></span></div>
+    <div class="j-controls">
+      <label class="j-pick">Ticker <select id="j-ticker" aria-label="Claude's takes on one ticker across runs"><option value="">All tickers</option></select></label>
+      <button class="btn mini" type="button" id="j-clear" hidden>All runs</button>
+    </div>
+    <div class="scroll" id="j-list"></div>
+  </section>
+  <section class="panel" id="j-pane"></section>
 </main>
 <div id="tip"></div>
 </body>

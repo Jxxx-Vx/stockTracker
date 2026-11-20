@@ -1,5 +1,5 @@
 """Static checks on the page's own files under web/ (addendum A4, A5): nothing loads from another origin, the
-vendored libraries are pinned by hash, the shell has its six tabs, and untrusted text has one way into HTML."""
+vendored libraries are pinned by hash, the shell has its seven tabs, and untrusted text has one way into HTML."""
 
 import hashlib
 import re
@@ -8,7 +8,7 @@ from pathlib import Path
 
 WEB = Path(__file__).resolve().parent.parent / "web"
 VENDOR = WEB / "vendor"
-TABS = ["overview", "trend", "day", "news", "accounts", "traders"]
+TABS = ["overview", "trend", "day", "news", "accounts", "traders", "journal"]
 # An absolute URL where the page would fetch it: in src= or href=, in CSS url( ), or in a JS import.
 FOREIGN = re.compile(
     r"""(?:\b(?:src|href)\s*=\s*["']?|\burl\(\s*["']?|\bimport\b[^;'"]*["']|\bimport\(\s*["'])https?://""",
@@ -70,7 +70,7 @@ def test_vendored_files_are_pinned():
         assert licence in licences
 
 
-def test_index_has_the_six_tabs_and_views():
+def test_index_has_the_seven_tabs_and_views():
     shell = _Shell()
     shell.feed(_read(WEB / "index.html"))
     assert shell.tabs == TABS
