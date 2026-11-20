@@ -110,6 +110,35 @@ def test_sentiment_positive():
     assert add_sentiment([h("Micron soars on record profit")])[0].compound > 0.3
 
 
+def tone_of(title):
+    return tone_word(add_sentiment([h(title)])[0].compound)
+
+
+@pytest.mark.parametrize("title", [
+    "Oracle shares drop 65% from record",
+    "Gold falls more than 30% from January record high",
+    "Gold, Silver Prices Crash Up to 7%… Massive Sell-Off",
+    "Anthropic shares fall 6% in premarket amid AI selloff",
+    "Oracle Stock Just Closed at Its Lowest Price Since April 2024",
+])
+def test_finance_lexicon_reads_market_drops_as_negative(title):
+    assert tone_of(title) == "negative"
+
+
+@pytest.mark.parametrize("title", [
+    "Nvidia stock jumps after earnings beat and raised guidance",
+    "Analyst upgrades Tesla to outperform as shares rally",
+    "AMD shares surge to record high on bullish AI outlook",
+])
+def test_finance_lexicon_reads_market_gains_as_positive(title):
+    assert tone_of(title) == "positive"
+
+
+def test_finance_lexicon_keeps_a_filing_headline_from_reading_strongly_positive():
+    compound = add_sentiment([h("Apple Inc. $AAPL Holdings Trimmed by Convergence Financial LLC")])[0].compound
+    assert compound <= 0.3
+
+
 @pytest.mark.parametrize("title,symbol,aliases,expected", [
     ("Micron raises guidance", "MU", ("Micron",), True), ("Chipmakers rally", "MU", ("Micron",), False),
     ("MU shares jump", "MU", ("Micron",), True), ("Gold hits record", "GLD", ("gold",), True),
