@@ -1,9 +1,12 @@
-/* The News tab (addendum A5, A14): every headline that names its ticker from the last 72 hours, newest first,
-   with ticker filter chips. Rows come from /api/news (all tickers) or /api/news?symbol=X (one), fetched when
-   the tab opens, when a chip is chosen and on every refresh. Headline text is shown as text; a link is kept
-   only when it is http(s). The header's search narrows the chip's rows to headlines holding every word (A22). */
+/* The News tab (addendum A5, A14): every headline that names its ticker from the last 72 hours, with ticker filter
+   chips. Rows come from /api/news (all tickers) or /api/news?symbol=X (one), fetched when the tab opens, when a
+   chip is chosen and on every refresh. Two columns: Top stories (research's key headlines, then the newest real
+   headline of each ticker) and Latest (the rest, in time groups, with fund-holdings filings folded into one row
+   per group; see newsgroup.js). Headline text is shown as text; a link is kept only when it is http(s). The
+   header's search narrows both columns to headlines holding every word (A22). */
 
 import { searchFor, setFiltered, state } from '../app.js';
+import { latestGroups, topStories } from './newsgroup.js';
 import { hasWords } from './tables.js';
 import { ago, api, esc, safeLink } from './util.js';
 
@@ -12,8 +15,8 @@ const TONES = { positive: ['pos', 'Positive'], negative: ['neg', 'Negative'], mi
 const EMPTY_ALL = 'No headlines naming your tickers in the last 72 hours.';
 
 // The rows shown and which filter they are for (undefined: none loaded yet), the per-ticker counts, the
-// All count from the last unfiltered load, and the fetch in flight.
-const local = { rows: null, shownFor: undefined, counts: {}, allCount: null, error: null, seq: 0 };
+// All count from the last unfiltered load, the fetch in flight, and which groups' filings rows are open.
+const local = { rows: null, shownFor: undefined, counts: {}, allCount: null, error: null, seq: 0, open: new Set() };
 
 function chips(data) {
   const symbols = Object.keys(data.tickers ?? {});
@@ -24,12 +27,32 @@ function chips(data) {
   $('n-chips').innerHTML = chip(null, 'All', local.allCount) + symbols.map(s => chip(s, s, local.counts[s] ?? 0)).join('');
 }
 
-function row(h, nowIso, chosen) {
+/** One headline card: the sentiment is the left border's colour (its word in the tooltip). */
+function card(h, nowIso, chosen) {
   const [cls, word] = TONES[h.tone] ?? TONES.mixed;
   const tickers = (h.tickers ?? []).map(t => `<span class="${t === chosen ? 'named' : ''}">${esc(t)}</span>`).join('');
-  return `<div class="nrow"><span class="sent ${cls}">${word}</span>`
-    + `<span class="hl" title="${esc(h.title)}">${h.key ? '<span class="badge key">Key</span> ' : ''}${safeLink(h.url, h.title)}</span>`
-    + `<span class="tks">${tickers}</span><span class="src">${esc(h.source)}</span><span class="src age">${esc(ago(h.published, nowIso))}</span></div>`;
+  const key = h.key ? '<span class="badge key">Key</span>' : '';
+  return `<article class="ncard t-${cls}" title="${esc(word)}"><span class="vh">${esc(word)}: </span>`
+    + `<div class="ntks">${key}${tickers}</div>`
+    + `<div class="ntitle">${safeLink(h.url, h.title)}</div>`
+    + `<div class="nmeta"><span class="nsrc">${esc(h.source)}</span> · ${esc(ago(h.published, nowIso))}</div></article>`;
+}
+
+function group(g, nowIso, chosen) {
+  const cards = g.stories.map(h => card(h, nowIso, chosen)).join('');
+  const noise = g.noise.length
+    ? `<details class="noise" data-group="${esc(g.id)}"${local.open.has(g.id) ? ' open' : ''}>`
+      + `<summary>Fund holdings filings <small>(${esc(g.noise.length)})</small><span class="caret">▸</span></summary>`
+      + `<div class="ngrid">${g.noise.map(h => card(h, nowIso, chosen)).join('')}</div></details>`
+    : '';
+  const count = g.stories.length + g.noise.length;
+  return `<section class="ngroup"><h3>${esc(g.label)} <small>${esc(count)}</small></h3>`
+    + `${cards ? `<div class="ngrid">${cards}</div>` : ''}${noise}</section>`;
+}
+
+function message(html) {
+  $('n-top').innerHTML = '';
+  $('n-list').innerHTML = html;
 }
 
 function list(data) {
@@ -37,23 +60,31 @@ function list(data) {
   const sub = $('n-sub');
   if (local.error) {
     sub.textContent = '';
-    $('n-list').innerHTML = `<p class="why warn">Couldn't load the news: ${esc(local.error)}</p>`;
+    message(`<p class="why warn">Couldn't load the news: ${esc(local.error)}</p>`);
     return;
   }
   if (local.rows == null || local.shownFor !== chosen) {
-    $('n-list').innerHTML = '<p class="muted pad">Loading…</p>';
+    message('<p class="muted pad">Loading…</p>');
     return;
   }
   const all = local.rows;
   const query = searchFor('news');
   const rows = all.filter(h => hasWords(query, h.title));
   setFiltered('news', rows.length, all.length);
-  sub.textContent = chosen
-    ? `${all.length} headline${all.length === 1 ? '' : 's'} naming ${chosen} from the last 72 hours, newest first; each opens in a new tab`
-    : `${all.length} headline${all.length === 1 ? '' : 's'} naming your tickers from the last 72 hours, newest first; each opens in a new tab`;
-  let empty = chosen ? `No headlines naming ${chosen} in the last 72 hours.` : EMPTY_ALL;
-  if (all.length) empty = 'No headline matches the search.';
-  $('n-list').innerHTML = rows.length ? rows.map(h => row(h, data.now, chosen)).join('') : `<div class="empty">${esc(empty)}</div>`;
+  const plural = all.length === 1 ? '' : 's';
+  sub.textContent = `${all.length} headline${plural} naming ${chosen ?? 'your tickers'} from the last 72 hours; each opens in a new tab`;
+  if (!rows.length) {
+    let empty = chosen ? `No headlines naming ${chosen} in the last 72 hours.` : EMPTY_ALL;
+    if (all.length) empty = 'No headline matches the search.';
+    message(`<div class="empty">${esc(empty)}</div>`);
+    return;
+  }
+  const top = topStories(rows);
+  $('n-top').innerHTML = top.length ? top.map(h => card(h, data.now, chosen)).join('')
+    : '<div class="empty">Only fund holdings filings here.</div>';
+  const groups = latestGroups(rows, data.now, new Set(top));
+  $('n-list').innerHTML = groups.length ? groups.map(g => group(g, data.now, chosen)).join('')
+    : '<div class="empty">Every headline is in Top stories.</div>';
 }
 
 function draw() {
@@ -91,6 +122,7 @@ function select(symbol) {
   state.selected.news = symbol ?? null;
   draw();
   $('n-list').scrollTop = 0;
+  $('n-top').scrollTop = 0;
   load();
 }
 
@@ -98,6 +130,12 @@ $('n-chips').addEventListener('click', event => {
   const chip = event.target.closest('[data-chip]');
   if (chip) select(chip.dataset.chip || null);
 });
+
+// A filings row stays open or shut across refreshes ('toggle' doesn't bubble, so listen on the way down).
+$('n-list').addEventListener('toggle', event => {
+  const id = event.target.dataset?.group;
+  if (id) (event.target.open ? local.open.add(id) : local.open.delete(id));
+}, true);
 
 /** Draws the list again for the header's search. */
 function filter() {

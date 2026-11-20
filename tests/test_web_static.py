@@ -275,7 +275,7 @@ def test_compact_blocks_exist_on_every_tab():
     assert "esc(stepSummary(" in accounts, "a step's headline line is escaped"
     css = _read(WEB / "styles.css")
     assert "body.compact .hl-list .hl-row:nth-child(n+4)" in css, "at most three headlines"
-    assert "body.compact .nrow .sent" in css
+    assert "body.compact .ncard .ntks" in css, "compact news cards keep the title, source and age"
 
 
 def test_compact_styles_keep_to_the_palette():
@@ -283,3 +283,42 @@ def test_compact_styles_keep_to_the_palette():
     css = _read(WEB / "styles.css")
     compact = css[css.index("/* ---------- Compact view") :]
     assert re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(\s*\d", compact) is None
+
+
+# --- News tab: Top stories and Latest in time groups, fund-holdings filings folded away ------------------------
+
+
+def test_news_has_top_stories_and_latest_columns():
+    page = _read(WEB / "index.html")
+    view = page[page.index('id="v-news"') : page.index("</main>", page.index('id="v-news"'))]
+    for block in ('id="n-chips"', 'id="n-sub"', 'id="n-top"', 'id="n-list"', ">Top stories<", ">Latest<"):
+        assert block in view, block
+    assert view.index('id="n-top"') < view.index('id="n-list"'), "Top stories is the left column"
+    css = _read(WEB / "styles.css")
+    assert "#v-news { grid-template-columns: minmax(0, 35fr) minmax(0, 65fr);" in css
+    assert ".ngrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));" in css
+    assert "@container (max-width: 40rem) { .ngrid { grid-template-columns: minmax(0, 1fr); } }" in css
+    assert "-webkit-line-clamp: 2" in css, "titles are clamped to two lines"
+
+
+def test_news_cards_escape_and_link_safely():
+    news = _read(WEB / "js" / "news.js")
+    assert "safeLink(h.url, h.title)" in news, "titles link through safeLink (http(s), new tab, noopener)"
+    assert "esc(h.source)" in news and "esc(t)" in news
+    assert re.search(r"\$\{h\.(title|source|url)\}", news) is None, "no raw headline field reaches the HTML"
+    assert 'title="${esc(word)}"' in news, "the sentiment word is the card's tooltip"
+    assert "hasWords(query, h.title)" in news, "the header search filters the cards"
+
+
+def test_news_sentiment_borders_use_the_palette_tokens():
+    css = _read(WEB / "styles.css")
+    assert ".ncard.t-pos { --tone: var(--up); } .ncard.t-neg { --tone: var(--down); } .ncard.t-mix { --tone: var(--ink-3); }" in css
+    news = css[css.index("/* ---------- News: ") : css.index("/* ---------- Accounts tab")]
+    assert re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(\s*\d", news) is None, "news styles use tokens only"
+
+
+def test_noise_patterns_live_in_one_constant():
+    group = _read(WEB / "js" / "newsgroup.js")
+    assert group.count("export const NOISE_PATTERNS = [") == 1
+    assert "NOISE_PATTERNS" not in _read(WEB / "js" / "news.js"), "news.js asks isNoise via newsgroup.js"
+    assert "Fund holdings filings" in _read(WEB / "js" / "news.js")
