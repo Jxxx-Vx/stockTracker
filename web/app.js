@@ -11,9 +11,14 @@
    /api/settings: auto research (6:10 AM and the catch-up at login), auto price updates (the 5-minute loop, and
    so the simulated trading) and the research model. Esc or a click outside closes it.
 
+   The mood line under the header ends with a breadth part (js/breadth.js); clicking the line opens a popover
+   with every breadth metric, the sector leaders and laggards and the reason lines. Esc or a click outside
+   closes it too.
+
    Every number and sentence shown comes from the server's payload; this file only places it. */
 
 import { api, duration, esc, money } from './js/util.js';
+import { breadthPart, breadthPop } from './js/breadth.js';
 import { clearCharts } from './js/charts.js';
 import { readFlag, writeFlag } from './js/tables.js';
 import accounts from './js/accounts.js';
@@ -201,17 +206,33 @@ function renderHeader() {
   renderBanner();
 }
 
-/** The mood line, "Market: Risk-off · S&P below 50-day … · VIX 24.1 ▲", coloured by the mood. */
+/** The mood line, "Market: Risk-off · S&P below 50-day … · VIX 24.1 ▲", coloured by the mood, then the breadth
+    part, "Breadth: Weak · Narrow · 3/11 sectors > 50-day · VIX rising · term inverted". A click opens the breadth
+    popover (drawn again on every poll while open). */
 function renderMood(mood) {
   const bar = $('moodbar');
   bar.dataset.mood = mood?.mood ?? 'Unknown';
   const line = mood?.line ?? 'Market: no data';
   const [head, ...details] = line.split(' · ');
   const word = head.match(/^Market: (.+)$/);
-  $('mood').innerHTML = word
+  $('mood').innerHTML = (word
     ? `<span class="mood-k">Market:</span><span class="mood-v">${esc(word[1])}</span>`
       + (details.length ? `<span class="mood-d">${details.map(d => `<span class="dot">·</span>${esc(d)}`).join('')}</span>` : '')
-    : `<span class="mood-d">${esc(line)}</span>`;
+    : `<span class="mood-d">${esc(line)}</span>`) + breadthPart(mood?.breadth);
+  if (!$('breadth-pop').hidden) $('breadth-pop').innerHTML = breadthPop(mood);
+}
+
+function openBreadthPop() {
+  $('breadth-pop').innerHTML = breadthPop(state.data?.mood);
+  $('breadth-pop').hidden = false;
+  $('mood').setAttribute('aria-expanded', 'true');
+}
+
+function closeBreadthPop() {
+  if ($('breadth-pop').hidden) return false;
+  $('breadth-pop').hidden = true;
+  $('mood').setAttribute('aria-expanded', 'false');
+  return true;
 }
 
 /** The warning at the right of the mood strip: a failed Refresh now, a failed poll, or the server's
@@ -332,9 +353,13 @@ function wire() {
   $('auto-research').addEventListener('change', event => saveSetting({ auto_research: event.currentTarget.checked }));
   $('auto-refresh').addEventListener('change', event => saveSetting({ auto_refresh: event.currentTarget.checked }));
   $('auto-model').addEventListener('change', event => saveSetting({ research_model: event.currentTarget.value }));
-  // A click outside the Auto button and its popover closes the popover.
+  $('mood').addEventListener('click', () => {
+    if (!closeBreadthPop()) openBreadthPop();
+  });
+  // A click outside the Auto button or the mood line and its popover closes that popover.
   document.addEventListener('click', event => {
     if (!$('autobox').contains(event.target)) closeAutoPop();
+    if (!$('moodbox').contains(event.target)) closeBreadthPop();
   });
   $('search').addEventListener('input', event => applySearch(event.currentTarget.value));
   // Esc clears the search: in the box, or anywhere but another form field (the add-ticker form keeps its own).
@@ -343,6 +368,11 @@ function wire() {
     if (closeAutoPop()) {
       event.preventDefault();
       $('auto').focus();
+      return;
+    }
+    if (closeBreadthPop()) {
+      event.preventDefault();
+      $('mood').focus();
       return;
     }
     const inBox = event.target === $('search');

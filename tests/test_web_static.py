@@ -402,3 +402,41 @@ def test_best_buys_styles_keep_to_the_palette():
     best = css[css.index("/* ---------- Best buys") : css.index("/* ---------- end Best buys")]
     assert ".bcards" in best
     assert re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(\s*\d", best) is None, "Best buys styles use tokens only"
+
+
+# --- Market breadth in the header ---------------------------------------------------------------------------------
+
+
+def test_mood_line_opens_the_breadth_popover():
+    page = _read(WEB / "index.html")
+    bar = page[page.index('id="moodbar"') : page.index('id="banner"')]
+    assert '<button class="mood" type="button" id="mood" aria-haspopup="dialog"' in bar
+    assert 'aria-controls="breadth-pop"' in bar and 'id="breadth-pop" role="dialog"' in bar
+    app = _read(WEB / "app.js")
+    assert "import { breadthPart, breadthPop } from './js/breadth.js';" in app
+    assert "breadthPart(mood?.breadth)" in app and "breadthPop(state.data?.mood)" in app
+    assert "!$('moodbox').contains(event.target)" in app and "closeBreadthPop()" in app, "outside click and Esc close it"
+
+
+def test_breadth_escapes_every_text_and_shows_na():
+    js = _read(WEB / "js" / "breadth.js")
+    assert "const NA = 'n/a';" in js
+    for piece in ("esc(d)", "esc(r)", "esc(s)", "esc(row.name)", "esc(mood.adjusted_by)", "esc(word)", "esc(r.name)"):
+        assert piece in js, piece
+    assert "innerHTML" not in js, "breadth.js only builds strings; app.js places them"
+    for label in ("Leaders today", "Laggards today", "Leaders 20d", "Laggards 20d", "Sectors above 50-day"):
+        assert label in js, label
+
+
+def test_compact_shows_only_the_breadth_label():
+    css = _read(WEB / "styles.css")
+    assert "body.compact .mood-bd { display: none; }" in css
+
+
+def test_breadth_styles_keep_to_the_palette():
+    css = _read(WEB / "styles.css")
+    breadth = css[css.index("/* ---------- Breadth") : css.index("/* ---------- end Breadth")]
+    assert ".breadthpop" in breadth
+    assert re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(\s*\d", breadth) is None, "breadth styles use tokens only"
+    for colour in ("blue", "purple", "violet", "cyan", "magenta", "neon"):
+        assert colour not in breadth.lower(), colour

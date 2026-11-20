@@ -80,7 +80,7 @@ Use exactly these six headings, spelled exactly like this, in this order, each o
 ## Ticker notes
 ```
 
-**Big picture.** A few short paragraphs on where the market for these stocks stands today and what is driving it.
+**Big picture.** A few short paragraphs on where the market for these stocks stands today and what is driving it. Use the market breadth lines in the data (participation, small caps, sectors, VIX trend and term structure) to say whether the move is broad or narrow.
 
 **Stories behind the news.** One `### <story name>` subsection per story. Each story covers:
 

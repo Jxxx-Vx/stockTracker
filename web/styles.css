@@ -754,3 +754,41 @@ header { z-index: 10; min-width: 0; }  /* the long status line truncates rather 
 .autoerr { font-size: .82rem; color: var(--warn); }
 .status .autooff { color: var(--ink-3); font-style: italic; }
 /* ---------- end Auto switches */
+
+/* ---------- Breadth (the mood line's breadth part and its popover): participation, sectors, VIX trend and term.
+   Green / amber / red carry Healthy / Mixed / Weak; silver chrome and the palette tokens only. */
+.moodbar { position: relative; z-index: 9; }  /* the popover sits above the panels, below the header's Auto popover */
+.moodbox { position: relative; display: flex; min-width: 0; }
+button.mood { background: none; border: 0; padding: 0; font: inherit; text-align: left; cursor: pointer; white-space: nowrap; min-width: 0; }
+button.mood:hover .mood-bk, button.mood[aria-expanded=true] .mood-bk { color: var(--ink); text-decoration: underline dotted; text-underline-offset: .2em; }
+.mood-b { display: inline-flex; align-items: center; flex-shrink: 0; color: var(--ink-2); }
+.mood-b > .dot { opacity: .55; margin: 0 .45rem 0 .1rem; }
+.mood-bk { color: var(--ink-2); margin-right: .3rem; }
+.mood-bd { color: var(--ink-2); }
+.mood-bd .dot { opacity: .55; margin: 0 .3rem; }
+.b-label { font-weight: 800; }
+.b-good { color: var(--up); } .b-mixed { color: var(--yellow); } .b-weak { color: var(--down); } .b-na { color: var(--ink-3); }
+body.compact .mood-bd { display: none; }
+.breadthpop {
+  position: absolute; top: calc(100% + .45rem); left: 0; width: 34rem; max-height: calc(100vh - 7rem); overflow-y: auto; z-index: 20;
+  display: grid; gap: .55rem; padding: .8rem .95rem .75rem; white-space: normal; font-size: .86rem; color: var(--ink);
+  background: var(--bg); background-image: linear-gradient(var(--raised), var(--raised));
+  border: 1px solid var(--line); border-radius: .8rem; box-shadow: 0 .8rem 2.2rem var(--bg);
+}
+.breadthpop[hidden] { display: none; }
+.bp-head { font-family: var(--display); font-size: .98rem; font-weight: 600; display: flex; gap: .45rem; align-items: baseline; }
+.bp-adj { color: var(--warn); font-size: .84rem; }
+.bp-grid { display: grid; gap: .18rem; }
+.bp-kv { display: flex; justify-content: space-between; gap: 1rem; }
+.bp-kv > span:first-child { color: var(--ink-2); }
+.bp-ends { display: grid; grid-template-columns: 1fr 1fr; gap: .3rem .9rem; padding-top: .45rem; border-top: 1px solid var(--line); }
+.bp-ends > div { display: grid; gap: .08rem; min-width: 0; }
+.bp-k { color: var(--ink-3); font-size: .78rem; }
+.bp-sec { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bp-table { display: grid; gap: .05rem; padding-top: .45rem; border-top: 1px solid var(--line); font-size: .82rem; }
+.bp-row { display: grid; grid-template-columns: minmax(0, 1fr) 4.2rem 5.6rem 3.4rem; gap: .5rem; }
+.bp-row > span:not(:first-child) { text-align: right; }
+.bp-row > span:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bp-th { color: var(--ink-3); font-size: .76rem; }
+.bp-reasons { margin: 0; padding: .45rem 0 0 1.05rem; border-top: 1px solid var(--line); color: var(--ink-2); font-size: .8rem; display: grid; gap: .1rem; }
+/* ---------- end Breadth */
