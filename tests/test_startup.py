@@ -135,7 +135,7 @@ def test_open_when_ready_waits_for_the_server(home, monkeypatch):
     opened, replies, clock = [], iter([False, False, True]), FakeClock()
     monkeypatch.setattr(startup, "open_url", lambda url: opened.append(url))
     assert open_when_ready(answers=lambda: next(replies), clock=clock, sleep=clock.sleep) is True
-    assert opened == ["http://127.0.0.1:8501/"]
+    assert opened == ["http://127.0.0.1:8501/?launched"]
     assert clock.now == 1.0  # two polls of 0.5 s
     assert "opened http://127.0.0.1:8501/ in the browser" in _server_log(home)
 

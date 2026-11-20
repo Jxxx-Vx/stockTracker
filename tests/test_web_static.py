@@ -572,3 +572,18 @@ def test_regime_styles_keep_to_the_palette():
     assert re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(\s*\d", block) is None, "tokens only"
     for colour in ("blue", "purple", "violet", "cyan", "magenta", "neon"):
         assert colour not in block.lower(), colour
+
+
+# --- One tracker tab: a tab the server opens closes itself when the tracker is already open --------------------
+
+
+def test_launched_tab_closes_itself_when_another_is_open():
+    js = _read(WEB / "js" / "singletab.js")
+    assert "new BroadcastChannel(CHANNEL)" in js and "export const LAUNCH_PARAM = 'launched';" in js
+    assert "if (event.data === 'hello' && !checking) channel.postMessage('here');" in js, "open tabs answer"
+    assert "if (!launched) return;" in js, "only a tab the server opened asks, so tabs opened by hand never close"
+    assert "window.close();" in js and "history.replaceState(" in js, "a reload of a launched tab is a normal tab"
+    app = _read(WEB / "app.js")
+    assert "import { singleTab } from './js/singletab.js';" in app and "singleTab({ onDuplicate:" in app
+    from tracker import startup
+    assert startup.LAUNCH_URL == "http://127.0.0.1:8501/?launched"

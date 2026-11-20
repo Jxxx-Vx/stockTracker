@@ -3,7 +3,8 @@
 1. catch up the morning research: start a run if none has finished since the most recent weekday 6:10 AM PT,
    at most once a day, unless auto research is off (data/settings.json); the research lock keeps it from
    overlapping the 6:10 task;
-2. open the page in the default browser once the server answers.
+2. open the page in the default browser once the server answers; the tab closes itself if the tracker is
+   already open in another tab (web/js/singletab.js).
 
 Neither ever stops the server: every outcome, failures included, is logged to logs/server.log.
 `launch_research` and `open_url` are looked up when they're called, so tests replace them.
@@ -26,6 +27,8 @@ from tracker.snapshot import atomic_write_text
 log = logging.getLogger(__name__)  # under "tracker", so loop.server_logging() sends it to logs/server.log
 
 PAGE_URL = f"http://{SERVER_HOST}:{SERVER_PORT}/"
+# The page the server opens: ?launched makes it close itself if the tracker is already open in another tab.
+LAUNCH_URL = f"{PAGE_URL}?launched"
 CATCH_UP_FILE = "research_catch_up.txt"  # in the data folder: the PT date of the last catch-up launch
 launch_research = research.launch_background
 open_url = webbrowser.open
@@ -128,7 +131,7 @@ def open_when_ready(
                 log.warning("the page did not answer within %g s; not opening the browser", wait_seconds)
             return False
         sleep(poll_seconds)
-    open_url(PAGE_URL)
+    open_url(LAUNCH_URL)
     with loop.server_logging():
         log.info("opened %s in the browser", PAGE_URL)
     return True

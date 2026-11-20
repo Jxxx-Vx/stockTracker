@@ -466,6 +466,7 @@ The server is one Python process. It serves the page at http://127.0.0.1:8501 an
 **Ways to start it:**
 - **Automatically at logon:** the "StockTracker - App" task.
 - **Double-click `scripts\start_app.bat`:** starts it hidden and opens the page.
+- **Only one tracker tab:** a second server never starts (the port is taken), and the tab a start opens closes itself when the tracker is already open in another tab of the same browser, so a restart doesn't pile up tabs. If the browser won't let it close, it says "The tracker is already open in another tab." Tabs you open yourself are never closed.
 - **`python server.py`:** runs it in a console you can watch. Ctrl+C stops it.
   - `--no-browser`: don't open the page.
   - `--no-loop`: serve the page only. No refreshes, no trading, no catch-up research.

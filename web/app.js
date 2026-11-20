@@ -28,6 +28,7 @@ import overview from './js/overview.js';
 import trend from './js/trend.js';
 import traders from './js/traders.js';
 import journal from './js/journal.js';
+import { singleTab } from './js/singletab.js';
 
 const TABS = ['overview', 'trend', 'day', 'news', 'accounts', 'traders', 'journal'];
 const DEFAULT_POLL_SECONDS = 60;
@@ -406,4 +407,9 @@ registerTab('traders', traders);
 registerTab('journal', journal);
 setCompact(readFlag('compact'), false);
 wire();
+singleTab({ onDuplicate: () => {
+  notes.action = 'The tracker is already open in another tab. You can close this one.';
+  notes.actionKeep = true;
+  renderBanner();
+} });
 refresh();
