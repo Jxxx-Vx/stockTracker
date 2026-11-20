@@ -90,7 +90,7 @@ def catch_up(now: datetime | None = None) -> str:
         if due:
             # Written first: should the launch hang or crash the server, the next start still won't launch again.
             atomic_write_text(data / CATCH_UP_FILE, now.astimezone(PT).date().isoformat())
-            launch_research()
+            launch_research(session="catch-up")
             result = f"launched: {reason}"
         else:
             result = f"not due: {reason}"

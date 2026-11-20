@@ -17,7 +17,7 @@ from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from tracker import fetch
+from tracker import fetch, journal
 from tracker import settings as user_settings  # the page's switches and model; `settings` is the watchlist's
 from tracker.accounts import DB_FILE, STYLES, account_view, connect_readonly
 from tracker.config import (
@@ -691,7 +691,7 @@ def _status_drops(dropped: list[dict]) -> list[dict]:
 
 def _hand_over_orders(
     p: Paths, settings: Settings, meta: dict | None, account: dict | None, prices: dict[str, float],
-    started: datetime, model: str,
+    started: datetime, model: str, handed: list[dict] | None = None,
 ) -> dict:
     """Judge the orders file of a run that finished, on its own (A11): a JSON list is validated against the
     watchlist, the Claude account's positions and the latest prices, and handed to the loop; anything else keeps
@@ -706,6 +706,8 @@ def _hand_over_orders(
     held = {position["symbol"]: position["stop"] for position in (account or {}).get("positions", [])}
     tickers = {ticker.symbol: ticker for ticker in settings.tickers}
     valid, dropped = validate_orders(raw, tickers=tickers, held=held, prices=prices)
+    if handed is not None:
+        handed.extend(valid)
     plans = {style: (meta or {}).get(f"{style}_plans") or {} for style in STYLES}
     write_pending(
         p.data, valid=valid, dropped=dropped, started_at=started, model=model,
@@ -728,15 +730,18 @@ def _blocked_note(result: dict) -> str:
 
 def _research(
     p: Paths, settings: Settings, status: dict, started: datetime, now, runner: Runner, claude_path,
-    refresh: Callable[..., bool], log: Path,
+    refresh: Callable[..., bool], log: Path, extra: dict | None = None,
 ) -> dict:
-    """Steps 3 to 9 of a run; returns its state and message.
+    """Steps 3 to 9 of a run; returns its state and message. `extra` collects what the journal keeps beyond the
+    status: the market mood and the orders handed over.
 
     The model, cost and orders go into `status` as soon as each is known, so they stand even if a later step
     raises (say, orders handed over before the analysis swap failed).
     """
     snapshot = _fresh_snapshot(p, started, refresh, log)
     meta = snapshot.meta if snapshot else None
+    extra = {} if extra is None else extra
+    extra["mood"] = journal.mood_of(meta)
     prices = market_view(snapshot, started).prices if snapshot else {}
     account, account_readable = _claude_account(p, prices, log)
     prompt = build_prompt(
@@ -787,7 +792,9 @@ def _research(
     # The run finished, so its orders count whatever the analysis checks say.
     try:
         if account_readable:
-            status["orders"] = _hand_over_orders(p, settings, meta, account, prices, started, status["model"])
+            status["orders"] = _hand_over_orders(
+                p, settings, meta, account, prices, started, status["model"], handed=extra.setdefault("handed", []),
+            )
         else:
             status["orders"] = _orders_status("kept", ORDERS_ACCOUNT_UNREADABLE)
     except Exception as exc:
@@ -808,9 +815,11 @@ def run_research(
     runner: Runner = run_claude,
     claude_path: str | None = None,
     refresh: Callable[..., bool] = fetch.refresh,
+    session: str | None = None,
 ) -> dict:
     """Run one research pass and return its status. Never raises; a failed run leaves the old files alone, and
-    the Claude account's previous orders too."""
+    the Claude account's previous orders too. Every finished or failed run is kept in the journal (tracker.journal)
+    under `session` (morning, catch-up or manual)."""
     p = paths()
     lock = p.data / LOCK_FILE
     started = now()
@@ -824,13 +833,14 @@ def run_research(
 
     log = p.logs / f"research-{started.astimezone(PT):%Y%m%d-%H%M}.log"
     status = _blank_status() | {"state": "running", "started_at": started.isoformat(), "log": str(log)}
+    extra: dict = {}
     try:
         try:
             if unreadable is not None:
                 raise unreadable
             status["model"] = model or user_settings.research_model(settings.research_model)
             _write_status(p.data, status)
-            status |= _research(p, settings, status, started, now, runner, claude_path, refresh, log)
+            status |= _research(p, settings, status, started, now, runner, claude_path, refresh, log, extra)
         except Exception as exc:
             _append_log(log, "error", traceback.format_exc())
             status |= {"state": "failed", "message": f"{type(exc).__name__}: {exc}"[:MESSAGE_MAX_CHARS]}
@@ -849,15 +859,36 @@ def run_research(
         except Exception:
             with contextlib.suppress(OSError):
                 _append_log(log, "error", f"the status file could not be written\n{traceback.format_exc()}")
+        _keep_in_journal(p, status, extra, session, log)
     finally:
         release_lock(lock)
     return status
 
 
-def launch_background(model: str | None = None) -> None:
-    """Start a research run in its own windowless process and return at once."""
+def _keep_in_journal(p: Paths, status: dict, extra: dict, session: str | None, log: Path) -> None:
+    """Add the run to the journal: the analysis it promoted, or a short failed entry. A journal that can't be
+    written is logged and the run goes on."""
+    if status["state"] not in journal.STATES:
+        return
+    try:
+        analysis = p.analysis.read_text(encoding="utf-8") if status["state"] == "done" else None
+        entry = journal.build_entry(
+            status, analysis=analysis, handed=extra.get("handed"), mood=extra.get("mood"), session=session,
+        )
+        journal.save_entry(p.data, entry)
+    except Exception:
+        with contextlib.suppress(OSError):
+            _append_log(log, "journal error", f"the run could not be kept in the journal\n{traceback.format_exc()}")
+
+
+def launch_background(model: str | None = None, session: str | None = None) -> None:
+    """Start a research run in its own windowless process and return at once; `session` says what started it
+    (catch-up), for the journal."""
     subprocess.Popen(
-        [sys.executable, "-m", "tracker.research", *(["--model", model] if model else [])],
+        [
+            sys.executable, "-m", "tracker.research", *(["--model", model] if model else []),
+            *(["--session", session] if session else []),
+        ],
         cwd=paths().home,
         creationflags=CREATE_NO_WINDOW | DETACHED_PROCESS,
     )
@@ -869,6 +900,9 @@ def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
     )
     parser.add_argument("--model", help="run this once on another model, without changing the saved choice")
     parser.add_argument("--scheduled", action="store_true", help="the weekday morning task: skip market holidays")
+    parser.add_argument(
+        "--session", choices=journal.SESSIONS, help="what started the run, for the journal (default: manual)"
+    )
     args = parser.parse_args(argv)
     if args.scheduled and not is_trading_day((now or datetime.now(PT)).astimezone(ET).date()):
         print("Not a trading day; skipping.")
@@ -878,7 +912,8 @@ def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
         stamp = (now or datetime.now(PT)).astimezone(PT)
         _append_log(paths().logs / f"research-{stamp:%Y%m%d-%H%M}.log", "skipped", "auto research is off")
         return 0
-    status = run_research(model=args.model)
+    session = "morning" if args.scheduled else args.session or "manual"
+    status = run_research(model=args.model, session=session)
     print(f"{status['state']}: {status['message']}")
     return 0 if status["state"] == "done" else 1
 

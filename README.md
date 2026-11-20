@@ -11,6 +11,7 @@ A personal dashboard, running locally on this PC, for narrowing a watchlist of s
 - **Claude's analysis:** written research covering the stories behind the news, and a case for and against each ticker.
 - **Two simulated $100,000 accounts:** one trades the rules, the other trades on Claude's research. Every trade is logged with its reasoning, so you can see whether the picks are any good.
 - **Traders:** 100 rule-based personas, each with its own $100,000, competing on a leaderboard. No Claude.
+- **Journal:** every research run's analysis kept for good, so you can read what Claude thought on any day and how its view of each ticker changed.
 
 Everything runs on this PC. Prices and headlines come from free sources: Yahoo Finance, plus Google News and Yahoo RSS. The page is served at **http://127.0.0.1:8501**, reachable from this PC only. Only the research uses Claude.
 
@@ -66,10 +67,10 @@ You don't have to do anything for it to run. The only requirement is that **the 
 
 ## The dashboard
 
-Six tabs. Everything fits on one screen; long panels scroll inside themselves.
+Seven tabs. Everything fits on one screen; long panels scroll inside themselves.
 
 ### Header (always visible)
-- **Tabs:** Overview, Trend, Day trade, News, Accounts, Traders.
+- **Tabs:** Overview, Trend, Day trade, News, Accounts, Traders, Journal.
 - **Status line:** "Data as of 10:07 AM PT · Regular session · Fri Nov 20". A yellow banner appears if the data is stale or Yahoo didn't respond.
 - **Market mood line:** Risk-on, Mixed or Risk-off, from the S&P 500 and Nasdaq against their averages, plus VIX, adjusted by market breadth. Click it for the breadth details.
 - **Search box:** filters the tab you're on, by ticker or company name, or by headline words on News. **Esc** clears it, and the tab shows "Filtered: N of M".
@@ -135,6 +136,23 @@ Six tabs. Everything fits on one screen; long panels scroll inside themselves.
   6. **Never filled:** expired, rejected, or not enough cash.
 
 - **Position tracker:** an open position's log starts with a bar from its stop (red) to its target (green), with the entry and the current price placed on it to scale. The part between entry and price is green above the entry and red below. With no target (trend trades trail their stop) the right end reads "No target (trailing)" and the bar runs to the 2R level. A raised stop shows the initial stop as a faint tick. Under the bar: unrealised P&L, R multiple, distance to the stop and target, and time held. The Traders tab shows the same bar.
+
+### Journal
+`analysis.md` is rewritten by every research run. The Journal keeps each run's copy, so nothing Claude wrote is lost.
+
+- **Timeline** (left): runs grouped by day, newest first. Each shows its time, the market mood then, the model, the cost and how long it took, the orders it handed over ("2 orders · 0 dropped"), whether it was the morning run, the catch-up at logon or a manual one, and its **headline** (the first sentence of the Big picture). "2 changed · 1 new" counts the tickers whose lean moved since the run before. A failed run shows its message in amber.
+- **Reading pane** (right): the chosen run, with ‹ Older and Newer › buttons.
+  - **Analysis:** the whole analysis as Claude wrote it.
+  - **What changed:** each ticker's lean against the previous finished run, e.g. "NVDA Wait → No buy". **Changes only** hides the tickers that didn't move. Click a ticker to follow it.
+  - **Orders:** what the run handed to the Claude account, with each reason, and what was dropped and why.
+- **Lean:** read from the first sentence of each ticker note's **My entry** (else its Verdict): **Buy**, **Hold** ("Already held…"), **Wait** ("Buy only on a close above…"), **No buy**, **Sell**. **Note** means the words don't say, as for leveraged funds that only get a day-trade note. It's a reading of Claude's words, not a new opinion.
+- **Ticker** picker: narrows the timeline to the runs that wrote about one ticker, and shows Claude's takes on it stacked newest first: the lean, how it moved, the verdict and the entry, with the day-trade note and the whole note a click away.
+- **Search box:** filters the timeline by headline, ticker, model, mood or session.
+- **Compact:** one line per run, and for the chosen run what changed and the Big picture.
+
+**Where it's kept:** one file per run in `data/journal/`, named by the run's start time (`20261120-123814.json`). Each holds the times, model, cost, session, mood, the full analysis, the parsed ticker notes and the orders. An entry is written to a temp file and then linked into place, so it appears whole or not at all and is never overwritten. The journal isn't in `accounts.db`, because the research run never writes that database. If the journal can't be written, the run carries on and the log says why.
+
+**Runs from before the journal:** `python scripts/backfill_journal.py` (add `--dry-run` to see what it would add) rebuilds them from what they left behind. Each research log ends with the run's status, and the next run's prompt quotes the analysis it replaced, word for word. The newest run's analysis is `analysis.md` itself. The mood comes from the prompt's snapshot line, the session from `server.log` and `research-task.log`, and the orders from those the loop placed for that run. Nothing is invented: a run whose analysis can't be found is left out and named. Running it again adds nothing twice. Rebuilt entries say "from the logs".
 
 ### Compact mode
 - Click **Compact** (top right) for the 5–10 second view:
@@ -430,6 +448,7 @@ Running `setup_tasks.ps1` again replaces the tasks, so it's safe to repeat. Runn
 | `settings.json` | Auto menu settings |
 | `research_status.json`, `events_research.toml` | Research results |
 | `orders.pending.json` | Claude's orders waiting to be applied |
+| `journal/` | The research journal: one file per run, never overwritten |
 
 ## Resetting the accounts
 
@@ -505,6 +524,7 @@ tracker/
   simulate.py             one simulation cycle (fills, exits, time stops)
   loop.py                 the 5-minute market loop
   research.py / notes.py  headless Claude research run / parsing its ticker notes
+  journal.py              the research journal: each run kept, leans, what changed, the Journal tab's payloads
   startup.py              logon catch-up + opening the browser
   settings.py             Auto menu settings
   dashboard.py            the JSON the page reads
@@ -512,7 +532,8 @@ tracker/
 web/                      the page: index.html, app.js, js/*.js, styles.css, vendor/ (pinned libraries)
 prompts/                  the research instructions and its locked-down settings
 personas.toml             the 100 Traders personas (scripts/make_personas.py writes them)
-scripts/                  hidden launcher, start_app.bat, setup/remove scheduled tasks, make_personas.py
+scripts/                  hidden launcher, start_app.bat, setup/remove scheduled tasks, make_personas.py,
+                          backfill_journal.py
 tests/                    pytest suite (fake data; never hits the network)
 docs/superpowers/         design specs, mockups and build plans
 ```
@@ -525,7 +546,7 @@ docs/superpowers/         design specs, mockups and build plans
 python -m pytest -q
 ```
 
-About 1,000 tests. They use fake data and never touch Yahoo, Claude or your real `data/` folder. A few page tests need Node and are skipped without it.
+About 1,100 tests. They use fake data and never touch Yahoo, Claude or your real `data/` folder. A few page tests need Node and are skipped without it.
 
 ## Removing
 

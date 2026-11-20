@@ -908,3 +908,107 @@ body.compact .mood-bd { display: none; }
 .bp-th { color: var(--ink-3); font-size: .76rem; }
 .bp-reasons { margin: 0; padding: .45rem 0 0 1.05rem; border-top: 1px solid var(--line); color: var(--ink-2); font-size: .8rem; display: grid; gap: .1rem; }
 /* ---------- end Breadth */
+
+/* ---------- Journal tab: the timeline of research runs, the reading pane, a ticker's takes across runs.
+   Copper (Claude's writing) marks the tab; green / amber / red carry the mood, the plan tokens the lean.
+   Palette tokens only. */
+#v-journal { grid-template-columns: minmax(0, 34fr) minmax(0, 66fr); }
+#j-runs, #j-pane { min-height: 0; }
+#j-pane { display: flex; flex-direction: column; }
+#j-read { flex: 1; }
+h2.sec-journal { --sc: var(--sec-analysis); }
+.j-controls { display: flex; align-items: center; gap: .5rem; padding: .45rem .9rem; border-bottom: 1px solid var(--line); flex: none; font-size: .84rem; color: var(--ink-3); }
+.j-pick { display: inline-flex; align-items: center; gap: .4rem; }
+.j-pick select { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: .12rem .4rem; min-width: 9rem; }
+#j-list { padding: 0 .7rem .8rem; }
+.j-day h3 { position: sticky; top: 0; z-index: 1; padding: .55rem .2rem .35rem; font-family: var(--display); font-size: .8rem; font-weight: 700;
+  letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); background: var(--bg); }
+.j-day h3 small { font-weight: 400; color: var(--ink-3); margin-left: .4rem; letter-spacing: 0; text-transform: none; }
+.j-run { position: relative; display: grid; gap: .22rem; padding: .5rem .75rem .55rem 1.15rem; margin-bottom: .4rem; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--raised); }
+.j-run::before { content: ""; position: absolute; left: .5rem; top: .75rem; bottom: .75rem; width: 2px; border-radius: 2px;
+  background: color-mix(in srgb, var(--acct-claude) 55%, transparent); }
+.j-run:hover { border-color: var(--ink-3); }
+.j-run.sel { border-color: color-mix(in srgb, var(--acct-claude) 70%, transparent); background: color-mix(in srgb, var(--acct-claude) 9%, transparent); }
+.j-run.sel::before { background: var(--acct-claude); }
+.j-run.failed::before { background: var(--warn); }
+.j-r1 { display: flex; align-items: center; gap: .45rem; min-width: 0; font-size: .82rem; white-space: nowrap; }
+.j-time { font-family: var(--display); font-weight: 700; font-size: .95rem; color: var(--ink); font-variant-numeric: tabular-nums; }
+.j-model { color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; }
+.j-cost { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.j-hl { color: var(--prose); font-size: .9rem; line-height: 1.35; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+.j-hl.j-fail { color: var(--warn); }
+.j-r3 { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .7rem; font-size: .78rem; color: var(--ink-3); }
+.j-sess { border: 1px solid var(--line); border-radius: 6px; padding: 0 .35rem; }
+.j-chg { color: var(--acct-claude); }
+/* chips: mood (green / amber / red), lean (plan tokens), plain facts (silver) */
+.j-mood, .j-lean, .j-chip { display: inline-flex; align-items: center; gap: .3rem; font-size: .74rem; font-weight: 600; white-space: nowrap;
+  padding: 0 .38rem; border-radius: 6px; border: 1px solid color-mix(in srgb, var(--tc) 50%, transparent);
+  background: color-mix(in srgb, var(--tc) 11%, transparent); color: var(--tc); --tc: var(--ink-2); }
+.j-mood::before { content: ""; width: .42rem; height: .42rem; border-radius: 50%; background: var(--tc); }
+.j-m-on { --tc: var(--up); } .j-m-mixed { --tc: var(--yellow); } .j-m-off { --tc: var(--down); } .j-m-none { --tc: var(--ink-3); }
+.j-l-buy { --tc: var(--plan-ok); } .j-l-hold { --tc: var(--setup-uptrend); } .j-l-wait { --tc: var(--plan-wait); }
+.j-l-nobuy { --tc: var(--setup-downtrend); } .j-l-sell { --tc: var(--down); } .j-l-none { --tc: var(--ink-3); }
+.j-chip { font-weight: 500; background: var(--raised); border-color: var(--line); color: var(--ink-2); }
+.j-chip.j-dim { color: var(--ink-3); }
+/* the reading pane */
+.j-phead { display: grid; gap: .4rem; padding: .7rem 1.1rem .6rem; border-bottom: 1px solid var(--line); flex: none; }
+.j-ptop { display: flex; align-items: center; gap: .6rem; min-width: 0; }
+.j-ptop h2 { font-size: 1.15rem; white-space: nowrap; }
+.j-ptop .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.j-nav { display: inline-flex; gap: .35rem; }
+.j-chips { display: flex; flex-wrap: wrap; gap: .35rem; }
+.j-lede { font-family: var(--display); font-size: 1.05rem; font-weight: 600; color: var(--ink); line-height: 1.35; max-width: 70ch; }
+.j-views { padding: .45rem 1.1rem; border-bottom: 1px solid var(--line); flex: none; }
+.j-views .seg small { color: var(--ink-3); font-weight: 400; margin-left: .15rem; }
+.j-pad { padding: .8rem 1.1rem 1.1rem; }
+.j-prose { padding: .9rem 1.4rem 1.4rem; }
+.j-prose > * { max-width: 74ch; }
+.j-bar { display: flex; align-items: baseline; gap: 1rem; margin-bottom: .6rem; font-size: .86rem; }
+.j-toggle { margin-left: auto; display: inline-flex; gap: .35rem; align-items: center; color: var(--ink-2); white-space: nowrap; cursor: pointer; }
+.j-toggle input { accent-color: var(--chrome); margin: 0; }
+.j-changes { display: grid; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; max-width: 44rem; }
+.j-crow { display: grid; grid-template-columns: 4.5rem minmax(0, 6.5rem) 1rem minmax(0, 6.5rem) minmax(0, 1fr); align-items: center; gap: .5rem;
+  padding: .3rem .8rem; font-size: .88rem; }
+.j-crow + .j-crow { border-top: 1px solid var(--line); }
+.j-crow.k-changed { background: color-mix(in srgb, var(--acct-claude) 7%, transparent); }
+.j-crow .symlink { text-align: left; }
+.j-arrow { color: var(--ink-3); text-align: center; }
+.j-kind { color: var(--ink-3); font-size: .8rem; }
+.j-crow.k-changed .j-kind { color: var(--acct-claude); font-weight: 600; }
+.j-crow.k-dropped .j-kind, .j-crow.k-new .j-kind { color: var(--ink-2); }
+.j-h { font-family: var(--display); font-size: .85rem; font-weight: 700; color: var(--ink-2); margin: .9rem 0 .4rem; text-transform: uppercase; letter-spacing: .05em; }
+.j-omsg { color: var(--ink); }
+.j-order { border: 1px solid var(--line); border-left: 2px solid var(--acct-claude); border-radius: 10px; background: var(--raised); padding: .45rem .7rem; margin-bottom: .4rem; max-width: 52rem; }
+.j-otop { display: flex; align-items: baseline; gap: .55rem; flex-wrap: wrap; }
+.j-otop .tk { font-size: 1rem; }
+.j-lv { color: var(--ink-2); font-size: .86rem; font-variant-numeric: tabular-nums; }
+.j-why { color: var(--prose); font-size: .88rem; margin-top: .15rem; }
+.j-csum { color: var(--acct-claude); font-size: .9rem; margin-bottom: .5rem; }
+/* a ticker's takes, stacked on a rail, newest first; the dot carries the lean */
+.j-takes { position: relative; display: grid; gap: .7rem; padding: .9rem 1.1rem 1.2rem 2.1rem; }
+.j-takes::before { content: ""; position: absolute; left: 1.05rem; top: 1.4rem; bottom: 1.4rem; width: 2px; background: var(--line); }
+.j-take { position: relative; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); padding: .55rem .8rem .6rem; max-width: 60rem; }
+.j-take::before { content: ""; position: absolute; left: -1.38rem; top: .8rem; width: .7rem; height: .7rem; border-radius: 50%;
+  background: var(--tc); box-shadow: 0 0 0 3px var(--bg); }
+.j-take.moved { border-color: color-mix(in srgb, var(--acct-claude) 55%, transparent); }
+.j-ttop { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; font-size: .86rem; }
+.j-move { display: inline-flex; align-items: center; gap: .3rem; color: var(--ink-3); }
+.j-tbody { display: grid; gap: .2rem; margin-top: .35rem; }
+.j-tbody .prose { font-size: .93rem; line-height: 1.5; }
+.j-lab { font-family: var(--display); font-weight: 700; font-size: .78rem; color: var(--ink-3); margin-top: .3rem; text-transform: uppercase; letter-spacing: .05em; }
+.j-more { margin-top: .35rem; border-top: 1px dashed var(--line); padding-top: .3rem; }
+.j-more summary { cursor: pointer; font-size: .82rem; color: var(--ink-3); list-style: none; }
+.j-more summary::-webkit-details-marker { display: none; }
+.j-more summary::before { content: "▸ "; }
+.j-more[open] summary::before { content: "▾ "; }
+.j-more summary:hover { color: var(--ink-2); }
+.j-more .prose { margin-top: .3rem; }
+/* compact: one line per run (time, mood, headline); the pane keeps what changed and the Big picture */
+body.compact #v-journal { grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); }
+body.compact .j-run { padding: .3rem .6rem .3rem 1rem; margin-bottom: .25rem; gap: .1rem; }
+body.compact .j-r1 .j-model, body.compact .j-r1 .j-cost { display: none; }
+body.compact .j-hl { -webkit-line-clamp: 1; line-clamp: 1; font-size: .86rem; }
+body.compact .j-chips .j-chip, body.compact .j-lede, body.compact #j-sub { display: none; }
+body.compact .j-take { padding: .4rem .65rem; }
+/* ---------- end Journal */
