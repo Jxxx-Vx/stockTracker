@@ -25,6 +25,7 @@ from tracker.config import (
     ACCOUNT_REJECTED_SHOWN,
     ACCOUNT_RISK_FRACTION,
     ACCOUNT_START_CASH,
+    DISCOUNT_PART_SOLD,
     EQUITY_GAP_MINUTES,
     HEAT_CAP,
     HEAT_MIN_FIT,
@@ -51,13 +52,15 @@ PERSONA_PREFIX = "persona:"  # a Traders persona's account: "persona:<id>", besi
 DB_FILE = "accounts.db"
 LABELS = {"rules": "Rules", "claude": "Claude"}
 SIDES = ("buy", "sell")
-STYLES = ("day", "trend", "dip")
+STYLES = ("day", "trend", "dip", "discount")
 ORDER_TYPES = ("market", "limit", "trigger", "close_above")
 EXPIRES = ("today", "gtc")
 ORDER_STATUSES = ("open", "armed", "filled", "expired", "cancelled", "rejected")
 LIVE_STATUSES = ("open", "armed")
 NOT_FILLED_STATUSES = ("rejected", "expired", "cancelled")
-EXIT_REASONS = ("stop", "target", "end of day", "end of day (late)", "trend stop", "sell order", "time stop")
+EXIT_REASONS = (
+    "stop", "target", "end of day", "end of day (late)", "trend stop", "sell order", "time stop", "part sale",
+)
 STEP_TITLES = {
     1: "Why this trade",
     2: "Why this price",
@@ -107,7 +110,9 @@ CREATE TABLE IF NOT EXISTS orders (
     risk_fraction REAL,                      -- the risk budget it is sized on; NULL: ACCOUNT_RISK_FRACTION
     levels_lines TEXT NOT NULL DEFAULT '[]', -- where the stop and the target came from, written into step 4 at the fill
     in_play TEXT,                            -- a Rules day buy's in-play reason: move, volume, or move and volume
-    heat_cap REAL                            -- the portfolio heat cap its fill is sized under; NULL: none
+    heat_cap REAL,                           -- the portfolio heat cap its fill is sized under; NULL: none
+    position_cap REAL,                       -- the most of equity this buy may take; NULL: the account's cap
+    ladder TEXT                              -- a discount tranche's ladder record (JSON); NULL for other buys
 );
 CREATE INDEX IF NOT EXISTS orders_by_status ON orders (status, account);
 CREATE TABLE IF NOT EXISTS positions (
@@ -269,6 +274,8 @@ _ADDED_COLUMNS = (
     ("orders", "levels_lines", "TEXT NOT NULL DEFAULT '[]'"),
     ("orders", "in_play", "TEXT"),
     ("orders", "heat_cap", "REAL"),
+    ("orders", "position_cap", "REAL"),
+    ("orders", "ladder", "TEXT"),
     ("accounts", "position_cap", "REAL"),
     ("accounts", "max_positions", "INTEGER"),
 )
@@ -650,6 +657,8 @@ def place_order(
     levels: Iterable[str] = (),
     in_play: str | None = None,
     heat_cap: float | None = None,
+    position_cap: float | None = None,
+    ladder: dict | None = None,
 ) -> int:
     """A new open order; `why` is logged now as step 1, `where` goes into step 2 when it fills.
 
@@ -661,10 +670,15 @@ def place_order(
     `in_play` records why a day buy was in play, for its later invalidation check.
     `heat_cap` sizes the buy's fill under that portfolio heat cap (portfolio_heat): the Rules account's and a
     regime-aware persona's.
+    `position_cap` caps this buy below the account's own cap (a discount tranche takes its share of the name cap).
+    `ladder` is a discount tranche's ladder record: the levels, the shared stop and target and its tranche number.
+    A discount buy may add a tranche to a name the account already holds in discount tranches.
     """
     _require(is_account(account), f"unknown account {account!r}")
     _require(side in SIDES, f"side must be buy or sell, got {side!r}")
-    _require(style in STYLES, f"style must be day, trend or dip, got {style!r}")
+    _require(style in STYLES, f"style must be day, trend, dip or discount, got {style!r}")
+    _require(position_cap is None or (_number(position_cap) is not None and position_cap <= 1),
+             f"bad position cap {position_cap!r}")
     _require(
         risk_fraction is None or (_number(risk_fraction) is not None and risk_fraction <= ACCOUNT_RISK_FRACTION),
         f"risk_fraction must be above 0 and at most {ACCOUNT_RISK_FRACTION:g}, got {risk_fraction!r}",
@@ -682,13 +696,15 @@ def place_order(
         _require(_account(conn, account) is not None, f"the {account} account has not started")
         cursor = conn.execute(
             "INSERT INTO orders (account, symbol, side, style, type, price, stop, target, cap, expires, session_date, "
-            "status, reason, source, created_at, where_lines, log, risk_fraction, levels_lines, in_play, heat_cap) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "status, reason, source, created_at, where_lines, log, risk_fraction, levels_lines, in_play, heat_cap, "
+            "position_cap, ladder) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 account, symbol, side, style, type, price, stop, target, cap, expires, session_date.isoformat(),
                 reason, source, _iso(now), json.dumps(list(where), ensure_ascii=False),
                 json.dumps([_entry(1, why, now)] if why else [], ensure_ascii=False), risk_fraction,
-                json.dumps(list(levels), ensure_ascii=False), in_play, heat_cap,
+                json.dumps(list(levels), ensure_ascii=False), in_play, heat_cap, position_cap,
+                None if ladder is None else json.dumps(ladder, ensure_ascii=False),
             ),
         )
     return cursor.lastrowid
@@ -851,6 +867,39 @@ def _close(
     _append(conn, "positions", position["id"], [_entry(5, [*lines, *result], now)])
 
 
+def _sell_part(conn: sqlite3.Connection, position: sqlite3.Row, fill: float, lines: list[str], now: datetime) -> None:
+    """A discount tranche at its target: sell DISCOUNT_PART_SOLD of its shares at `fill` (all of them when that
+    rounds to none or to every share). The part sold is recorded as its own closed position, a copy of the entry
+    with those shares; the rest stays open with no target and its stop raised to the entry, to trail from there."""
+    shares = position["shares"]
+    sold = math.floor(shares * DISCOUNT_PART_SOLD)
+    head = [f"target {money(position['target'])}: sell {DISCOUNT_PART_SOLD:.0%} of the tranche", *lines]
+    if sold <= 0 or sold >= shares:
+        _close(conn, position, fill, "part sale", head, now)
+        return
+    cursor = conn.execute(
+        "INSERT INTO positions (account, symbol, style, shares, entry_price, entry_at, entry_bar_ts, stop, "
+        "initial_stop, target, status, entry_reason, order_id, log) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)",
+        (
+            position["account"], position["symbol"], position["style"], sold, position["entry_price"],
+            position["entry_at"], position["entry_bar_ts"], position["stop"], position["initial_stop"],
+            position["target"], position["entry_reason"], position["order_id"], position["log"],
+        ),
+    )
+    part = _position(conn, cursor.lastrowid)
+    _close(conn, part, fill, "part sale", [*head, f"sold {_shares(sold)} of {_shares(shares)}"], now)
+    stop = max(position["stop"], position["entry_price"])
+    conn.execute(
+        "UPDATE positions SET shares = ?, target = NULL, stop = ? WHERE id = ?", (shares - sold, stop, position["id"])
+    )
+    _append(conn, "positions", position["id"], [_entry(4, [
+        f"sold {_shares(sold)} at {money(fill)} at the target {money(position['target'])}; the other "
+        f"{_shares(shares - sold)} keep going with no target, the stop raised to {money(stop)} (the entry or the "
+        "stop, whichever is higher), and trail from there",
+    ], now)])
+
+
 def close_position(
     conn: sqlite3.Connection, position_id: int, fill: float, exit_reason: str, lines: list[str], now: datetime
 ) -> None:
@@ -935,6 +984,9 @@ def _exits(conn: sqlite3.Connection, now: datetime, bars: Mapping[str, Bar], acc
         if hit is None:
             continue
         kind, fill, lines = hit
+        if kind == "target" and position["style"] == "discount":
+            _sell_part(conn, position, fill, [_bar_line(bar), *note, *lines], now)
+            continue
         if kind == "target":
             reason, level = "target", position["target"]
         else:
@@ -998,7 +1050,7 @@ def portfolio_heat(
         if order["id"] == exclude_order or price is None or stop is None or not stop < price or cash <= 0:
             continue
         fraction = order["risk_fraction"] if order["risk_fraction"] is not None else ACCOUNT_RISK_FRACTION
-        sized = size_position(equity, cash, price, stop, fraction, position_cap)
+        sized = size_position(equity, cash, price, stop, fraction, _order_cap(order, position_cap))
         pending += sized.dollars_at_risk
         cash -= sized.shares * price
     used = open_risk + pending
@@ -1038,6 +1090,18 @@ def _levels_lines(stop: float, target: float | None, sources: list[str]) -> list
     return [*lines, f"target {money(target)}" + (f" = {target_from}" if target_from else "")]
 
 
+def _order_cap(order: Mapping, account_cap: float) -> float:
+    """The most of equity a buy may take: the account's cap, or the order's own when that is lower."""
+    own = order["position_cap"] if "position_cap" in order.keys() else None
+    return account_cap if own is None else min(account_cap, own)
+
+
+def adds_tranche(order: Mapping, held: list[sqlite3.Row]) -> bool:
+    """Whether a buy may add to the account's open positions in its name: a discount tranche onto discount tranches
+    that haven't sold their part yet (a position whose target is gone has taken its profit, so the ladder is done)."""
+    return order["style"] == "discount" and all(p["style"] == "discount" and p["target"] is not None for p in held)
+
+
 def _buy(
     conn: sqlite3.Connection, order: sqlite3.Row, bar: Bar, note: list[str], fill: float, fill_lines: list[str],
     prices: Mapping[str, float], now: datetime,
@@ -1054,9 +1118,11 @@ def _buy(
         problem, detail = "above the buy-now cap", [f"{_bar_line(bar)}, above the buy-now cap {money(order['cap'])}"]
     else:
         detail = [_bar_line(bar), *note, *fill_lines]
-        if any(p["symbol"] == symbol for p in held):
+        same = [p for p in held if p["symbol"] == symbol]
+        names = {p["symbol"] for p in held}
+        if same and not adds_tranche(order, same):
             problem = "already held"
-        elif len(held) >= max_open:
+        elif not same and len(names) >= max_open:
             problem = f"{max_open} positions already open"
         elif order["style"] == "day" and sum(p["style"] == "day" for p in held) >= max_day:
             problem = f"{max_day} day positions already open"
@@ -1070,7 +1136,8 @@ def _buy(
             if order["heat_cap"] is not None:
                 heat = portfolio_heat(conn, account, prices, order["heat_cap"], exclude_order=order["id"])
             sizing = size_position(
-                _equity(conn, account, prices), _cash(conn, account), fill, stop, fraction, position_cap, heat
+                _equity(conn, account, prices), _cash(conn, account), fill, stop, fraction,
+                _order_cap(order, position_cap), heat,
             )
             problem = heat_too_small(sizing)
             if problem is not None:

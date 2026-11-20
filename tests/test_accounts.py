@@ -8,6 +8,7 @@ import pytest
 
 from tracker.accounts import (
     ACCOUNTS,
+    adds_tranche,
     DB_FILE,
     Bar,
     account_view,
@@ -862,7 +863,7 @@ def test_old_database_gains_the_risk_fraction_and_levels_columns(tmp_path):
     upgraded = connect(path)
     try:
         columns = [row["name"] for row in upgraded.execute("PRAGMA table_info(orders)")]
-        assert columns[-4:] == ["risk_fraction", "levels_lines", "in_play", "heat_cap"]
+        assert columns[-6:] == ["risk_fraction", "levels_lines", "in_play", "heat_cap", "position_cap", "ladder"]
         assert upgraded.execute("SELECT in_play FROM orders WHERE symbol = 'OLD'").fetchone()[0] is None
         assert upgraded.execute("SELECT heat_cap FROM orders WHERE symbol = 'OLD'").fetchone()[0] is None
         assert upgraded.execute("SELECT levels_lines FROM orders WHERE symbol = 'OLD'").fetchone()[0] == "[]"
@@ -989,3 +990,73 @@ def test_the_account_view_carries_the_heat(conn):
     _open_position(conn, "rules", "MSFT", shares=100, entry=100.0, stop=90.0)
     heat = account_view(conn, "rules", {"MSFT": 100.0})["heat"]
     assert heat["fraction"] == pytest.approx(0.01) and heat["cap_fraction"] == 0.30
+
+
+# --- Discount tranches ------------------------------------------------------------------------
+
+
+def _tranche(conn, n=1, **over):
+    ladder = {"levels": [80.0, 70.0, 60.0], "stop": 51.25, "target": 84.17, "tranche": n}
+    order = dict(symbol="DISC", style="discount", type="limit", price=[80.0, 70.0, 60.0][n - 1], stop=51.25,
+                 target=84.17, position_cap=0.25 / 3, ladder=ladder, why=["Discount ladder"], where=["limit"])
+    return _rules_order(conn, **(order | over))
+
+
+def test_discount_tranches_add_to_a_held_name_under_their_own_cap(conn):
+    first = _tranche(conn, 1)
+    process_fills(conn, NOW, {"DISC": Bar(NOW, 80.0, 80.5, 79.5, 79.8)}, {"DISC": 79.8})
+    [pos] = open_positions(conn)
+    assert pos["style"] == "discount" and pos["shares"] == 104  # $8,333 cap / $79.84
+    assert json.loads(_row(conn, "orders", first)["ladder"])["tranche"] == 1
+    _tranche(conn, 2)
+    later = et(10, 0)
+    process_fills(conn, later, {"DISC": Bar(later, 70.5, 70.6, 69.5, 69.9)}, {"DISC": 69.9})
+    assert sorted(p["shares"] for p in open_positions(conn)) == [104, 117]  # two tranches of the one name
+
+
+def test_a_non_discount_buy_still_cannot_add_to_a_held_name(conn):
+    _tranche(conn, 1)
+    process_fills(conn, NOW, {"DISC": Bar(NOW, 80.0, 80.5, 79.5, 79.8)}, {"DISC": 79.8})
+    order = _rules_order(conn, symbol="DISC", style="trend", type="market", price=None, stop=70.0, target=None)
+    later = et(10, 0)
+    process_fills(conn, later, {"DISC": Bar(later, 80.0, 80.5, 79.5, 79.8)}, {"DISC": 79.8})
+    assert _row(conn, "orders", order)["status_reason"] == "already held"
+
+
+def test_tranches_of_one_name_count_once_against_the_most_positions(conn):
+    for i in range(9):
+        _insert_position(conn, "rules", f"S{i}", "trend")
+    _tranche(conn, 1)
+    process_fills(conn, NOW, {"DISC": Bar(NOW, 80.0, 80.5, 79.5, 79.8)}, {"DISC": 79.8})
+    _tranche(conn, 2)
+    later = et(10, 0)
+    process_fills(conn, later, {"DISC": Bar(later, 70.5, 70.6, 69.5, 69.9)}, {"DISC": 69.9})
+    assert len(open_positions(conn)) == 11  # ten names
+
+
+def test_a_discount_target_sells_part_and_the_rest_trails_from_the_entry(conn):
+    _tranche(conn, 1)
+    process_fills(conn, NOW, {"DISC": Bar(NOW, 80.0, 80.5, 79.5, 79.8)}, {"DISC": 79.8})
+    [pos] = open_positions(conn)
+    later = et(11, 0)
+    process_fills(conn, later, {"DISC": Bar(later, 84.0, 84.5, 83.9, 84.3)}, {"DISC": 84.3})
+    [rest] = open_positions(conn)
+    assert rest["id"] == pos["id"] and rest["shares"] == 52 and rest["target"] is None
+    assert rest["stop"] == pytest.approx(79.84)  # raised to the entry
+    sold = conn.execute("SELECT * FROM positions WHERE status = 'closed'").fetchone()
+    assert (sold["shares"], sold["exit_reason"], sold["exit_price"]) == (52, "part sale", 84.26)
+    assert sold["pnl"] == pytest.approx(52 * (84.26 - 79.84))
+    assert _lines(_log(sold), 5)[0] == "target $84.17: sell 50% of the tranche"
+    assert "sold 52 shares at $84.26" in _lines(_log(rest), 4)[-1]
+    # no more tranches once the part is sold
+    assert adds_tranche({"style": "discount"}, [rest]) is False
+    assert adds_tranche({"style": "discount"}, [pos]) is True and adds_tranche({"style": "trend"}, [pos]) is False
+
+
+def test_a_one_share_tranche_sells_whole_at_its_target(conn):
+    _tranche(conn, 1, position_cap=0.0009)
+    process_fills(conn, NOW, {"DISC": Bar(NOW, 80.0, 80.5, 79.5, 79.8)}, {"DISC": 79.8})
+    later = et(11, 0)
+    process_fills(conn, later, {"DISC": Bar(later, 84.0, 84.5, 83.9, 84.3)}, {"DISC": 84.3})
+    assert open_positions(conn) == []
+    assert conn.execute("SELECT exit_reason FROM positions").fetchone()[0] == "part sale"

@@ -34,6 +34,7 @@ from tracker.config import (
     ACCOUNT_START_CASH,
     BAR_FRESH_MINUTES,
     DIP_TIME_STOP_DAYS,
+    DISCOUNT_TIME_STOP_DAYS,
     MARKET_BENCHMARK,
     RULES_DAY_ORDERS_FROM_ET,
     RULES_DAY_ORDERS_STOP_BEFORE_CLOSE_MINUTES,
@@ -171,6 +172,7 @@ def run(conn: Connection, now: datetime, meta: dict, market: MarketView) -> None
         if RULES_DAY_ORDERS_FROM_ET <= clock < _day_orders_until(today):
             rules_account.place_day_orders(conn, now, meta, market.prices)
             rules_account.place_dip_orders(conn, now, meta, market.prices)
+            rules_account.place_discount_orders(conn, now, meta, market.prices)
         if clock >= last_regular_bar_start(today):
             _day_exits(conn, now, market.bars)
         _time_stops(conn, now, market.bars, today, clock)
@@ -284,9 +286,13 @@ def _ordinal(n: int) -> str:
     return f"{n}{suffix}"
 
 
+HOLD_DAYS = {"dip": DIP_TIME_STOP_DAYS, "discount": DISCOUNT_TIME_STOP_DAYS}  # the plans' time stops, by style
+
+
 def _dip_hold_days(position: Row) -> int | None:
-    """The two accounts' time stop: DIP_TIME_STOP_DAYS for a dip position, none for the others."""
-    return DIP_TIME_STOP_DAYS if position["style"] == "dip" else None
+    """The two accounts' time stop: DIP_TIME_STOP_DAYS for a dip position, DISCOUNT_TIME_STOP_DAYS for a discount
+    tranche (from its own entry), none for the others."""
+    return HOLD_DAYS.get(position["style"])
 
 
 def _time_stops(
@@ -310,7 +316,7 @@ def _time_stops(
         bar = bars.get(position["symbol"])
         close = None if bar is None else _usable(bar.close)
         if close is None:
-            log.warning("%s: no usable bar for the dip position's time stop; it waits", position["symbol"])
+            log.warning("%s: no usable bar for the position's time stop; it waits", position["symbol"])
             continue
         fill, slippage = _sold(close)
         line = (

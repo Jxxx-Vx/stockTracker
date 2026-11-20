@@ -117,3 +117,8 @@ def test_the_snapshot_carries_each_tickers_volatility(home):
     assert set(vol) <= {"UPCO", "DOWNCO", "NEWCO", "LEVX"} and vol
     assert all(v["label"] in VOLATILITY_RISK_FACTORS and v["atr_pct"] > 0 for v in vol.values())
     json.dumps(meta, allow_nan=False)
+
+
+def test_dip_buys_start_from_their_own_lower_minimum():
+    assert [min_reward_risk(m, "dip") for m in ("Risk-on", "Mixed", "Risk-off", "Unknown")] == [1.25, 1.5, 1.75, 1.25]
+    assert min_reward_risk("Mixed", "day") == 1.75

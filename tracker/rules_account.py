@@ -1,8 +1,9 @@
 """What the Rules account orders (addendum A11, A21), and its trailing stops.
 
 It follows the snapshot's plans mechanically: day orders for the Overview's day picks, trend orders for the top
-trend picks and the on-deck triggers, half-size dip orders for the dip buys, and once a day after the close it
-raises its trend stops. Only plans with status "ok" are traded, and never a stale day or dip plan.
+trend picks and the on-deck triggers, half-size dip (rebound) orders for the dip buys, discount ladders (one order
+per tranche still to buy) for the discount picks and the ladders it holds, and once a day after the close it raises
+its trend stops and trails the discount tranches that have sold their part. Only plans with status "ok" are traded, and never a stale day or dip plan.
 
 Every buy is sized for the market (tracker.regime): its risk per trade is scaled by the adjusted mood (Risk-on
 1.0×, Mixed 0.6×, Risk-off 0.4×) and by the ticker's volatility (High 0.7×, Extreme 0.4×), and on Mixed and
@@ -11,6 +12,7 @@ Risk-off days a day or dip plan needs a better reward:risk. Every buy is also si
 recorded as rejected, with its reason, so it isn't tried again that session.
 """
 
+import json
 import logging
 import math
 from collections.abc import Callable, Iterable, Mapping
@@ -37,6 +39,13 @@ from tracker.config import (
     DIP_MA_DAYS,
     DIP_RISK_FRACTION,
     DIP_STOP_ATR,
+    DISCOUNT_COOLDOWN_DAYS,
+    DISCOUNT_NAME_CAP,
+    DISCOUNT_PART_SOLD,
+    DISCOUNT_RISK_FRACTION,
+    DISCOUNT_STOP,
+    DISCOUNT_TAKE_PART_AT,
+    DISCOUNT_TRAIL_ATR,
     HEAT_CAP,
     MAX_REPLACEMENTS_PER_TICKER,
     ON_DECK_LOW_DAYS,
@@ -54,7 +63,7 @@ from tracker.config import (
     TREND_STOP_MIN_ATR,
 )
 from tracker.dips import DIP_TAG
-from tracker.market import BAR, ET
+from tracker.market import BAR, ET, nth_trading_day_after
 from tracker.plans import Plan, money
 from tracker.scoring import day_gate_checks
 
@@ -124,7 +133,7 @@ def _reward_risk_short(meta: dict, plan: Plan) -> str | None:
     """Why a day or dip plan's reward:risk falls short of what the mood asks (tracker.regime); None when it is
     enough."""
     mood = regime.mood_of(meta)
-    needed, reward_risk = regime.min_reward_risk(mood), _finite(plan.reward_risk)
+    needed, reward_risk = regime.min_reward_risk(mood, plan.style), _finite(plan.reward_risk)
     if reward_risk is None or reward_risk >= needed - _EPS:
         return None
     return f"{mood} market: reward:risk {reward_risk:.2f} is below the {needed:g} it needs"
@@ -529,7 +538,189 @@ def _dip_order(
     return True
 
 
+# --- Discount ladders -------------------------------------------------------------
+
+
+def _ladder_of(conn: Connection, position) -> dict | None:
+    """The ladder record a discount tranche was bought on (its order's), or None when it has none."""
+    row = conn.execute("SELECT ladder FROM orders WHERE id = ?", (position["order_id"],)).fetchone()
+    if row is None or not row["ladder"]:
+        return None
+    try:
+        ladder = json.loads(row["ladder"])
+    except ValueError:
+        return None
+    return ladder if isinstance(ladder, dict) and isinstance(ladder.get("levels"), list) else None
+
+
+def _new_ladder(plan: Plan) -> dict | None:
+    """A ladder record from a discount plan that is "ok": its levels, the shared stop and target, the 52-week high."""
+    if plan.status != "ok" or not plan.ladder:
+        return None
+    return {
+        "levels": [float(t["level"]) for t in plan.ladder], "stop": float(plan.stop), "target": float(plan.target),
+        "high": float(plan.inputs["high_52w"]), "average": float(plan.inputs["average"]),
+    }
+
+
+def cooling_off(conn: Connection, account: str, symbol: str, today: date) -> date | None:
+    """When a discount ladder that just ended lets the name start a new one: DISCOUNT_COOLDOWN_DAYS trading days
+    after its last tranche closed. None when the name is free now."""
+    row = conn.execute(
+        "SELECT MAX(exit_at) AS last FROM positions WHERE account = ? AND symbol = ? AND style = 'discount' "
+        "AND status = 'closed'", (account, symbol),
+    ).fetchone()
+    if row is None or not row["last"]:
+        return None
+    free = nth_trading_day_after(datetime.fromisoformat(row["last"]).astimezone(ET).date(), DISCOUNT_COOLDOWN_DAYS)
+    return free if today < free else None
+
+
+def ladder_orders(
+    conn: Connection, account: str, symbol: str, plan: Plan | None, price: float | None, today: date
+) -> tuple[dict | None, list[dict], str]:
+    """The tranches an account should order now for a name's discount ladder: (the ladder record, the tranches to
+    order, why none when there are none).
+
+    A name the account already holds in discount tranches keeps the ladder it started on (its levels, stop and
+    target never change); the tranches it holds are skipped, and nothing more is bought once a tranche has sold its
+    part. A new ladder needs an "ok" discount plan and no ladder ended in the last DISCOUNT_COOLDOWN_DAYS. Each
+    tranche is a market buy when its level is at or above the price, else a limit at its level.
+    """
+    held = [p for p in open_positions(conn, account) if p["symbol"] == symbol]
+    if any(p["style"] != "discount" for p in held):
+        return None, [], "held in another style"
+    if held:
+        if any(p["target"] is None for p in held):
+            return None, [], "the ladder has taken its part profit"
+        ladder = next((found for p in held if (found := _ladder_of(conn, p)) is not None), None)
+        if ladder is None:
+            return None, [], "no ladder record for the tranches held"
+        bought = set()
+        for p in held:
+            record = _ladder_of(conn, p)
+            if record is not None and isinstance(record.get("tranche"), int):
+                bought.add(record["tranche"])
+    else:
+        if (free := cooling_off(conn, account, symbol, today)) is not None:
+            return None, [], f"a ladder ended recently; a new one may start on {free.isoformat()}"
+        ladder = None if plan is None else _new_ladder(plan)
+        if ladder is None:
+            return None, [], "no discount plan to start a ladder on"
+        bought = set()
+    tranches = []
+    for n, level in enumerate(ladder["levels"], start=1):
+        if n in bought:
+            continue
+        now = price is not None and level >= price
+        tranches.append({"n": n, "level": float(level), "order": "market" if now else "limit"})
+    return ladder, tranches, "" if tranches else "every tranche is held"
+
+
+def _discount_why(meta: dict, symbol: str, plan: Plan | None, ladder: dict, n: int, held: int) -> list[str]:
+    levels = " · ".join(money(level) for level in ladder["levels"])
+    lines = [
+        f"Discount ladder, tranche {n} of {len(ladder['levels'])}: levels {levels} under the 52-week high "
+        f"{money(ladder['high'])}" + (f"; {held} already held" if held else ""),
+        _context_line(meta, symbol),
+    ]
+    if plan is not None and plan.inputs.get("quality"):
+        lines.append(f"Quality check: {plan.inputs['quality']}")
+    return lines
+
+
+def place_discount_orders(
+    conn: Connection, now: datetime, meta: dict, prices: Mapping[str, float] | None = None
+) -> None:
+    """Order the discount ladders: each discount pick, and every name the account holds in discount tranches.
+
+    Each tranche still to buy gets its own order for this session (expiring at the close, placed again the next
+    session): at market when its level is at or above the price, else a limit at its level. Every tranche shares the
+    ladder's stop and part-sale target, takes at most a third of DISCOUNT_NAME_CAP of equity, and is sized on a third
+    of DISCOUNT_RISK_FRACTION scaled for the market (tracker.regime), under the heat cap. Allowed on Risk-off days:
+    buying weakness is the point, at the mood's smaller size. A name with a live order is left alone.
+    """
+    today = now.astimezone(ET).date()
+    prices = prices or {}
+    live = {order["symbol"] for order in live_orders(conn, ACCOUNT)}
+    held = [p["symbol"] for p in open_positions(conn, ACCOUNT) if p["style"] == "discount"]
+    for symbol in dict.fromkeys([*(meta.get("discount_picks") or []), *held]):
+        if symbol in live:
+            continue
+        try:
+            _discount_orders(conn, now, meta, symbol, today, prices)
+        except Exception:
+            log.exception("%s: no Rules discount order placed", symbol)
+
+
+def _discount_orders(
+    conn: Connection, now: datetime, meta: dict, symbol: str, today: date, prices: Mapping[str, float]
+) -> None:
+    raw = (meta.get("discount_plans") or {}).get(symbol)
+    plan = _plan(raw)
+    price = _positive(prices.get(symbol)) or (None if plan is None else _positive(plan.inputs.get("price")))
+    ladder, tranches, _why_not = ladder_orders(conn, ACCOUNT, symbol, plan, price, today)
+    if ladder is None or not tranches:
+        return
+    count = len(ladder["levels"])
+    scale = regime.risk_scale(meta, symbol, DISCOUNT_RISK_FRACTION)
+    fraction = round(scale.fraction / count, 6)
+    held = count - len(tranches)
+    for tranche in tranches:
+        market = tranche["order"] == "market"
+        level = tranche["level"]
+        check = Plan(symbol, "discount", "discount", "ok", order=tranche["order"], entry=level, stop=ladder["stop"],
+                     target=ladder["target"], rule=plan.rule if plan else "Discount ladder", inputs={"cap": price})
+        if _skipped(conn, now, check, fraction, prices, None):
+            continue
+        place_order(
+            conn,
+            ACCOUNT,
+            symbol=symbol,
+            side="buy",
+            style="discount",
+            type=tranche["order"],
+            price=None if market else level,
+            stop=ladder["stop"],
+            target=ladder["target"],
+            expires="today",
+            session_date=today,
+            reason=check.rule,
+            source=SOURCE,
+            why=[*_discount_why(meta, symbol, plan, ladder, tranche["n"], held),
+                 f"{scale.line}; a third of it per tranche = {round(fraction * 100, 2):g}%"],
+            where=[f"tranche {tranche['n']}: " + (
+                f"its level {money(level)} is at or above the price, so buy now" if market
+                else f"limit = its level {money(level)}, {1 - level / ladder['high']:.0%} under the 52-week high"
+            )],
+            now=now,
+            risk_fraction=fraction,
+            levels=[
+                f"the ladder's stop, {DISCOUNT_STOP:.0%} under the planned average {money(ladder['average'])}",
+                f"sell {DISCOUNT_PART_SOLD:.0%} at {DISCOUNT_TAKE_PART_AT:.0%} of the way back to the high",
+            ],
+            heat_cap=HEAT_CAP,
+            position_cap=DISCOUNT_NAME_CAP / count,
+            ladder=ladder | {"tranche": tranche["n"]},
+        )
+
+
 # --- Trailing stops ---------------------------------------------------------------
+
+
+def _trail_discount(conn: Connection, now: datetime, meta: dict, session: date, close_on, position) -> None:
+    """A discount tranche that has sold its part trails DISCOUNT_TRAIL_ATR typical day's ranges under the close
+    (stops only rise, so it trails the highest close since)."""
+    close = _positive(close_on(position["symbol"], session))
+    atr = _positive(_row(meta.get("trend"), position["symbol"]).get("atr"))
+    if close is None or atr is None:
+        return
+    stop = close - DISCOUNT_TRAIL_ATR * atr
+    why = (
+        f"{session.isoformat()}: trailed to {money(stop)} = the close {money(close)} {_MINUS} "
+        f"{DISCOUNT_TRAIL_ATR:g} × ATR {money(atr)}"
+    )
+    raise_stop(conn, position["id"], max(position["stop"], stop), why, now)
 
 
 def trail_stops(
@@ -544,6 +735,9 @@ def trail_stops(
     """
     trend = meta.get("trend")
     for position in open_positions(conn, account):
+        if position["style"] == "discount" and position["target"] is None:
+            _trail_discount(conn, now, meta, session, close_on, position)
+            continue
         if position["style"] != "trend":
             continue
         row = _row(trend, position["symbol"])

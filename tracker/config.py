@@ -102,6 +102,8 @@ DISCOUNT_PICKS = 5
 REGIME_RISK_FACTORS = {"Risk-on": 1.0, "Mixed": 0.6, "Risk-off": 0.4}   # by the adjusted mood; Unknown: 1.0
 # The Rules account's day and dip buys need this reward:risk or better (the plans themselves ask for 1.5).
 REGIME_MIN_REWARD_RISK = {"Risk-on": 1.5, "Mixed": 1.75, "Risk-off": 2.0}
+# ... and the dip (rebound) buys, from the dip plan's own 1.25 (scripts/backtest_plans.py).
+DIP_REGIME_MIN_REWARD_RISK = {"Risk-on": 1.25, "Mixed": 1.5, "Risk-off": 1.75}
 # Volatility: ATR(14) as a fraction of the price, from the completed daily bars. Each label holds values below its
 # limit: Low <1.5% (GLD, O), Normal 1.5-3.5% (most large caps), High 3.5-6% (PLTR, SOFI, ALAB), Extreme 6% and up
 # (the 3× funds on a busy week).

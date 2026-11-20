@@ -63,6 +63,7 @@ from tracker.market import ET, is_trading_day, last_regular_bar_start, regular_c
 from tracker.personas import LEVERAGED_DAY, STRATEGY_LABELS, TECH, Persona, load_personas, pct_words
 from tracker.plans import money
 from tracker.simulate import (
+    HOLD_DAYS,
     MarketView,
     _close_missed_day_exits,
     _day_exits,
@@ -262,7 +263,7 @@ def _hold_days(persona: Persona) -> Callable[[Row], int | None]:
             return None
         if persona.max_hold_days is not None:
             return persona.max_hold_days
-        return DIP_TIME_STOP_DAYS if position["style"] == "dip" else None
+        return HOLD_DAYS.get(position["style"])
 
     return days
 

@@ -9,7 +9,7 @@ open one is cancelled when, on the current snapshot:
 4. a headline naming the ticker, published after the order, scores INVALIDATE_HEADLINE_COMPOUND or worse.
 
 One still open ORDER_STALE_MINUTES after it was placed expires (rules_account may then order the pick again).
-An unfilled trend limit gets check 4 only; close-above triggers and Claude's orders are never touched. A check
+An unfilled trend limit or discount tranche limit gets check 4 only; close-above triggers and Claude's orders are never touched. A check
 whose input isn't a finite number is skipped and logged, never a reason to cancel.
 """
 
@@ -157,7 +157,7 @@ def _ticker(tickers: Mapping[str, Ticker], symbol: str) -> Ticker:
 
 def _verdict(order: Row, meta: dict, bars: Mapping[str, Bar], ticker: Ticker) -> Found:
     """The first check that cancels the order, in rule order; a check that raises is logged and passes."""
-    if order["style"] == "trend":
+    if order["style"] in ("trend", "discount"):
         checks = [lambda: _negative_headline(order, meta, ticker)]
     else:
         checks = [
@@ -183,7 +183,7 @@ def _reviewed(order: Row) -> bool:
         return False
     if order["style"] in ("day", "dip"):
         return order["type"] in ("trigger", "limit")
-    return order["style"] == "trend" and order["type"] == "limit"
+    return order["style"] in ("trend", "discount") and order["type"] == "limit"
 
 
 def review_orders(

@@ -5,6 +5,7 @@ import math
 
 from tests.test_simulate import (  # noqa: F401  (conn is a fixture)
     DIP_PLAN,
+    disc_meta,
     DIP_ROW,
     _lines,
     _order,
@@ -262,3 +263,14 @@ def test_a_non_finite_bar_price_cancels_nothing(conn, caplog):
         run(conn, now, _day(), view({"AAPL": Bar(now, math.nan, math.nan, math.nan, math.nan)}))
     assert _order(conn, order["id"])["status"] == "open"
     assert "price" in caplog.text
+
+
+def test_a_negative_headline_cancels_an_unfilled_discount_tranche_limit(conn):
+    m = disc_meta()
+    run_at(conn, (7, 0), m, {"DISC": 75.0})
+    limits = [o for o in _orders(conn, "DISC") if o["type"] == "limit"]
+    assert len(limits) == 2
+    m["headlines"] = {"DISC": [_headline("DISC accounting probe", (7, 2), -0.8)]}
+    run_at(conn, (7, 5), m, {"DISC": 74.0})
+    for o in limits:
+        _cancelled_with(conn, o["id"], "invalidated: negative headline 'DISC accounting probe'")

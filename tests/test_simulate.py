@@ -27,8 +27,8 @@ from tracker.config import paths
 from tracker.dips import DIP_TAG, dip_result
 from tracker.market import ET, PT
 from tracker.orders import PENDING_FILE, write_pending
-from tracker.plans import Plan, dip_plan, trend_plan
-from tracker.rules_account import trail_stops
+from tracker.plans import Plan, dip_plan, discount_plan, trend_plan
+from tracker.rules_account import cooling_off, trail_stops
 from tracker.simulate import MarketView, market_view, run, start_at_close
 from tracker.simulate import main as simulate_main
 from tracker.snapshot import Loaded, load_snapshot
@@ -1027,13 +1027,14 @@ def test_a_mixed_market_skips_a_day_plan_short_of_the_tighter_reward_to_risk(con
     assert _orders(conn, "XYZ")[-1]["status"] == "open"  # Risk-on the next day: 1.6 is enough
 
 
-def test_risk_off_dips_need_a_reward_to_risk_of_two(conn):
-    dip = dict(DIP_PLAN, reward_risk=1.9)
+def test_risk_off_dips_need_a_reward_to_risk_of_1_75(conn):
+    # the rebound upgrade: dips start from their plan's 1.25, so Risk-off asks 1.75 (it was 2.0, as day buys)
+    dip = dict(DIP_PLAN, reward_risk=1.7)
     run(conn, pt(7, 0), meta(mood="Risk-off", dip_picks=["DIPX"], dip_plans={"DIPX": dip}, dip=[DIP_ROW]),
         view({"DIPX": flat(pt(7, 0), 99.0)}))
     [order] = _orders(conn, "DIPX")
     assert (order["status"], order["style"]) == ("rejected", "dip")
-    assert order["status_reason"] == "Risk-off market: reward:risk 1.90 is below the 2 it needs"
+    assert order["status_reason"] == "Risk-off market: reward:risk 1.70 is below the 1.75 it needs"
 
 
 def test_mixed_trend_orders_are_sized_down_too(conn):
@@ -1059,3 +1060,63 @@ def test_claude_orders_keep_their_own_sizing(conn):
     run(conn, pt(7, 5), day_meta([], {}, mood="Risk-off"), view({"XYZ": bar(pt(7, 5), 100.5, 100.6, 99.9, 100.1)}))
     [order] = _orders(conn, "XYZ")
     assert order["heat_cap"] is None and order["risk_fraction"] is None
+
+
+# --- Discount ladders ------------------------------------------------------------------------------
+
+
+DISC_PLAN = asdict(discount_plan("DISC", price=75.0, high_52w=100.0, atr=3.0, quality=(True, "quality 90")))
+
+
+def disc_meta(mood="Risk-on", **more):
+    trend = [{"symbol": "DISC", "status": "ranked", "setup": "Downtrend", "total": 40.0, "ma50": 85.0, "atr": 3.0}]
+    return meta(mood=mood, trend=trend) | {"discount_picks": ["DISC"], "discount_plans": {"DISC": DISC_PLAN}} | more
+
+
+def test_rules_orders_a_discount_ladder_one_order_per_tranche_even_risk_off(conn):
+    run(conn, pt(7, 0), disc_meta(mood="Risk-off"), view({"DISC": flat(pt(7, 0), 75.0)}))
+    orders = _orders(conn, "DISC")
+    assert [(o["type"], o["price"]) for o in orders[:1]] == [("market", None)]
+    assert [(o["type"], o["price"]) for o in orders[1:]] == [("limit", 70.0), ("limit", 60.0)]
+    for o in orders:
+        assert o["style"] == "discount" and o["stop"] == pytest.approx(51.25) and o["heat_cap"] == 0.30
+        assert o["position_cap"] == pytest.approx(0.25 / 3) and o["risk_fraction"] == pytest.approx(0.15 * 0.4 / 3)
+    assert [json.loads(o["ladder"])["tranche"] for o in orders] == [1, 2, 3]
+    run(conn, pt(7, 5), disc_meta(mood="Risk-off"), view({"DISC": flat(pt(7, 5), 75.0)}))
+    [position] = _positions(conn, "DISC")  # the market tranche fills on the next cycle's bar
+    # Risk-off: 15% × 0.4 / 3 = 2% risk, $2,000 over $23.79 a share = 84 shares, under the $8,333 tranche cap
+    assert position["shares"] == 84 and position["target"] == pytest.approx(84.1667, abs=1e-4)
+    assert _lines(_order(conn, orders[0]["id"]), 1)[0].startswith("Discount ladder, tranche 1 of 3")
+
+
+def test_held_tranches_keep_their_ladder_and_are_not_bought_again(conn):
+    run(conn, pt(7, 0), disc_meta(), view({"DISC": flat(pt(7, 0), 75.0)}))
+    run(conn, pt(7, 5), disc_meta(), view({"DISC": flat(pt(7, 5), 75.0)}))
+    # the next session the plan has moved (a lower high), but the ladder held keeps its levels and stop
+    moved = asdict(discount_plan("DISC", price=66.0, high_52w=90.0, atr=3.0))
+    run(conn, pt(7, 0, day=20), disc_meta(discount_plans={"DISC": moved}), view({"DISC": flat(pt(7, 0, day=20), 72.0)}))
+    today = [o for o in _orders(conn, "DISC") if o["session_date"] == "2026-11-20"]
+    assert [(o["type"], o["price"], o["stop"]) for o in today] == [("limit", 70.0, 51.25), ("limit", 60.0, 51.25)]
+
+
+def test_no_new_ladder_while_cooling_off(conn):
+    _insert_position(conn, "rules", "DISC", "discount", stop=51.25, at=pt(7, 0, day=18))
+    pos = _positions(conn, "DISC")[0]
+    conn.execute("UPDATE positions SET status = 'closed', exit_at = ? WHERE id = ?",
+                 (pt(8, 0, day=18).isoformat(), pos["id"]))
+    conn.commit()
+    run(conn, pt(7, 0), disc_meta(), view({"DISC": flat(pt(7, 0), 75.0)}))
+    assert _orders(conn, "DISC") == []
+    assert cooling_off(conn, "rules", "DISC", date(2026, 11, 19)) == date(2026, 12, 17)
+
+
+def test_a_tranche_that_sold_its_part_trails_after_the_close(conn):
+    run(conn, pt(7, 0), disc_meta(), view({"DISC": flat(pt(7, 0), 75.0)}))
+    run(conn, pt(7, 5), disc_meta(), view({"DISC": flat(pt(7, 5), 75.0)}))
+    run(conn, pt(9, 0), disc_meta(), view({"DISC": bar(pt(9, 0), 84.0, 85.0, 84.0, 84.5)}))
+    rest = [p for p in _positions(conn, "DISC") if p["status"] == "open"]
+    assert len(rest) == 1 and rest[0]["target"] is None and rest[0]["stop"] == pytest.approx(rest[0]["entry_price"])
+    closes = {("DISC", date(2026, 11, 19)): 95.0}
+    run(conn, pt(13, 30), disc_meta(), view({}, prices={"DISC": 95.0}, closes=closes))
+    trailed = _position(conn, rest[0]["id"])
+    assert trailed["stop"] == pytest.approx(95.0 - 3.5 * 3.0)

@@ -18,7 +18,6 @@ from sqlite3 import Connection, Row
 
 from tracker.accounts import (
     EXPIRES,
-    STYLES,
     live_orders,
     open_positions,
     place_order,
@@ -35,6 +34,9 @@ from tracker.config import (
 )
 from tracker.market import ET, format_pt_time, is_trading_day, next_trading_day, regular_close
 from tracker.plans import money
+
+# The styles Claude's orders may use: discount ladders are the rule accounts' (several tranches per name).
+STYLES = ("day", "trend", "dip")
 from tracker.snapshot import atomic_write_text, replace_with_retry
 
 log = logging.getLogger(__name__)

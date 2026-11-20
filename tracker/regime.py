@@ -4,7 +4,8 @@ and the regime-aware Traders personas. Claude's orders keep their own sizing.
 - The mood (the adjusted one, after breadth) sets a factor: Risk-on 1.0×, Mixed 0.6×, Risk-off 0.4×
   (REGIME_RISK_FACTORS). An Unknown mood (no index data) leaves the risk as it is.
 - Mixed and Risk-off also ask the Rules account's day and dip buys for a better reward:risk
-  (REGIME_MIN_REWARD_RISK): 1.75 on Mixed days and 2.0 on Risk-off days, against the plans' own 1.5.
+  (REGIME_MIN_REWARD_RISK): 1.75 on Mixed days and 2.0 on Risk-off days, against the plans' own 1.5; dip
+  (rebound) buys need 1.25, 1.5 and 1.75 (DIP_REGIME_MIN_REWARD_RISK).
 - Volatility: ATR(14) as a fraction of the price, from the completed daily bars, labelled Low, Normal, High or
   Extreme (VOLATILITY_BANDS). High scales the risk by 0.7× and Extreme by 0.4×, on top of the mood's factor
   (VOLATILITY_RISK_FACTORS). A ticker without enough bars has no label and keeps its risk.
@@ -21,6 +22,8 @@ import pandas as pd
 
 from tracker.config import (
     ATR_DAYS,
+    DIP_MIN_REWARD_RISK,
+    DIP_REGIME_MIN_REWARD_RISK,
     PLAN_MIN_REWARD_RISK,
     REGIME_MIN_REWARD_RISK,
     REGIME_RISK_FACTORS,
@@ -60,8 +63,11 @@ def mood_factor(mood: str) -> float:
     return REGIME_RISK_FACTORS.get(mood, 1.0)
 
 
-def min_reward_risk(mood: str) -> float:
-    """The reward:risk a Rules day or dip buy needs on this mood; the plans' own minimum when it is Unknown."""
+def min_reward_risk(mood: str, style: str = "day") -> float:
+    """The reward:risk a Rules day or dip buy needs on this mood; the plan's own minimum when it is Unknown. Dip
+    (rebound) buys start from their plan's lower minimum (DIP_REGIME_MIN_REWARD_RISK)."""
+    if style == "dip":
+        return DIP_REGIME_MIN_REWARD_RISK.get(mood, DIP_MIN_REWARD_RISK)
     return REGIME_MIN_REWARD_RISK.get(mood, PLAN_MIN_REWARD_RISK)
 
 
