@@ -15,6 +15,9 @@ A personal dashboard, running locally on this PC, for narrowing a watchlist of s
 
 Everything runs on this PC. Prices and headlines come from free sources: Yahoo Finance, plus Google News and Yahoo RSS. The page is served at **http://127.0.0.1:8501**, reachable from this PC only. Only the research uses Claude.
 
+![The Overview tab](docs/screenshots/overview.png)
+*The Overview, Friday Nov 20, 2026, after a Risk-off day. Screenshots of every tab are in [The dashboard](#the-dashboard), in `docs/screenshots/`.*
+
 > This is a personal research and paper-trading tool, not financial advice. The simulated accounts trade fake money.
 
 **Contents**
@@ -80,6 +83,7 @@ Seven tabs. Everything fits on one screen; long panels scroll inside themselves.
 - **Refresh now:** runs a price refresh immediately.
 
 ### Overview
+
 - **Best buys:** the top 5 by the combined score, each with its trade-plan line.
 - **Day-trade picks:** the top 3 actionable day trades. When none qualify it shows "No clean setups right now" and the names that are most in play.
 - **Coming up:** the next 14 days of Fed meetings, jobs and CPI reports, earnings and IPOs, with times in PT.
@@ -88,6 +92,10 @@ Seven tabs. Everything fits on one screen; long panels scroll inside themselves.
 - **Watchlist:** every ticker with its score, setup label, price, today's % and a 6-month sparkline. **Add ticker** sits in the panel header; hover over a row and click **×** to remove it.
 
 ### Trend
+
+![The Trend tab with META open](docs/screenshots/trend.png)
+*Trend: every ticker by Best buys score; the pane shows why it ranks there, its trade plan with the volatility chip, the chart and Claude's case.*
+
 - One ranked list, by **Best buys** score by default. The setup tag (Uptrend, Near the 200-day, Downtrend…) shows each stock's situation, with Dip buys and the not-ranked funds below.
 - **Click a stock** to see:
   - **Why it's ranked here:** the total as a formula, then one card per part (Trend, Value, Quality, Analysts, Resilience, News), each with its score, weight, contribution and reasons using real numbers.
@@ -98,6 +106,10 @@ Seven tabs. Everything fits on one screen; long panels scroll inside themselves.
   - A **Remove from watchlist** button.
 
 ### Day trade
+
+![The Day trade tab with PLTR open](docs/screenshots/day-trade.png)
+*Day trade: every ticker by how in play it is, with its plan, points, levels and today's chart.*
+
 - Every ticker, ranked by how "in play" it is today, with badges:
   - **Pick:** actionable, in the Overview top 3. **Only Picks are traded** (by the Rules account and the day-pick Traders).
   - **In play:** passes the in-play test. A "worth watching" flag, not a buy signal: nothing trades it. On a broad sell-off or rally most of the list is in play, because the test is a move of half a normal day **or** 1.5× normal volume.
@@ -114,6 +126,10 @@ Seven tabs. Everything fits on one screen; long panels scroll inside themselves.
   - Claude's day-trade note
 
 ### News
+
+![The News tab](docs/screenshots/news.png)
+*News: Top stories, then the latest headlines by time, each with its tone.*
+
 - **Top stories** (left): the headlines Claude's research marked as key, then the newest real story for each ticker.
 - **Latest** (right): cards in two columns, grouped into Last hour, Today, Yesterday and Earlier.
 - **Fund filings** ("…Holdings Trimmed by…", "…Shares Bought by…") fold into one "Fund holdings filings (N) ▸" row per group. Click it to expand.
@@ -121,6 +137,10 @@ Seven tabs. Everything fits on one screen; long panels scroll inside themselves.
 - **Ticker buttons** narrow the list to one stock. Only headlines that name the company appear.
 
 ### Accounts
+
+![The Accounts tab with a position open](docs/screenshots/accounts.png)
+*Accounts: both accounts against QQQ, positions, orders and trades; the open AAPL position shows its tracker (stop, entry, price, target) and its decision log.*
+
 - **Two cards, Rules and Claude:**
   - value
   - **today's change**, e.g. "▲ +$280.25 today (+0.3%)", or the last session's change on a weekend
@@ -140,6 +160,10 @@ Seven tabs. Everything fits on one screen; long panels scroll inside themselves.
 - **Position tracker:** an open position's log starts with a bar from its stop (red) to its target (green), with the entry and the current price placed on it to scale. The part between entry and price is green above the entry and red below. With no target (trend trades trail their stop) the right end reads "No target (trailing)" and the bar runs to the 2R level. A raised stop shows the initial stop as a faint tick. Under the bar: unrealised P&L, R multiple, distance to the stop and target, and time held. The Traders tab shows the same bar.
 
 ### Journal
+
+![The Journal tab](docs/screenshots/journal.png)
+*Journal: every research run by day, and the chosen run's analysis, what changed and its orders.*
+
 `analysis.md` is rewritten by every research run. The Journal keeps each run's copy, so nothing Claude wrote is lost.
 
 - **Timeline** (left): runs grouped by day, newest first. Each shows its time, the market mood then, the model, the cost and how long it took, the orders it handed over ("2 orders · 0 dropped"), whether it was the morning run, the catch-up at logon or a manual one, and its **headline** (the first sentence of the Big picture). "2 changed · 1 new" counts the tickers whose lean moved since the run before. A failed run shows its message in amber.
@@ -157,6 +181,10 @@ Seven tabs. Everything fits on one screen; long panels scroll inside themselves.
 **Runs from before the journal:** `python scripts/backfill_journal.py` (add `--dry-run` to see what it would add) rebuilds them from what they left behind. Each research log ends with the run's status, and the next run's prompt quotes the analysis it replaced, word for word. The newest run's analysis is `analysis.md` itself. The mood comes from the prompt's snapshot line, the session from `server.log` and `research-task.log`, and the orders from those the loop placed for that run. Nothing is invented: a run whose analysis can't be found is left out and named. Running it again adds nothing twice. Rebuilt entries say "from the logs".
 
 ### Compact mode
+
+![The Overview in compact mode](docs/screenshots/overview-compact.png)
+*Compact: one line per pick, the dip buys and the next big events; Claude's take, the accounts and the watchlist stay whole.*
+
 - Click **Compact** (top right) for the 5–10 second view:
   - picks as one line each (ticker, buy, stop, target, short reason)
   - the dip buys, one line each, under the day-trade picks
@@ -390,6 +418,9 @@ The Rules account, and the regime-aware Traders, size every buy for the market (
   - With cash-only sizing, a position can't risk more than its value times its stop distance, so the heat stays under the widest stop distance held (about 5–10% for trend stops). The cap rarely binds: it is a backstop.
 
 ### Traders
+
+![The Traders tab](docs/screenshots/traders.png)
+*Traders: highlights, strategies, the crowd, the leaderboard and one trader's rules. Taken before their first trading day, so every return is still 0%.*
 
 100 simulated traders, each a different rule-based persona, compete from $100,000 each. **They use no Claude at all:** each one is a handful of parameters applied to the same rule plans the Rules account trades, run by plain Python on every 5-minute cycle, after the Rules and Claude accounts.
 
