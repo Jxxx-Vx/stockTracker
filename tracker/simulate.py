@@ -27,7 +27,13 @@ from tracker.accounts import (
     set_note,
     set_order_status,
 )
-from tracker.config import BAR_FRESH_MINUTES, RULES_DAY_ORDERS_FROM_ET, RULES_DAY_ORDERS_UNTIL_ET, SLIPPAGE
+from tracker.config import (
+    BAR_FRESH_MINUTES,
+    RULES_DAY_ORDERS_FROM_ET,
+    RULES_DAY_ORDERS_STOP_BEFORE_CLOSE_MINUTES,
+    RULES_DAY_ORDERS_UNTIL_ET,
+    SLIPPAGE,
+)
 from tracker.market import (
     ET,
     REGULAR_OPEN,
@@ -119,7 +125,8 @@ def run(conn: Connection, now: datetime, meta: dict, market: MarketView) -> None
     - close day positions whose end-of-day exit was missed ("end of day (late)")
     - expire live orders left over from an earlier session
     - with fresh regular-session bars: the Rules trend orders (the day's first such cycle only), the fill pass,
-      the Rules day orders from 7:00 AM to 12:00 PM PT, and the end-of-day exit on the day's last regular bar
+      the Rules day orders from 7:00 AM to 12:00 PM PT (an hour before an early close), and the end-of-day
+      exit on the day's last regular bar
     - once after the close on a trading day: expire today's orders, judge close-above triggers, trail the stops
     - an equity point whenever the fill pass or the after-the-close step ran
     """
@@ -136,15 +143,20 @@ def run(conn: Connection, now: datetime, meta: dict, market: MarketView) -> None
             rules_account.place_trend_orders(conn, now, meta)
             set_note(conn, TREND_DONE_NOTE, today.isoformat())
         process_fills(conn, now, market.bars, market.prices)
-        exit_bar = last_regular_bar_start(today)
-        if RULES_DAY_ORDERS_FROM_ET <= clock < min(RULES_DAY_ORDERS_UNTIL_ET, exit_bar):
+        if RULES_DAY_ORDERS_FROM_ET <= clock < _day_orders_until(today):
             rules_account.place_day_orders(conn, now, meta)
-        if clock >= exit_bar:
+        if clock >= last_regular_bar_start(today):
             _day_exits(conn, now, market.bars)
 
     settled = _after_the_close(conn, now, today, clock, meta, market)
     if fills_ran or settled:
         record_equity(conn, now, market.prices)
+
+
+def _day_orders_until(day: date) -> time:
+    """When the Rules account stops placing day orders: 12:00 PM PT, or an hour before an early close."""
+    cutoff = timedelta(minutes=RULES_DAY_ORDERS_STOP_BEFORE_CLOSE_MINUTES)
+    return min(RULES_DAY_ORDERS_UNTIL_ET, (datetime.combine(day, regular_close(day)) - cutoff).time())
 
 
 def run_from_snapshot(conn: Connection, now: datetime, loaded: Loaded) -> None:

@@ -313,6 +313,14 @@ def test_early_close_day_exits_on_the_last_regular_bar(conn):
     assert _orders(conn, "MSFT") == []  # no new day order once the exit bar has come
 
 
+def test_early_close_day_orders_stop_an_hour_before_the_close(conn):
+    plans = {"AAPL": day_plan("AAPL"), "MSFT": day_plan("MSFT")}
+    run(conn, pt(8, 55, 27), day_meta(["AAPL"], plans), view({"AAPL": flat(pt(8, 55, 27), 101.0)}))
+    assert [o["symbol"] for o in _orders(conn)] == ["AAPL"]
+    # Nov 27 closes at 1:00 PM ET (10:00 AM PT): no new day entries from 12:00 PM ET (9:00 AM PT)
+    run(conn, pt(9, 5, 27), day_meta(["AAPL", "MSFT"], plans), view({"MSFT": flat(pt(9, 5, 27), 101.0)}))
+    assert [o["symbol"] for o in _orders(conn)] == ["AAPL"]
+
 def test_day_orders_expire_at_the_close(conn):
     run(conn, pt(7, 0), day_meta(["AAPL"], {"AAPL": day_plan("AAPL")}), view({"AAPL": flat(pt(7, 0), 101.0)}))
     run(conn, pt(13, 5), day_meta([], {}), view({}))
