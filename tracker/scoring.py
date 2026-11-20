@@ -336,9 +336,17 @@ def fallback_rvol(daily: pd.DataFrame, session_date: date, days: int = FALLBACK_
     return last / usual if last > 0 and usual > 0 else None
 
 
+def day_gate_checks(move: float, rvol: float | None, atr_pct: float) -> tuple[bool, bool]:
+    """The gate's two tests: (moved at least half the typical range, volume clearly heavy).
+
+    Unknown relative volume fails the volume test.
+    """
+    return abs(move) >= DAY_GATE_ATR_FRACTION * atr_pct, rvol is not None and rvol >= DAY_GATE_RVOL
+
+
 def day_gate(move: float, rvol: float | None, atr_pct: float) -> bool:
-    """Something unusual is happening: a move of half the typical range, or clearly heavy volume."""
-    return abs(move) >= DAY_GATE_ATR_FRACTION * atr_pct or (rvol is not None and rvol >= DAY_GATE_RVOL)
+    """Something unusual is happening: either test of day_gate_checks passes."""
+    return any(day_gate_checks(move, rvol, atr_pct))
 
 
 def day_points(move: float, rvol: float | None, atr_pct: float, catalyst: bool) -> dict[str, float]:

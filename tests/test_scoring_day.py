@@ -11,6 +11,7 @@ from tracker.scoring import (
     atr_dollars,
     atr_pct,
     day_gate,
+    day_gate_checks,
     day_picks,
     day_points,
     day_reason,
@@ -79,6 +80,12 @@ def test_gate_half_range_move_passes():
 
 def test_gate_volume_passes():
     assert day_gate(0.0, 1.5, 0.045)
+
+
+def test_gate_checks_report_each_test():
+    assert day_gate_checks(-0.023, 1.0, 0.045) == (True, False)
+    assert day_gate_checks(0.0, 1.5, 0.045) == (False, True)
+    assert day_gate_checks(0.0, None, 0.045) == (False, False)
 
 
 # --- Range and relative volume -------------------------------------------------

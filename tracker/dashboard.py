@@ -1,0 +1,564 @@
+"""The JSON payloads behind the page's GET /api/* routes (addendum A4, A5).
+
+`dashboard` feeds the header, the Overview and the rankings; `ticker_detail` one ticker's pane on the Trend and
+Day trade tabs; `news` the News tab; `accounts_payload` the Accounts tab. Each reads files only and returns plain
+dicts ready for strict JSON: NaN and infinity become null (the snapshot keeps a few, such as a trend row's ATR),
+and a missing file is never an error, only missing data. Score breakdowns come from scoring's own helpers, never
+worked out again here. Times shown to the user are PT; chart times are the PT wall clock (see `chart_time`).
+Headlines, analysis and ticker notes stay raw text: the page escapes them.
+"""
+
+import math
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import asdict
+from datetime import date, datetime, timedelta, timezone
+from sqlite3 import Connection
+
+import numpy as np
+
+from tracker import research
+from tracker.accounts import ACCOUNTS, account_view, connect_readonly, equity_series, get_note, open_symbols, started_on
+from tracker.config import (
+    ANALYSIS_STALE_HOURS,
+    DAY_GATE_ATR_FRACTION,
+    DAY_GATE_RVOL,
+    DAY_POINTS,
+    PAGE_POLL_SECONDS,
+    RET_6M_DAYS,
+    SENTIMENT_WINDOW_HOURS,
+    STALE_DATA_MINUTES,
+    TREND_WEIGHTS,
+    ConfigError,
+    Paths,
+    Settings,
+    Ticker,
+    load_settings,
+    paths,
+)
+from tracker.events import Event, earnings_events, load_events, merge_events, upcoming
+from tracker.market import PT, REGULAR_OPEN, format_pt_time, latest_session_date, previous_close_time, session_at
+from tracker.news import Headline, all_news, display_headlines
+from tracker.notes import ticker_notes, without_ticker_notes
+from tracker.plans import regular_bars, vwap
+from tracker.rules_account import TREND_SKIPPED_NOTE
+from tracker.scoring import day_gate_checks, day_points, momentum_ranks, trend_checks
+from tracker.simulate import market_view
+from tracker.snapshot import Loaded, load_snapshot, read_fetch_status
+
+SESSION_WORDS = {"pre": "Pre-market", "regular": "Regular session", "after": "After hours", "closed": "Closed"}
+YAHOO_FAILED = "Yahoo didn't respond"  # how fetch's FetchError messages start
+NO_DATA = "No data yet."
+PLAN_ERROR_BADGE = "No plan (error)"  # a gate-passer whose day plan raised; "Skip" means a poor plan
+SIMULATION_NOTE = "The simulation only trades while this PC is on and the server is running."
+GATE_PASSES = "Either one is enough, so it counts as in play today."
+GATE_FAILS = "Neither is met, so it is quiet today."
+CHART_DAYS = RET_6M_DAYS  # six months of daily rows on the charts
+NEWS_WINDOW = timedelta(hours=SENTIMENT_WINDOW_HOURS)  # headlines shown: the 72 hours sentiment reads (A14)
+AVERAGE_DAYS = {"ma50": 50, "ma200": 200}  # the moving averages drawn, as scoring takes them
+DAILY_FIELDS = ("t", "close", *AVERAGE_DAYS)
+OHLC = ["open", "high", "low", "close"]
+LEVELS = ("prev_close", "open", "high", "low", "last", "vwap")
+DAY_PARTS = {"move": "move", "volume": "rvol", "range": "range", "catalyst": "catalyst"}  # shown: day_points key
+FRACTION_WORDS = {0.5: "half"}
+ACCOUNT_SUMMARY = ("name", "label", "equity", "cash", "total_return", "vs_qqq")
+FROM_META = {  # dashboard keys passed straight through from the snapshot's meta, and their value without one
+    "mood": None,
+    "trend": [],
+    "trend_picks": [],
+    "on_deck": [],
+    "day": [],
+    "day_picks": [],
+    "most_in_play": [],
+    "trend_plans": {},
+    "day_plans": {},
+    "errors": [],
+}
+
+
+def chart_time(ts: datetime) -> int:
+    """Epoch seconds of the PT wall clock read as UTC.
+
+    The chart library has no time zones and labels every time as UTC, so 6:30 AM PT goes in as 6:30 UTC.
+    """
+    return int(ts.astimezone(PT).replace(tzinfo=timezone.utc).timestamp())
+
+
+# --- The four payloads ----------------------------------------------------------------
+
+
+def dashboard(now: datetime) -> dict:
+    """Everything the header, the Overview and the rankings need (A4's /api/dashboard).
+
+    When watchlist.toml can't be read, `config_error` says why and the rest comes from the snapshot alone.
+    """
+    p = paths()
+    settings, config_error = _settings()
+    loaded = load_snapshot(p.data)
+    meta = loaded.meta if loaded else {}
+    fetched_at = _fetched_at(meta)
+    fetch = read_fetch_status(p.data)
+    status = research.read_status(p.data)
+    events, event_errors = _events(p, settings, meta, now)
+    with _accounts_db() as conn:
+        accounts = [{key: view[key] for key in ACCOUNT_SUMMARY} for view in _account_views(conn, loaded, now)]
+    payload = {
+        "now": now.isoformat(),
+        "fetched_at": meta.get("fetched_at"),
+        "session": session_at(now),
+        "session_date": meta.get("session_date"),
+        "status_line": _status_line(fetched_at, now),
+        "banner": _banner(fetched_at, fetch, now),
+        **{key: meta.get(key, empty) for key, empty in FROM_META.items()},
+        "day_badges": _day_badges(meta),  # the snapshot's, with plan errors told apart from skips
+        "tickers": {t.symbol: {"name": t.name, "kind": t.kind, "tracks": t.tracks} for t in _tickers(settings)},
+        "sparks": {symbol: _spark(loaded, symbol) for symbol in _watchlist(settings, meta)} if loaded else {},
+        "events": events,
+        "event_errors": event_errors,
+        "analysis": _analysis(p, status, now),
+        "research": status | {"is_running": research.is_running(p.data, now)},
+        "fetch": fetch,
+        "accounts": accounts,
+        "config_error": config_error,
+        "poll_seconds": PAGE_POLL_SECONDS,
+    }
+    return _strict(payload)
+
+
+def ticker_detail(symbol: str, now: datetime) -> dict | None:
+    """One ticker's detail pane (A4's /api/ticker/<sym>): its rows, plans, charts, score breakdowns, headlines
+    and Claude's notes. None unless the symbol is on the watchlist or held in an open position."""
+    p = paths()
+    settings, _ = _settings()
+    loaded = load_snapshot(p.data)
+    meta = loaded.meta if loaded else {}
+    if symbol not in _watchlist(settings, meta) and not _held(symbol):
+        return None
+    ticker = next((t for t in _tickers(settings) if t.symbol == symbol), None)
+    trend = _row(meta.get("trend", []), symbol)
+    day = _row(meta.get("day", []), symbol)
+    day_plan = meta.get("day_plans", {}).get(symbol)
+    notes = _notes(p).get(symbol, {})
+    key_urls = _key_urls(notes)
+    headlines = _headlines(meta, symbol)
+    shown, catalysts = [], []
+    if ticker is not None:
+        shown = display_headlines(headlines, ticker, now - NEWS_WINDOW, key_urls)
+        catalysts = display_headlines(headlines, ticker, _catalysts_since(meta, now), key_urls)
+    intraday, levels = _session_chart(loaded, symbol, day_plan)
+    payload = {
+        "symbol": symbol,
+        "name": ticker.name if ticker else symbol,
+        "kind": ticker.kind if ticker else None,
+        "tracks": ticker.tracks if ticker else "",
+        "trend": trend,
+        "day": day,
+        "trend_plan": meta.get("trend_plans", {}).get(symbol),
+        "day_plan": day_plan,
+        "badge": _day_badges(meta).get(symbol),
+        "daily": [dict(zip(DAILY_FIELDS, row)) for row in _daily_rows(loaded, symbol)],
+        "intraday": intraday,
+        "levels": levels,
+        "trend_breakdown": _trend_breakdown(trend, meta.get("trend", [])),
+        "day_breakdown": _day_breakdown(day, ticker, catalysts),
+        "headlines": shown,
+        "catalysts": catalysts,
+        "notes": {"trend": notes.get("trend"), "day": notes.get("day")},
+    }
+    return _strict(payload)
+
+
+def news(symbol: str | None, now: datetime) -> dict:
+    """The News tab (A4's /api/news): every ticker's headlines from the last 72 hours, or one ticker's, plus each
+    ticker's count for the filter chips. Only headlines that name their ticker (A14); research's key ones are
+    flagged."""
+    p = paths()
+    settings, _ = _settings()
+    loaded = load_snapshot(p.data)
+    meta = loaded.meta if loaded else {}
+    tickers = _tickers(settings)
+    notes = _notes(p)
+    since = now - NEWS_WINDOW
+    headlines = {t.symbol: _headlines(meta, t.symbol) for t in tickers}
+    key_urls = {t.symbol: _key_urls(notes.get(t.symbol, {})) for t in tickers}
+    by_ticker = {t.symbol: display_headlines(headlines[t.symbol], t, since, key_urls[t.symbol]) for t in tickers}
+    if symbol is None:
+        rows = all_news(headlines, tickers, since, key_urls)
+    else:
+        rows = [row | {"tickers": [symbol]} for row in by_ticker.get(symbol, [])]
+    return _strict({"rows": rows, "counts": {s: len(found) for s, found in by_ticker.items()}, "symbol": symbol})
+
+
+def accounts_payload(now: datetime) -> dict:
+    """The Accounts tab (A4's /api/accounts): both accounts in full, the equity chart, what became of the last
+    research run's orders and the Rules account's Risk-off note. Before the accounts start, `accounts` is []."""
+    p = paths()
+    loaded = load_snapshot(p.data)
+    with _accounts_db() as conn:
+        views = _account_views(conn, loaded, now)
+        started = started_on(conn) if views else None
+        equity = equity_series(conn) if views else []
+        skipped = get_note(conn, TREND_SKIPPED_NOTE) if conn is not None else None
+    return _strict({
+        "started_on": started,
+        "accounts": views,
+        "equity": equity,
+        "research_orders": research.read_status(p.data)["orders"],  # dropped entries stay untrusted text
+        "trend_skipped": skipped or None,  # the loop clears it to "" on any mood but Risk-off
+        "note": SIMULATION_NOTE,
+    })
+
+
+# --- Reading the files ----------------------------------------------------------------
+
+
+def _settings() -> tuple[Settings | None, str | None]:
+    """The watchlist settings, or None and the reason when watchlist.toml can't be read."""
+    try:
+        return load_settings(), None
+    except ConfigError as exc:
+        return None, str(exc)
+
+
+def _tickers(settings: Settings | None) -> tuple[Ticker, ...]:
+    return settings.tickers if settings else ()
+
+
+def _watchlist(settings: Settings | None, meta: dict) -> list[str]:
+    """The watchlist's symbols; without readable settings, the ones the snapshot scored."""
+    if settings is not None:
+        return [t.symbol for t in settings.tickers]
+    return [row["symbol"] for row in meta.get("trend", [])]
+
+
+def _row(rows: list[dict], symbol: str) -> dict | None:
+    return next((row for row in rows if row["symbol"] == symbol), None)
+
+
+def _fetched_at(meta: dict) -> datetime | None:
+    return datetime.fromisoformat(meta["fetched_at"]) if meta.get("fetched_at") else None
+
+
+def _headlines(meta: dict, symbol: str) -> list[Headline]:
+    """A symbol's headlines as the snapshot saved them."""
+    return [
+        Headline(**raw | {"published": datetime.fromisoformat(raw["published"])})
+        for raw in meta.get("headlines", {}).get(symbol, [])
+    ]
+
+
+def _notes(p: Paths) -> dict[str, dict]:
+    """Claude's per-ticker notes from analysis.md; none before there is one."""
+    try:
+        return ticker_notes(p.analysis.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+
+
+def _key_urls(notes: dict) -> list[str]:
+    """The URLs of a ticker note's key headlines: snapshot headlines are flagged key by URL, not by title."""
+    return [link["url"] for link in notes.get("key", [])]
+
+
+@contextmanager
+def _accounts_db() -> Iterator[Connection | None]:
+    """A read-only connection to the accounts (None before the database exists), always closed afterwards."""
+    conn = connect_readonly()
+    try:
+        yield conn
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def _held(symbol: str) -> bool:
+    """Whether either account has an open position in the symbol."""
+    with _accounts_db() as conn:
+        return conn is not None and symbol in open_symbols(conn)
+
+
+def _account_views(conn: Connection | None, loaded: Loaded | None, now: datetime) -> list[dict]:
+    """Both accounts as account_view gives them, at the snapshot's latest prices; [] before they start."""
+    if conn is None or started_on(conn) is None:
+        return []
+    prices = market_view(loaded, now).prices if loaded else {}
+    return [account_view(conn, name, prices) for name in ACCOUNTS]
+
+
+# --- The header -------------------------------------------------------------------------
+
+
+def _day_label(day: date) -> str:
+    return f"{day:%a %b} {day.day}"
+
+
+def _clock(moment: datetime, now: datetime) -> str:
+    """A PT time as shown, with the day in front when it isn't today: "8:55 AM" or "Wed Nov 18, 8:55 AM"."""
+    day = moment.astimezone(PT).date()
+    time = format_pt_time(moment)
+    return time if day == now.astimezone(PT).date() else f"{_day_label(day)}, {time}"
+
+
+def _status_line(fetched_at: datetime | None, now: datetime) -> str:
+    """The header's line, e.g. "Data as of 2:11 PM PT · After hours · Thu Nov 19": the data's time, the session
+    now and today's date."""
+    data = f"Data as of {_clock(fetched_at, now)} PT" if fetched_at else NO_DATA.rstrip(".")
+    return f"{data} · {SESSION_WORDS[session_at(now)]} · {_day_label(now.astimezone(PT).date())}"
+
+
+def _age_words(age: timedelta) -> str:
+    """An age past STALE_DATA_MINUTES in words: "20 minutes", "3 hours" or "2 days"."""
+    minutes = int(age.total_seconds() // 60)
+    if minutes < 120:
+        return f"{minutes} minutes"
+    if minutes < 48 * 60:
+        return f"{minutes // 60} hours"
+    return f"{minutes // (24 * 60)} days"
+
+
+def _banner(fetched_at: datetime | None, fetch: dict, now: datetime) -> str | None:
+    """The failed-fetch or stale-data warning, worded as in the original spec §9; None while the data is fresh."""
+    if fetch["ok"] is False:
+        tried = _clock(datetime.fromisoformat(fetch["last_attempt"]), now)
+        message = (fetch["message"] or "The last refresh failed").rstrip(".")
+        problem = f"{YAHOO_FAILED} at {tried}." if message.startswith(YAHOO_FAILED) else f"{message}. Tried at {tried}."
+        return f"{problem} Showing data from {_clock(fetched_at, now)}." if fetched_at else f"{problem} {NO_DATA}"
+    if fetched_at is None:
+        return NO_DATA
+    if session_at(now) != "closed" and now - fetched_at > timedelta(minutes=STALE_DATA_MINUTES):
+        return f"Data is {_age_words(now - fetched_at)} old."
+    return None
+
+
+def _day_badges(meta: dict) -> dict[str, str]:
+    """The snapshot's day badges, except that a gate-passer whose day plan raised (fetch leaves it out of
+    day_plans) is marked PLAN_ERROR_BADGE rather than "Skip"."""
+    badges = dict(meta.get("day_badges", {}))
+    plans = meta.get("day_plans", {})
+    for row in meta.get("day", []):
+        if row["status"] == "ranked" and row["passes_gate"] and row["symbol"] not in plans:
+            badges[row["symbol"]] = PLAN_ERROR_BADGE
+    return badges
+
+
+# --- Overview panels --------------------------------------------------------------------
+
+
+def _events(p: Paths, settings: Settings | None, meta: dict, now: datetime) -> tuple[list[dict], list[str]]:
+    """The "Coming up" list (hand-kept, research and Yahoo earnings dates) and a line per skipped file entry."""
+    manual, manual_errors = load_events(p.events, "events.toml")
+    found, found_errors = load_events(p.data / research.EVENTS_FILE, research.EVENTS_FILE)
+    dates = {symbol: [date.fromisoformat(d) for d in days] for symbol, days in meta.get("earnings", {}).items()}
+    names = {t.symbol: t.name for t in _tickers(settings)}
+    events = upcoming(merge_events(manual, found, earnings_events(dates, names)), now.astimezone(PT).date())
+    return [_event(event) for event in events], manual_errors + found_errors
+
+
+def _event(event: Event) -> dict:
+    shown = asdict(event)
+    del shown["sort_key"]
+    return shown
+
+
+def _analysis(p: Paths, status: dict, now: datetime) -> dict:
+    """Claude's take without its ticker notes (those show in each ticker's pane), when it was written, and
+    whether that is over ANALYSIS_STALE_HOURS ago."""
+    try:
+        text = p.analysis.read_text(encoding="utf-8")
+        modified = datetime.fromtimestamp(p.analysis.stat().st_mtime, PT)
+    except FileNotFoundError:
+        return {"markdown": None, "updated_at": None, "stale": False, "exists": False}
+    # The last run's finish when that run wrote it; else (a failed or running run) the file's own time.
+    finished = status["finished_at"] if status["state"] == "done" else None
+    updated = datetime.fromisoformat(finished) if finished else modified
+    return {
+        "markdown": without_ticker_notes(text),
+        "updated_at": updated.isoformat(),
+        "stale": now - updated > timedelta(hours=ANALYSIS_STALE_HOURS),
+        "exists": True,
+    }
+
+
+# --- Charts -----------------------------------------------------------------------------
+
+
+def _daily_rows(loaded: Loaded | None, symbol: str) -> list[list]:
+    """The last CHART_DAYS daily rows as [ISO date, close, ma50, ma200], each average over the full history.
+
+    Adjusted closes, the series the trend score and its averages are worked out from.
+    """
+    if loaded is None:
+        return []
+    closes = loaded.daily_for(symbol)["adj_close"].dropna()
+    averages = [closes.rolling(days).mean() for days in AVERAGE_DAYS.values()]
+    rows = zip(closes.index, closes, *averages)
+    return [[day.strftime("%Y-%m-%d"), *values] for day, *values in list(rows)[-CHART_DAYS:]]
+
+
+def _prev_close(loaded: Loaded, symbol: str, session: date) -> float | None:
+    """The last daily close dated before `session`."""
+    daily = loaded.daily_for(symbol)
+    closes = daily["close"][daily.index.date < session].dropna()
+    return float(closes.iloc[-1]) if len(closes) else None
+
+
+def _spark(loaded: Loaded, symbol: str) -> dict:
+    """A watchlist row's sparklines: six months of daily closes with both averages, and the latest session's
+    5-minute closes (pre-market and after hours included) against the close before it."""
+    closes = loaded.intraday_for(symbol)["close"].dropna().sort_index()
+    session = closes.index[-1].date() if len(closes) else None
+    latest = closes[closes.index.date == session]
+    return {
+        "daily": _daily_rows(loaded, symbol),
+        "intraday": [[chart_time(ts), close] for ts, close in latest.items()],
+        "prev_close": _prev_close(loaded, symbol, session) if session else None,
+    }
+
+
+def _session_chart(loaded: Loaded | None, symbol: str, day_plan: dict | None) -> tuple[list[dict], dict]:
+    """The plan session's 5-minute bars, pre-market and after hours included, and that session's key levels.
+
+    Each bar carries the running VWAP of the regular-session bars so far: None before the open, the session's
+    VWAP after the close. Open, high, low and VWAP come from the regular session, `last` is the session's latest
+    close and `prev_close` the daily close before it. Without a plan session, the latest session in the bars.
+    """
+    levels = dict.fromkeys(LEVELS)
+    if loaded is None:
+        return [], levels
+    bars = loaded.intraday_for(symbol).dropna(subset=OHLC).sort_index()
+    planned = (day_plan or {}).get("inputs", {}).get("session")
+    session = date.fromisoformat(planned) if planned else (bars.index[-1].date() if len(bars) else None)
+    if session is None:
+        return [], levels
+    bars = bars[bars.index.date == session]
+    regular = regular_bars(bars, session)
+    running = {ts: vwap(regular.iloc[: i + 1]) for i, ts in enumerate(regular.index)}
+    session_vwap = vwap(regular)
+    before_open = bars.index.time < REGULAR_OPEN
+    rows = [
+        {
+            "t": chart_time(ts),
+            **{column: getattr(bar, column) for column in OHLC},
+            "vwap": running.get(ts, None if early else session_vwap),  # outside the regular session: before or after
+        }
+        for ts, early, bar in zip(bars.index, before_open, bars.itertuples(index=False))
+    ]
+    levels["prev_close"] = _prev_close(loaded, symbol, session)
+    if len(bars):
+        levels["last"] = bars["close"].iloc[-1]
+    if len(regular):
+        levels |= {
+            "open": regular["open"].iloc[0],
+            "high": regular["high"].max(),
+            "low": regular["low"].min(),
+            "vwap": session_vwap,
+        }
+    return rows, levels
+
+
+# --- Score breakdowns -------------------------------------------------------------------
+
+
+def _trend_breakdown(row: dict | None, rows: list[dict]) -> dict | None:
+    """The trend score taken apart, for a ranked row: the weighted sum, the four trend checks
+    (scoring.trend_checks), the momentum rank among the ranked names (scoring.momentum_ranks), strength vs the
+    Nasdaq, sentiment, and how far the price is from the 200-day."""
+    if row is None or row["status"] != "ranked":
+        return None
+    ranked = {r["symbol"]: r["avg_return"] for r in rows if r["status"] == "ranked"}
+    parts = " + ".join(f"{weight:.2f} × {round(row[part])}" for part, weight in TREND_WEIGHTS.items())
+    return {
+        "formula": f"{parts} = {round(row['total'])}",
+        "checks": [
+            {"label": label, "ok": points == most, "points": points, "of": most}
+            for label, points, most in trend_checks(row["price"], row["ma50"], row["ma200"])
+        ],
+        "momentum": {
+            "ret_3m": row["ret_3m"],
+            "ret_6m": row["ret_6m"],
+            "rank": momentum_ranks(ranked)[row["symbol"]],  # 1 = best: "rank 1 of 17"
+            "of": len(ranked),
+        },
+        "strength": {"stock": row["avg_return"], "nasdaq": row["bench_avg"], "gap": row["excess"],
+                     "points": row["strength"]},
+        "sentiment": {"count": row["headline_count"], "word": row["news_word"], "points": row["sentiment"]},
+        "need": {"pct": row["ma200"] / row["price"] - 1, "ma200": row["ma200"]},
+    }
+
+
+def _day_breakdown(row: dict | None, ticker: Ticker | None, catalysts: list[dict]) -> dict | None:
+    """The in-play score taken apart, for a ranked row: why it is in play, each part's points
+    (scoring.day_points, its "rvol" shown as "volume") and the gate's two tests (scoring.day_gate_checks)."""
+    if row is None or row["status"] != "ranked":
+        return None
+    move, rvol, atr_pct = row["move"], row["rvol"], row["atr_pct"]
+    earned = day_points(move, rvol, atr_pct, row["catalyst"])
+    move_ok, volume_ok = day_gate_checks(move, rvol, atr_pct)
+    fraction = FRACTION_WORDS.get(DAY_GATE_ATR_FRACTION, f"{DAY_GATE_ATR_FRACTION:g}×")
+    volume = "unknown" if rvol is None else f"{rvol:.1f}×" + (" (yesterday)" if row["rvol_from_yesterday"] else "")
+    return {
+        "why": _why(row, ticker, catalysts),
+        "points": {part: {"got": earned[key], "of": DAY_POINTS[key]} for part, key in DAY_PARTS.items()},
+        "gate": {
+            "move_ok": move_ok,
+            "volume_ok": volume_ok,
+            "passes": row["passes_gate"],
+            "move_text": f"Moved at least {fraction} its typical range: "
+            f"{abs(move):.1%} vs {DAY_GATE_ATR_FRACTION * atr_pct:.1%} needed",
+            "volume_text": f"Volume at least {DAY_GATE_RVOL:g}× normal: {volume}",
+            "text": GATE_PASSES if row["passes_gate"] else GATE_FAILS,
+        },
+    }
+
+
+def _why(row: dict, ticker: Ticker | None, catalysts: list[dict]) -> str:
+    """Why a ticker is (or isn't) in play, in plain English from its numbers (A5); a leveraged fund adds the
+    daily-reset warning."""
+    size = f"{abs(row['move']):.1%}"
+    if size == f"{0:.1%}":
+        moved = f"{row['symbol']} is flat"
+    else:
+        moved = f"{row['symbol']} is {'up' if row['move'] > 0 else 'down'} {size}"
+    rvol = row["rvol"]
+    if rvol is None:
+        first = f"{moved}."
+    elif row["rvol_from_yesterday"]:
+        first = f"{moved}, after {rvol:.1f}× its usual volume yesterday."
+    else:
+        first = f"{moved} on {rvol:.1f}× its usual volume."
+    second = f"It typically moves {row['atr_pct']:.1%} a day"
+    if not row["catalyst"]:
+        second += "."
+    elif catalysts:  # the same headlines that made the catalyst: naming it since the previous close
+        second += ", and fresh news names it."
+    else:
+        second += ", and its earnings date falls on this session or the last."
+    sentences = [first, second]
+    if ticker is not None and ticker.kind == "leveraged":
+        sentences.append(f"It is a {ticker.tracks} fund that resets daily, so it is for same-day trades only.")
+    return " ".join(sentences)
+
+
+def _catalysts_since(meta: dict, now: datetime) -> datetime:
+    """The previous close before the snapshot's session: headlines since then count as the day's catalysts."""
+    stamp = meta.get("session_date")
+    return previous_close_time(date.fromisoformat(stamp) if stamp else latest_session_date(now))
+
+
+# --- Strict JSON --------------------------------------------------------------------------
+
+
+def _strict(value):
+    """`value` ready for strict JSON: NaN and infinity become None, dates ISO strings, tuples lists, and NumPy
+    scalars plain Python ones."""
+    if isinstance(value, np.generic):
+        value = value.item()
+    if isinstance(value, dict):
+        return {key: _strict(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [_strict(item) for item in value]
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, date):  # datetimes too
+        return value.isoformat()
+    return value
