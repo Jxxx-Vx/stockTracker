@@ -5,7 +5,9 @@ A personal dashboard, running locally on this PC, for narrowing a watchlist of s
 - **Best buys:** a combined ranking of trend, value, quality, analysts, resilience and news.
 - **Trend picks:** stocks already in an uptrend, to hold for weeks or months.
 - **Day-trade picks:** what's moving today, each with a trade plan.
-- **Dip buys:** quality stocks that have dropped hard and are starting to bounce.
+- **Dip buys:** stocks that fell sharply (for their own volatility) or are oversold, and are starting to bounce.
+- **Discount ladders:** quality stocks 20% or more under their 52-week high, bought in three steps.
+- **One plan per stock:** every ranked stock shows the plan that fits it best (trend, dip or discount), with its rule in plain English.
 - **Market mood:** a banner, plus an events calendar for the Fed, jobs, CPI and earnings.
 - **News:** headlines for every ticker, with tone markers.
 - **Claude's analysis:** written research covering the stories behind the news, and a case for and against each ticker.
@@ -96,11 +98,11 @@ Seven tabs. Everything fits on one screen; long panels scroll inside themselves.
 ![The Trend tab with META open](docs/screenshots/trend.png)
 *Trend: every ticker by Best buys score; the pane shows why it ranks there, its trade plan with the volatility chip, the chart and Claude's case.*
 
-- One ranked list, by **Best buys** score by default. The setup tag (Uptrend, Near the 200-day, Downtrend…) shows each stock's situation, with Dip buys and the not-ranked funds below.
+- One ranked list, by **Best buys** score by default. The setup tag (Uptrend, Near the 200-day, Downtrend…) shows each stock's situation, with Dip buys and the not-ranked funds below. In compact mode each row carries the line of the plan that fits it best.
 - **Click a stock** to see:
   - **Why it's ranked here:** the total as a formula, then one card per part (Trend, Value, Quality, Analysts, Resilience, News), each with its score, weight, contribution and reasons using real numbers.
-  - The **trade plan card** (buy, stop, target or risk, and the rule in words), with the ticker's **volatility chip**, e.g. "High volatility · ATR 4.2%" (see [Regime sizing](#regime-sizing)).
-  - The **6-month chart** with the 50-day and 200-day averages and the plan's lines.
+  - The **plan that fits best** (see [Trade plans](#trade-plans)): a Trade plan, Dip plan or Discount plan card with its levels and the rule in words, and the ticker's **volatility chip**, e.g. "High volatility · ATR 4.2%" (see [Regime sizing](#regime-sizing)). A discount card shows its ladder of three tranches, which are buyable now, the stop and where half is sold. Other plans that would also work are listed under it ("Also possible"). A "No buy" card also says why there is no discount ladder (too shallow, a falling knife, or the quality check).
+  - The **6-month chart** with the 50-day and 200-day averages and the plan's lines (for a ladder: each tranche, the stop and "Sell half").
   - **Claude's case:** Case for, Case against, Verdict, and My entry.
   - **Headlines:** key ones first, with a link to all of that ticker's news.
   - A **Remove from watchlist** button.
@@ -241,12 +243,22 @@ A weighted blend of six parts, each scored 0–100:
 ### Dip buys
 All four checks must pass:
 
-1. **Oversold:** RSI ≤ 35, and the price at least 1.5 daily ranges below the 50-day average.
+1. **Sharp drop or oversold:** the stock fell **3 typical day's ranges (ATR) or 12% or more in 5 sessions**, at any point in the last 5 sessions; **or** the original oversold test holds (RSI ≤ 35, and the price at least 1.5 daily ranges below the 50-day average). Measuring the fall against the stock's own ATR means a 12% week in a calm stock counts as much as a 25% week in a wild one.
 2. **Long-term intact:** the 200-day average is still rising, or the price is within 15% of it.
-3. **News isn't negative.**
-4. **A bounce has started:** the last close is above the previous close.
+3. **News isn't negative:** the 72-hour news tone isn't "negative". A fraud, accounting or guidance-collapse headline usually makes it so; and a headline scoring −0.5 or worse after a Rules order is placed cancels that order.
+4. **A bounce has started:** the last close is above the previous close (the plan then buys above today's high).
 
-The top 5 are shown and tagged "against the trend".
+The top 5 are shown and tagged "against the trend". The score's first part ("Drop or oversold depth") counts the deeper of the RSI and the fall in ATRs.
+
+### Discount ladders
+For quality names well off their high, the kind of stock that sells off hard with the market and comes back.
+
+- **Eligible:** ranked (not leveraged), **at least 20% under its 52-week high** and **no more than 60% under it**, and it passes the **quality check**:
+  - a stock: Best buys **Quality ≥ 60**, a **positive profit margin**, and **Analysts ≥ 50** when analysts cover it;
+  - an ETF (no fundamentals): a **Best buys total ≥ 50**.
+- **Falling knives are left alone:** deeper than 60% under the high, or failing the quality check (losing money, negative free cash flow and heavy debt, weak analyst support). Today ORCL (quality 33: negative free cash flow, high debt), INTC (losing money, 64% down), ALAB and SLV (more than 60% down) and GLD (an ETF scoring 38) get no ladder.
+- The **52-week high** is the highest dividend-adjusted high of the last 252 sessions. The app keeps 5 years of daily prices, and a discount plan also names the highest price in that history when it is higher.
+- The top 5 by Best buys score whose best-fitting plan is a ladder are the **discount picks** that the Rules account trades.
 
 ### Market mood
 - **Risk-on:** the S&P 500 and Nasdaq are both above their 50-day and 200-day averages, and VIX is under 20.
@@ -293,7 +305,49 @@ Every pick gets a rule-based plan, recomputed on every refresh. Each plan always
 
 **On deck:** buy only on a close above 1.01 × the 200-day average. If that stop would be more than 10% away, the plan says "Wait".
 
-**Dip buys:** buy above today's high, stop under the 10-day low, target the 20-day average. Skip if the reward is less than 1.5× the risk. Sell after 10 trading days if neither the stop nor the target has hit.
+**Dip buys (the rebound plan):** buy above today's high (× 1.001) once the bounce has started; stop half a day's range under the 10-day low (the low of the drop); target **half the fall back up**, from that low to the highest high of the 10 sessions before it (the 20-day average when there's no such high). Skip if the reward is less than **1.25×** the risk. Sell at the close after 10 trading days if neither the stop nor the target has hit. Internally these are still "dip" plans, orders and positions.
+
+**Discount ladders:** three equal tranches at **20%, 30% and 40% under the 52-week high**. A tranche whose level is at or above the price is buyable now; the others wait as limit buys at their levels.
+- **One stop for the whole ladder, 25% under the planned average cost** (the three levels, with the price standing in for the ones already passed). It is fixed when the ladder starts.
+- **Sell half at halfway back:** half of every tranche is sold at the average cost + 50% of the way to the old high. The unbought tranches are then dropped, the stop on the rest rises to its entry, and the rest **trails 3.5 typical day's ranges under the highest close**.
+- **Long horizon:** anything still held after 252 trading days (a year) is sold at the close.
+- Example, META today: 28% under its $779.82 high, so tranche 1 ($623.86) is buyable now and tranches 2 and 3 wait at $545.87 and $467.89. Planned average $524.87, stop $393.65, sell half at $652.34.
+
+### One plan per stock
+
+Each ranked stock gets the plan that fits it best, in this order:
+
+1. a **trend buy** that's a go (uptrend, pullback or on-deck trigger);
+2. a **dip buy** that's a go (it qualifies and the plan isn't a skip);
+3. a **discount ladder** that's a go;
+4. otherwise the **trend plan's "No buy" or "Wait"**, which says what would change it, with the discount ladder's reason beside it ("59% under its 52-week high, but quality is 33, under 60, so no discount ladder").
+
+The other plans that are a go (or "Wait") are listed as alternates. Best buys on the Overview, the Trend tab, the compact lines and the API (`plan_choice`, `discount_plans` and `discount_picks` in `/api/dashboard`; `plan_choice` and `discount_plan` in `/api/ticker/<sym>`) all show the chosen plan.
+
+### How the plans were tested
+
+`python scripts/backtest_plans.py` runs every plan over real daily prices for the watchlist's 18 stocks and ETFs (leveraged funds left out), one position or ladder per name at a time. There's no look-ahead: a plan is built from bars up to a day's close and can only fill from the next day's bar (a limit when the low reaches it, a trigger when the high does, a stop when the low does, the stop winning when one bar touches both), with 0.05% slippage on each fill. A discount "trade" is one whole ladder: its P&L over the money it put in. It can't test the news checks, the fundamentals quality check (Yahoo only gives today's numbers), regime sizing or intraday fills.
+
+Each setting was moved one step at a time around the chosen one (`--daily` points it at a price file; `--fetch-years 10 --cache <file>` downloads a longer history first). Settings were picked on plateaus, where the neighbours do about as well, and only where both periods agree, rather than at the single best cell.
+
+| Plan | Trades | Win rate | Average | Median | Avg hold (days) | Worst |
+|---|---:|---:|---:|---:|---:|---:|
+| **10 years** (Nov 2016 – Nov 2026) | | | | | | |
+| Trend (unchanged) | 1,481 | 35% | +1.5% | −1.4% | 15 | −22.3% |
+| Dip, old rule | 93 | 53% | +0.6% | +1.0% | 7 | −22.4% |
+| Dip, new rebound rule | 102 | 53% | +1.2% | +0.9% | 6 | −22.4% |
+| Discount ladder | 204 | 75% | +9.7% | +6.8% | 71 | −37.9% |
+| **2 years** (the app's own data, Nov 2024 – Nov 2026) | | | | | | |
+| Trend (unchanged) | 268 | 29% | +0.2% | −2.3% | 10 | −22.3% |
+| Dip, old rule | 21 | 29% | −3.6% | −2.2% | 7 | −22.4% |
+| Dip, new rebound rule | 28 | 61% | +1.6% | +3.2% | 6 | −22.4% |
+| Discount ladder | 46 | 61% | +5.2% | +3.0% | 43 | −29.5% |
+
+**What the grid showed, and the choices:**
+- **Rebound:** a fall of 3 ATRs (2.5 was worse, 4 about the same) or 12% (10–15% about the same), armed for 5 sessions (0 was clearly worse); target 50% of the fall (61.8% lost money; 38.2% did well but on 3–19 trades); minimum reward:risk 1.25 (1.0 let in poor trades, 1.5 halved the count for nothing); 10-day time stop (5 was worse, 15 about the same); the long-term check kept (it helped over 10 years).
+- **Discount:** levels 20/30/40% (15/25/35 bought too early; 25/35/45 traded rarely, with a negative median over 2 years); stop 25% (20% was stopped out more; 30% was better over 10 years but worse over 2); sell half at 50% of the way back (a third left gains on the table; three quarters had a −8% median over 2 years); stop to the entry after the part sale (a higher win rate both times); trail 3.5 ATRs (2.5 cut winners; 5 was mixed); 252-day horizon and a 20-session cool-down after a ladder ends. The 60% depth limit made little difference in the test; it is there to keep out the deepest fallers, along with the quality check. A "still making new lows on heavy volume" pause was tried and dropped: it didn't help.
+- **Trend:** unchanged. A wider stop (1 ATR under the 50-day) did a little better on average but won less often; not clearly better.
+- **Caveats:** the watchlist is today's, so every name in it survived (survivorship bias flatters dip and discount buying over 10 years). The ladders' worst trades (−30% to −38%) are the stop doing its job on names that kept falling. The test sizes nothing: in the accounts a ladder risks a third of the regime-scaled budget per tranche, under a 25% cap per name.
 
 ## Claude's research
 
@@ -351,7 +405,7 @@ The menu shows the last run's model, duration and cost.
   - When one bar hits both the stop and the target, the stop wins.
 
 **Sizing** (aggressive, by your choice). Each trade gets the smallest of:
-- **risk budget** ÷ (entry − stop). The budget is 15% of equity (**7.5% for dip trades**).
+- **risk budget** ÷ (entry − stop). The budget is 15% of equity (**7.5% for dip trades**; a discount tranche gets a third of 15%).
 - **100% of equity** ÷ entry.
 - **available cash** ÷ entry.
 
@@ -361,7 +415,10 @@ The Rules account scales that budget for the market first and adds a fourth limi
 
 **Exits:**
 - Day trades are always sold on the last bar before the close. A day trade still open when the PC slept through the close is sold at the next chance, logged "closed late". This is the only exception to never backfilling.
-- Dip trades have a 10-trading-day time stop.
+- Dip trades have a 10-trading-day time stop; discount tranches 252 trading days, each from its own entry.
+- **Discount ladders add to a held name:** each tranche is its own position, with the ladder's shared stop and part-sale target, and a record of the ladder (its levels, stop, target and tranche number) kept on its order. A tranche can only add to discount tranches of the same name, and none is added once the ladder has sold its part. The tranches of one name count once against the most positions.
+- **Each tranche takes at most a third of 25% of equity**, so a full ladder is about a quarter of the account at most.
+- **The part sale:** when a tranche reaches its target, half its shares (rounded down) are sold and recorded as their own closed trade, "part sale"; the rest stays open with no target and its stop at the entry (a 1-share tranche is sold whole). After each close the rest trails 3.5 ATRs under the close, and its stop never moves down.
 - A buy whose fill is already at or above its target is rejected.
 
 **Rules account:**
@@ -374,8 +431,9 @@ The Rules account scales that budget for the market first and adds a fourth limi
 - **Trend buys:** at the open, from the top-5 trend picks plus on-deck triggers.
 - **Risk-off:** no new trend buys on Risk-off days.
 - **Dip buys:** traded at 7.5% risk before the market's scaling, Risk-off days included.
+- **Discount ladders:** from 7:00 AM to 12:00 PM PT, for the 5 discount picks and every name it already holds tranches of, each tranche still to buy gets its own order for the session: at market when its level is at or above the price, else a limit at its level (cancelled by a −0.5 headline like a trend limit). A held ladder keeps its own levels, stop and target, whatever today's plan says; a new one can't start in a name within 20 trading days of a ladder there ending. Allowed on Risk-off days, at the mood's smaller size: buying weakness is the point.
 - **Sized for the market:** every buy follows [Regime sizing](#regime-sizing), with the factor and the reason in its decision log.
-- **Trailing stops:** trend stops only move up, starting once the close is above the 50-day.
+- **Trailing stops:** trend stops only move up, starting once the close is above the 50-day. Discount tranches that have sold their part trail too (above).
 
 **Claude account:**
 - Trades **only** the orders its research runs write.
@@ -393,12 +451,14 @@ The Rules account, and the regime-aware Traders, size every buy for the market (
 
 - **The mood sets a factor** on the risk per trade, from the adjusted mood (after breadth):
 
-| Mood | Risk factor | Day and dip buys need reward:risk of |
-|---|---|---|
-| Risk-on | 1.0× | 1.5 (the plans' own minimum) |
-| Mixed | 0.6× | 1.75 |
-| Risk-off | 0.4× | 2.0 |
-| Unknown (no index data) | 1.0× | 1.5 |
+| Mood | Risk factor | Day buys need reward:risk of | Dip buys need |
+|---|---|---|---|
+| Risk-on | 1.0× | 1.5 (the plans' own minimum) | 1.25 (the dip plan's own) |
+| Mixed | 0.6× | 1.75 | 1.5 |
+| Risk-off | 0.4× | 2.0 | 1.75 |
+| Unknown (no index data) | 1.0× | 1.5 | 1.25 |
+
+Discount ladders have no reward:risk minimum: their stop is wide on purpose and their target is half the way back to the high.
 
 - **Volatility** is ATR(14) as a percent of the price, from the completed daily bars:
 
@@ -411,7 +471,7 @@ The Rules account, and the regime-aware Traders, size every buy for the market (
 
   A ticker with fewer than 15 daily bars has no label and keeps its risk. The label is on every plan card, and in the API (`volatility` in `/api/dashboard` and `/api/ticker/<sym>`).
 - **The two multiply:** a Mixed day on a High-volatility name is 15% × 0.6 × 0.7 = **6.3%** risk. Step 1 of the decision log says so: "Mixed market: risk 0.6× · volatility High (ATR 4.2% of the price): risk 0.7× → 15% × 0.42 = 6.3% risk per trade".
-- **Risk-off:** trend buys are still blocked. Day buys go on at 15% × 0.4 = 6%, and dip buys at 7.5% × 0.4 = 3%, each needing a reward:risk of 2.0.
+- **Risk-off:** trend buys are still blocked. Day buys go on at 15% × 0.4 = 6% (reward:risk 2.0), dip buys at 7.5% × 0.4 = 3% (1.75), and discount tranches at 15% × 0.4 ÷ 3 = 2% each.
 - **A plan short of the mood's reward:risk** is recorded as rejected, e.g. "Mixed market: reward:risk 1.60 is below the 1.75 it needs", and isn't tried again that session.
 - **Portfolio heat** is the risk open if every stop were hit: (entry − stop) × shares over the open positions, plus the pending buys, as a share of equity. A pending buy counts with the shares it would get if it filled now, oldest first, each on the cash the ones before it leave.
   - **The cap is 30%.** A buy is sized down to fit under it, shown as a fourth row of the sizing table. If what fits is under a quarter of what it would otherwise get, it is skipped with the reason, both before it is placed and at the fill.
@@ -425,7 +485,8 @@ The Rules account, and the regime-aware Traders, size every buy for the market (
 100 simulated traders, each a different rule-based persona, compete from $100,000 each. **They use no Claude at all:** each one is a handful of parameters applied to the same rule plans the Rules account trades, run by plain Python on every 5-minute cycle, after the Rules and Claude accounts.
 
 - **Personas** live in `personas.toml`, which you can edit by hand. `python scripts/make_personas.py` writes the 100 again from a fixed seed. Each has a name, a one-line bio and:
-  - a **strategy:** trend picks, the top Best buys, dip buys, day picks, on-deck breakouts, the cheapest by the value score, the most resilient, leveraged day trades (SQQQ, AGQ, UGL), or a mix
+  - a **strategy:** trend picks, the top Best buys, dip buys (the rebound plan), day picks, on-deck breakouts, **value: discount ladders, cheapest first by the value score** (it bought trend plans before Nov 20), the most resilient, leveraged day trades (SQQQ, AGQ, UGL), or a mix
+  - a value trader buys every tranche of a ladder, each with a third of its risk and of its position cap; its stop multiple applies to the ladder's stop distance under the planned average, the part-sale target is always the plan's, and a ladder it holds keeps buying its tranches after the name leaves the top of the list. Its own time limit, if it has one, applies to the tranches too.
   - **risk** per trade (0.5%–15%), the most in one position (10%–100%), the most positions (1–10)
   - a **stop** at 0.5×, 1× or 1.5× the plan's distance, a **target** (the plan's, none, or a multiple of the risk), a **time limit** (none, 5, 10 or 20 trading days)
   - whether it **sits out Risk-off days**, its **universe** (all, no leveraged, tech only, leveraged only) and how far down a ranked list it buys (`top_n`)
@@ -582,8 +643,8 @@ tracker/
   setups.py / mood.py     setup labels / market mood
   bestbuys.py             combined Best buys score and reasons
   fundamentals.py         daily Yahoo fundamentals (P/E, PEG, margins, analysts…)
-  dips.py                 dip-buy checks and score
-  plans.py                trade plans (day, trend, on-deck, dip)
+  dips.py                 dip-buy checks and score (sharp drop or oversold)
+  plans.py                trade plans (day, trend, on-deck, dip, discount ladder) and the plan that fits best
   news.py / events.py     headlines + tone / events calendar
   accounts.py             simulated-account engine: SQLite, sizing, fills, decision logs
   rules_account.py        the Rules account's trading rules
@@ -618,7 +679,7 @@ docs/superpowers/         design specs, mockups and build plans
 python -m pytest -q
 ```
 
-About 1,150 tests. They use fake data and never touch Yahoo, Claude or your real `data/` folder. A few page tests need Node and are skipped without it.
+About 1,180 tests. They use fake data and never touch Yahoo, Claude or your real `data/` folder. A few page tests need Node and are skipped without it.
 
 ## Removing
 
@@ -661,4 +722,5 @@ Approved mockups are in `docs/superpowers/specs/mockup-v5/` and `mockup-accounts
 - Setup invalidation: the Rules account cancels an unfilled buy when its setup breaks, and expires it after 45 minutes.
 - Traders (100 rule-based personas) were chosen over Claude-run personas, so they cost no Claude usage.
 - The Journal keeps every research run, rebuilt from the logs back to the first run on Nov 19.
+- **Nov 20, 2026 — better trade plans.** After a −5% Nasdaq day, 14 of 18 ranked stocks showed only "No buy" although many were 30–50% under their highs. The plans were redesigned and backtested (`scripts/backtest_plans.py`): a **discount ladder** for quality names 20–60% under their 52-week high; the dip plan became a **rebound** plan that also fires on a sharp fall measured in the stock's own ATRs and targets half the fall back up; each stock now shows **the one plan that fits best**; the Rules account and the value Traders trade the ladders, adding tranches to a held name; the daily history went from 2 to 5 years. Trend plans were kept as they were.
 - The Overview gave Claude's take the whole middle column. Dip buys moved to the Trend tab (compact still lists them on the Overview), and Accounts today shows in both views.
