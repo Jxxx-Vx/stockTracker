@@ -20,7 +20,6 @@ const STALE_TAKE = 'This analysis is from yesterday. The numbers have moved sinc
 const NO_BEST_PICKS = 'No ranked stock has enough data for a Best buys score yet.';
 const NO_DAY_PICKS = 'No clean setups right now';
 const QUIET_DAY = 'Nothing on your list is moving much today.';
-const NO_DIPS = 'No dip buys: nothing on your list is oversold with a first bounce.';
 const TRACKS_HELP = 'Say what the fund tracks, such as 2× silver';
 const SYMBOL_HELP = 'Enter a ticker symbol, such as MU';
 const START_WAIT_MS = 20_000;  // how long a launched research run has to show up before it counts as failed
@@ -164,28 +163,6 @@ function renderDay(data) {
 
 // --- dip buys -------------------------------------------------------------------------
 
-function dipRow(row) {
-  const summary = row.line ? {
-    line: row.line, status: row.status, for_next_session: row.for_next_session,
-    headline: row.status === 'ok' ? row.line.split(' · ')[0] : '',
-  } : null;
-  const plan = planLine(summary);
-  return compactLine(`${go('trend', row.symbol)} data-view="dip"`, row.symbol, summary, phrases(row.reason).slice(0, 2).join(' · '))
-    + `<div class="pick dip c-hide" ${go('trend', row.symbol)} data-view="dip">
-    <div>
-      <div><span class="tk">${esc(row.symbol)}</span><span class="nm">${esc(row.name)}</span> <span class="tag dip">${esc(row.tag || 'against the trend')}</span></div>
-      <div class="nums"><span class="px">${money(row.price)}</span>${changeTag(row.move)}<span class="kv">Dip score ${scoreBar(row.score)}</span></div>
-      <div class="reason">${esc(row.reason)}</div>
-      ${plan}
-    </div>
-  </div>`;
-}
-
-function renderDips(data) {
-  const rows = data.dip_panel ?? [];
-  $('o-dip').innerHTML = rows.length ? rows.map(dipRow).join('') : `<div class="empty">${esc(NO_DIPS)}</div>`;
-}
-
 // --- coming up ------------------------------------------------------------------------
 
 const capital = text => (text ? text[0].toUpperCase() + text.slice(1) : '');
@@ -226,7 +203,7 @@ function renderEvents(data) {
     : `<div class="empty">${esc(NO_HIGH_EVENTS)}</div>`;
 }
 
-// --- accounts today (compact only) ---------------------------------------------------------
+// --- accounts today ---------------------------------------------------------
 
 function renderAccounts(data) {
   const rows = data.accounts ?? [];
@@ -267,16 +244,6 @@ function renderTake(data) {
   const body = analysis.exists && analysis.markdown ? `<div class="prose">${md(analysis.markdown)}</div>` : '<p class="muted">No analysis yet.</p>';
   const warnings = notes.map(n => `<p class="take-note warn">${esc(n)}</p>`).join('');
   $('o-take').innerHTML = warnings + body;
-  const first = analysis.exists ? bigPicture(analysis.markdown) : '';
-  $('o-take-c').innerHTML = warnings + (first ? `<div class="prose">${md(first)}</div>` : '<p class="muted">No analysis yet.</p>');
-}
-
-/** The analysis's first paragraph under "Big picture" (else its first paragraph), for the compact view. */
-function bigPicture(markdown) {
-  const blocks = String(markdown ?? '').split(/\n\s*\n/).map(b => b.trim()).filter(Boolean);
-  const heading = blocks.findIndex(b => /^#+\s*big picture\b/i.test(b));
-  const isText = b => !/^#/.test(b);
-  return blocks.slice(heading + 1).find(isText) ?? blocks.find(isText) ?? '';
 }
 
 /** Starts a research run. The server answers at once; the run then has a few seconds to take the lock
@@ -391,7 +358,6 @@ function render(data) {
   if (removal.symbol && !watchSymbols(data).includes(removal.symbol)) Object.assign(removal, { symbol: null, error: null });
   renderBest(data);
   renderDay(data);
-  renderDips(data);
   renderEvents(data);
   renderAccounts(data);
   renderTake(data);

@@ -263,10 +263,10 @@ def test_compact_is_presentation_only():
 
 def test_compact_blocks_exist_on_every_tab():
     page = _read(WEB / "index.html")
-    for block in ('id="o-events-c"', 'id="o-take-c"', 'id="o-accts"'):
+    for block in ('id="o-events-c"', 'id="o-accts"'):
         assert block in page, block
     overview = _read(WEB / "js" / "overview.js")
-    assert "function compactLine(" in overview and "function bigPicture(" in overview
+    assert "function compactLine(" in overview
     assert "e.impact === 'high'" in overview and "HIGH_EVENTS_SHOWN = 2" in overview
     for name in ("trend", "day"):
         assert 'class="cplan c-only"' in _read(WEB / "js" / f"{name}.js"), f"{name}.js rows carry the plan line"

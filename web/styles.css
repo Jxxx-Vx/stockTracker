@@ -367,7 +367,6 @@ h2.sec-accounts::before { background: linear-gradient(90deg, var(--acct-rules) 5
 .tag.dip, .stag.dip { --tc: var(--style-dip); color: var(--tc); border: 1px solid color-mix(in srgb, var(--tc) 50%, transparent); background: color-mix(in srgb, var(--tc) 11%, transparent); }
 h2.sec-dip { --sc: var(--sec-dip); }
 .planline.pl-skip, .planline.pl-none { color: var(--ink-3); }
-.panel.dips { flex: 0 1 auto; max-height: 40%; }
 .pick.dip { grid-template-columns: minmax(0, 1fr); }
 .pick.dip + .pick.dip { border-top: 1px solid var(--line); }
 
@@ -657,8 +656,7 @@ body:not(.compact) .c-only { display: none !important; }
 body.compact .c-hide { display: none !important; }
 #compact[aria-pressed=true] { border-color: var(--chrome); background: rgba(var(--acc), .16); }
 
-/* Overview: one line per pick, a short Coming up, the Big picture, today's account change, a ticker + today watchlist */
-body.compact #v-overview { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.15fr) minmax(0, .6fr); }
+/* Overview: one line per pick and a short Coming up; Claude's take, the accounts and the watchlist as in the full view */
 body.compact #v-overview .legend, body.compact #v-overview .head > .sub { display: none; }
 .cline { display: grid; grid-template-columns: minmax(3.6rem, auto) minmax(0, 1fr) auto; column-gap: .7rem; align-items: baseline; padding: .5rem .9rem; }
 .cline + .cline { border-top: 1px solid var(--line); }
@@ -669,15 +667,11 @@ body.compact #v-overview .panel.fill:has(#o-events-c) { flex: 0 1 auto; }
 .cevents { padding: .35rem .9rem .45rem; }
 .ev.cev { grid-template-columns: 8.4rem minmax(0, 1fr) auto auto; }
 .cevents .empty { padding: .35rem 0; }
-#o-take-c .prose { font-size: 1.05rem; }
 .cacct { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: .6rem; row-gap: .05rem; align-items: baseline; padding: .4rem .9rem; }
 .cacct + .cacct { border-top: 1px solid var(--line); }
 .cacct .aname { display: inline-flex; align-items: center; gap: .45rem; font-family: var(--display); font-weight: 700; }
 .cacct.rules { --acc-c: var(--acct-rules); } .cacct.claude { --acc-c: var(--acct-claude); }
 .cacct .num:last-child { grid-column: 1 / -1; text-align: left; font-size: .88rem; }
-body.compact .wrow, body.compact .whead { grid-template-columns: minmax(0, 1fr) auto; }
-body.compact :is(.wrow:not(.confirm), .whead) > :is(:nth-child(2), :nth-child(3), :nth-child(n+5)) { display: none; }
-body.compact .wrow { max-height: 2.6rem; }
 
 /* Trend and Day trade: ticker, setup or badge, plan line, score; the pane keeps the plan and Claude's words */
 .cplan { min-width: 0; }
