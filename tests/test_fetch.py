@@ -314,6 +314,98 @@ def test_leveraged_funds_never_get_a_trend_plan(home, monkeypatch):
     assert "LEVX" not in meta["trend_plans"]
 
 
+# --- Dip buys (A21) --------------------------------------------------------------
+
+
+def test_snapshot_carries_dip_rows(home):
+    meta, _, _ = build()
+    assert meta["dip_picks"] == [] and meta["dip_plans"] == {}
+    rows = [(r["symbol"], r["qualifies"], r["tag"]) for r in meta["dip"]]
+    assert rows == [("UPCO", False, ""), ("DOWNCO", False, "")]
+    assert [r["score"] for r in meta["dip"]] == [pytest.approx(52.5), pytest.approx(47.5)]  # RSI 100 / RSI 0
+    json.dumps(meta, allow_nan=False)
+
+
+def test_dip_pick_in_the_snapshot(home):
+    fakes.add_dipco(home)
+    meta, _, _ = build()
+    assert meta["dip_picks"] == ["DIPCO"]
+    row = meta["dip"][0]
+    assert (row["symbol"], row["qualifies"], row["tag"]) == ("DIPCO", True, "against the trend")
+    assert row["score"] == pytest.approx(71.155, abs=0.001)
+    assert row["points"] == pytest.approx({"oversold": 40, "long_term": 8.6554, "news": 7.5, "bounce": 15}, abs=0.001)
+    trend = {r["symbol"]: r for r in meta["trend"]}["DIPCO"]
+    assert trend["setup"] == "Breaking down" and trend["rsi"] == pytest.approx(9.7405, abs=0.001)
+    plan = meta["dip_plans"]["DIPCO"]
+    assert (plan["style"], plan["status"], plan["for_next_session"], plan["stale"]) == ("dip", "ok", True, False)
+    assert plan["inputs"]["session"] == "2026-11-18"
+    assert plan["entry"] == pytest.approx(81.5230, abs=0.001) and plan["stop"] == pytest.approx(77.4361, abs=0.001)
+    assert plan["target"] == pytest.approx(99.1869, abs=0.001)
+    assert plan["line"] == "Dip buy above $81.52 · stop $77.44 · target $99.19"
+    json.dumps(meta, allow_nan=False)
+
+
+def test_dip_plan_in_session_uses_todays_bars(home):
+    fakes.add_dipco(home)
+    plan = build(now=IN_SESSION)[0]["dip_plans"]["DIPCO"]  # today's regular session has opened, but has no bars yet
+    assert plan["inputs"]["session"] == "2026-11-18" and plan["stale"] is True and plan["for_next_session"] is True
+
+
+def test_dip_plan_without_intraday_uses_the_latest_daily_bar(home):
+    fakes.add_dipco(home)
+
+    def download(symbols, period, interval, prepost):
+        omit = {"DIPCO"} if interval == "5m" else set()
+        return fake_download(symbols, period, interval, prepost, today=NOW.date(), omit=omit)
+
+    meta, daily, _ = build(download=download)
+    plan = meta["dip_plans"]["DIPCO"]
+    high = daily[daily["symbol"] == "DIPCO"]["high"].iloc[-1]
+    assert plan["inputs"]["session"] == "2026-11-18" and plan["stale"] is False
+    assert plan["inputs"]["day_high"] == pytest.approx(high) and plan["entry"] == pytest.approx(81.5230, abs=0.001)
+
+
+def test_dip_plan_without_a_10_day_low_is_no_plan(home, monkeypatch):
+    fakes.add_dipco(home)
+    real = fetch.score_trend
+
+    def no_low_for_dipco(*args, **kwargs):
+        return [replace(r, low_10d=None) if r.symbol == "DIPCO" else r for r in real(*args, **kwargs)]
+
+    monkeypatch.setattr(fetch, "score_trend", no_low_for_dipco)
+    meta, _, _ = build()
+    plan = meta["dip_plans"]["DIPCO"]
+    assert plan["status"] == "no_plan" and plan["inputs"]["low_10d"] is None and "10-day low" in plan["rule"]
+    assert meta["errors"] == []
+    json.dumps(meta, allow_nan=False)
+
+
+def test_leveraged_funds_never_get_a_dip_reading(home, monkeypatch):
+    fakes.add_dipco(home)
+    real = fetch.score_trend
+
+    def ranks_levx_as_dipco(*args, **kwargs):  # as if scoring ever ranked a leveraged fund
+        results = real(*args, **kwargs)
+        dipco = next(r for r in results if r.symbol == "DIPCO")
+        return [replace(dipco, symbol="LEVX") if r.symbol == "LEVX" else r for r in results]
+
+    monkeypatch.setattr(fetch, "score_trend", ranks_levx_as_dipco)
+    meta, _, _ = build()
+    assert "LEVX" not in [r["symbol"] for r in meta["dip"]] and meta["dip_picks"] == ["DIPCO"]
+
+
+def test_a_dip_plan_that_raises_is_an_error_line(home, monkeypatch):
+    fakes.add_dipco(home)
+
+    def raising(*args, **kwargs):
+        raise ValueError("bad")
+
+    monkeypatch.setattr(fetch, "dip_plan", raising)
+    meta, _, _ = build()
+    assert meta["dip_picks"] == ["DIPCO"] and "DIPCO" not in meta["dip_plans"]
+    assert "DIPCO: no trade plan (ValueError: bad)" in meta["errors"]
+
+
 def test_build_snapshot_needs_an_aware_now(home):
     with pytest.raises(ValueError, match="timezone-aware"):
         build(now=NOW.replace(tzinfo=None))

@@ -1,6 +1,7 @@
 """Scores that rank the watchlist. Pure functions: no network, and the time is always passed in."""
 
-from collections.abc import Iterable, Mapping
+import math
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from statistics import fmean
@@ -19,6 +20,9 @@ from tracker.config import (
     DAY_POINTS,
     DAY_RANGE_FULL,
     DAY_RVOL_FULL,
+    DIP_LOW_DAYS,
+    DIP_MA200_LOOKBACK,
+    DIP_MA_DAYS,
     DOLLAR_VOLUME_DAYS,
     EARNINGS_FLAG_DAYS,
     EXTENDED_ABOVE_MA50,
@@ -26,6 +30,7 @@ from tracker.config import (
     ON_DECK_LOW_DAYS,
     RET_3M_DAYS,
     RET_6M_DAYS,
+    RSI_DAYS,
     RVOL_LOOKBACK_SESSIONS,
     SENTIMENT_MIN_HEADLINES,
     SETUP_MA50_LOOKBACK,
@@ -71,6 +76,13 @@ class TrendResult:
     bench_avg: float | None = None  # the same for the Nasdaq (QQQ)
     excess: float | None = None  # avg_return - bench_avg
     strength: float = 50.0
+    # Dip inputs (A21), all None unless ranked. Closes are adj_close; the 10-day low uses the raw lows.
+    rsi: float | None = None  # RSI14 (Wilder) over the same closes as price
+    ma20: float | None = None  # the 20-day average, taken like the 50-day
+    ma200_prev: float | None = None  # the 200-day average DIP_MA200_LOOKBACK sessions ago
+    low_10d: float | None = None  # lowest low of the last DIP_LOW_DAYS bars, today's included
+    last_close: float | None = None  # the last completed close (dated before today)
+    prior_close: float | None = None  # the completed close before that
 
 
 def trend_checks(price: float, ma50: float, ma200: float) -> list[tuple[str, float, float]]:
@@ -128,6 +140,32 @@ def sentiment_word(compounds: list[float]) -> str:
     if len(compounds) < SENTIMENT_MIN_HEADLINES:
         return LITTLE_NEWS
     return tone_word(fmean(compounds))
+
+
+def rsi_wilder(closes: Sequence[float] | pd.Series, n: int = RSI_DAYS) -> float | None:
+    """Wilder's RSI over the closes: 0-100, or None with fewer than n + 1 closes.
+
+    The first averages are the plain mean of the first n changes; each later change smooths them as
+    avg = (avg * (n - 1) + change) / n. 100 when there are gains and no losses, 50 when nothing moved.
+    """
+    values = [float(close) for close in closes]
+    if len(values) < n + 1:
+        return None
+    changes = [after - before for before, after in zip(values, values[1:])]
+    avg_gain = fmean(max(change, 0.0) for change in changes[:n])
+    avg_loss = fmean(max(-change, 0.0) for change in changes[:n])
+    for change in changes[n:]:
+        avg_gain = (avg_gain * (n - 1) + max(change, 0.0)) / n
+        avg_loss = (avg_loss * (n - 1) + max(-change, 0.0)) / n
+    if avg_loss == 0:
+        return 50.0 if avg_gain == 0 else 100.0
+    return 100 - 100 / (1 + avg_gain / avg_loss)
+
+
+def _finite(value: float) -> float | None:
+    """The value as a float, or None when it is NaN or infinite (the snapshot stays strict JSON)."""
+    value = float(value)
+    return value if math.isfinite(value) else None
 
 
 def trend_total(trend: float, momentum: float, strength: float, sentiment: float) -> float:
@@ -204,6 +242,8 @@ def _trend_result(
     ret_3m = price / float(closes.iloc[-1 - RET_3M_DAYS]) - 1
     ret_6m = price / float(closes.iloc[-1 - RET_6M_DAYS]) - 1
     avg_return = (ret_3m + ret_6m) / 2
+    lookback = DIP_MA200_LOOKBACK
+    completed = _completed(frame, today)["adj_close"].dropna()
     return TrendResult(
         ticker.symbol,
         "ranked",
@@ -223,6 +263,12 @@ def _trend_result(
         bench_avg=bench_avg,
         excess=None if bench_avg is None else avg_return - bench_avg,
         strength=strength_component(avg_return, bench_avg),
+        rsi=rsi_wilder(closes),
+        ma20=float(closes.iloc[-DIP_MA_DAYS:].mean()),
+        ma200_prev=float(closes.iloc[-200 - lookback : -lookback].mean()) if len(closes) >= 200 + lookback else None,
+        low_10d=_finite(frame["low"].dropna().iloc[-DIP_LOW_DAYS:].min()),
+        last_close=float(completed.iloc[-1]) if len(completed) >= 2 else None,
+        prior_close=float(completed.iloc[-2]) if len(completed) >= 2 else None,
     )
 
 

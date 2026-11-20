@@ -47,6 +47,12 @@ CLAUDE_FOLLOWS_PLAN_WITHIN = 0.001   # Claude's entry and stop within 0.1% of th
 RESEARCH_REFRESH_IF_OLDER_MINUTES = 30; RESEARCH_LOCK_STALE_EXTRA_MINUTES = 10; RESEARCH_DEFAULT_TIMEOUT_MINUTES = 30
 SERVER_HOST = "127.0.0.1"; SERVER_PORT = 8501; REQUEST_HEADER = "X-StockTracker"; PAGE_POLL_SECONDS = 60
 WATCHLIST_MIN_DAILY_BARS = 14
+RSI_DAYS = 14; DIP_RSI_MAX = 35; DIP_RSI_FULL = 20; DIP_STRETCH_ATR = 1.5
+DIP_MA200_LOOKBACK = 20; DIP_MA200_FLOOR = 0.85; DIP_MA200_FULL = 0.15
+DIP_POINTS = {"oversold": 40, "long_term": 30, "news": 15, "bounce": 15}
+DIP_PICKS = 5; DIP_MA_DAYS = 20; DIP_LOW_DAYS = 10
+DIP_ENTRY_FACTOR = 1.001; DIP_STOP_ATR = 0.5; DIP_MIN_REWARD_RISK = 1.5; DIP_TIME_STOP_DAYS = 10
+DIP_RISK_FRACTION = 0.075   # the Rules account's dip buys: half the shared 15% (Task 20)
 
 # Full-day NYSE closures, checked against nyse.com/markets/hours-calendars.
 NYSE_HOLIDAYS: frozenset[date] = frozenset(

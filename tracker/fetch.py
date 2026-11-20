@@ -5,6 +5,7 @@ Both the scheduled morning job (`python -m tracker.fetch`) and the app's refresh
 
 import argparse
 import logging
+import math
 import sys
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager
@@ -26,6 +27,7 @@ from tracker.config import (
     load_settings,
     paths,
 )
+from tracker.dips import DIP_TAG, dip_picks, score_dips
 from tracker.market import (
     ET,
     PT,
@@ -38,7 +40,7 @@ from tracker.market import (
 )
 from tracker.mood import benchmark_avg_return, market_mood
 from tracker.news import Headline, fetch_headlines, names_ticker
-from tracker.plans import Plan, actionable_picks, day_badge, day_plan, trend_plan
+from tracker.plans import Plan, actionable_picks, day_badge, day_plan, dip_plan, regular_bars, trend_plan
 from tracker.scoring import TrendResult, day_picks, score_day, score_trend, trend_picks
 from tracker.setups import on_deck
 from tracker.snapshot import Loaded, load_snapshot, save_snapshot, write_fetch_status
@@ -231,6 +233,25 @@ def _plan_session(now: datetime) -> date:
     return previous_trading_day(et.date())
 
 
+def _dip_plan(r: TrendResult, daily: pd.DataFrame, intraday: pd.DataFrame, now: datetime) -> Plan:
+    """A21's dip plan from the plan session's regular-session high and low.
+
+    Without regular bars for that session, today's high is the latest daily bar's and the plan is from that bar's date.
+    """
+    session = _plan_session(now)
+    bars = regular_bars(intraday, session)
+    low_10d = math.nan if r.low_10d is None else r.low_10d  # dip_plan then names it as missing
+    if not bars.empty:
+        day_high, low_10d = float(bars["high"].max()), min(low_10d, float(bars["low"].min()))
+    else:
+        highs = daily["high"].dropna()
+        day_high, session = float(highs.iloc[-1]), highs.index[-1].date()
+    plan = dip_plan(r.symbol, day_high=day_high, low_10d=low_10d, atr=r.atr, ma20=r.ma20)
+    plan.inputs["session"] = session.isoformat()
+    plan.for_next_session = not (session_at(now) == "regular" and session == now.astimezone(ET).date())
+    return plan
+
+
 def _need(r: TrendResult) -> dict:
     """How far an on-deck name must rise to clear its 200-day average, and that average."""
     return {"pct": r.ma200 / r.price - 1, "ma200": r.ma200}
@@ -319,6 +340,15 @@ def build_snapshot(
     stale = {s: p.inputs.get("session", fresh_session) != fresh_session for s, p in day_plans.items()}
     picks = actionable_picks(day, {s: p for s, p in day_plans.items() if not stale[s]})  # stale levels are never picks
 
+    dips = score_dips(r for r in trend if kinds[r.symbol] != "leveraged")
+    dip_symbols = [r.symbol for r in dip_picks(dips)]
+    trend_rows = {r.symbol: r for r in trend}
+    dip_plans = _plans(
+        (trend_rows[s] for s in dip_symbols),
+        lambda r: _dip_plan(r, daily[r.symbol], intraday.get(r.symbol, no_bars), now),
+        errors,
+    )
+
     meta = {
         "fetched_at": now_utc,
         "daily_fetched_at": now_utc,
@@ -336,6 +366,11 @@ def build_snapshot(
         "most_in_play": [r.symbol for r in day_picks(day)],
         "day_plans": {s: asdict(p) | {"stale": stale[s]} for s, p in day_plans.items()},
         "day_badges": {r.symbol: day_badge(r, day_plans.get(r.symbol), picks) for r in day if r.status == "ranked"},
+        "dip": [asdict(r) | {"tag": DIP_TAG if r.symbol in dip_symbols else ""} for r in dips],
+        "dip_picks": dip_symbols,
+        "dip_plans": {
+            s: asdict(p) | {"stale": p.inputs["session"] != fresh_session} for s, p in dip_plans.items()
+        },
         "headlines": {s: [_headline_to_json(h) for h in found] for s, found in headlines.items()},
         "earnings": {s: [d.isoformat() for d in dates] for s, dates in earnings.items()},
         "errors": errors,

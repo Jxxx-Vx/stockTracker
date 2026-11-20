@@ -1,4 +1,4 @@
-"""Rule-based trade plans (addendum A9) and which day trades are actionable picks (A10). Pure functions."""
+"""Rule-based trade plans (A9, dips A21) and which day trades are actionable picks (A10). Pure functions."""
 
 import math
 from collections.abc import Collection, Iterable, Mapping
@@ -10,6 +10,12 @@ from typing import Literal
 import pandas as pd
 
 from tracker.config import (
+    DIP_ENTRY_FACTOR,
+    DIP_LOW_DAYS,
+    DIP_MA_DAYS,
+    DIP_MIN_REWARD_RISK,
+    DIP_STOP_ATR,
+    DIP_TIME_STOP_DAYS,
     ON_DECK_LOW_DAYS,
     ON_DECK_MAX_RISK,
     ON_DECK_TRIGGER_FACTOR,
@@ -54,20 +60,26 @@ DAY_INPUT_WORDS = {
     "prev_close": "the previous close",
     "day_high": "the session high",
 }
+DIP_INPUT_WORDS = {
+    "day_high": "today's high",
+    "low_10d": f"the {DIP_LOW_DAYS}-day low",
+    "atr": "the typical day's range",
+    "ma20": f"the {DIP_MA_DAYS}-day average",
+}
 
 
 @dataclass
 class Plan:
     symbol: str
-    style: Literal["day", "trend"]
-    kind: Literal["up", "down", "sideways", "buy_now", "buy_zone", "on_deck", "none"]
+    style: Literal["day", "trend", "dip"]
+    kind: Literal["up", "down", "sideways", "buy_now", "buy_zone", "on_deck", "dip", "none"]
     status: Literal["ok", "skip", "wait", "no_plan", "no_buy"]
     order: Literal["market", "limit", "trigger", "close_above"] | None = None
     entry: float | None = None
     stop: float | None = None
-    target: float | None = None  # day plans only
+    target: float | None = None  # day and dip plans
     risk_pct: float | None = None  # (entry - stop) / entry
-    reward_risk: float | None = None  # day plans only
+    reward_risk: float | None = None  # day and dip plans
     headline: str = ""  # "Buy now, up to $351.61"
     line: str = ""  # the one-line plan shown on the Overview
     rule: str = ""  # the rule in words
@@ -400,6 +412,60 @@ def _session_plan(
     )
     plan.inputs |= inputs
     return plan
+
+
+# --- Dip plans (A21) ------------------------------------------------------------
+
+
+def dip_plan(symbol: str, *, day_high: float, low_10d: float, atr: float, ma20: float) -> Plan:
+    """A21's dip-buy plan: a trigger just above today's high, a stop under the 10-day low, the 20-day as target.
+
+    No plan when any input is missing or not finite; a skip when the 20-day leaves too little reward for the risk.
+    """
+    inputs = {"day_high": day_high, "low_10d": low_10d, "atr": atr, "ma20": ma20}
+    if rule := _missing_rule(inputs, DIP_INPUT_WORDS):
+        return _no_plan(symbol, "dip", rule, inputs | {"time_stop_days": DIP_TIME_STOP_DAYS})
+    inputs = {name: float(value) for name, value in inputs.items()} | {"time_stop_days": DIP_TIME_STOP_DAYS}
+    entry = day_high * DIP_ENTRY_FACTOR
+    stop = low_10d - DIP_STOP_ATR * atr
+    target = float(ma20)
+    if stop >= entry:
+        rule = f"The stop ({money(stop)}) would not be below the entry ({money(entry)}), so there is no valid plan."
+        return _no_plan(symbol, "dip", rule, inputs, "dip")
+    headline = f"Dip buy above {money(entry)}"
+    rule = (
+        f"Buy on a move above {money(entry)}, today's high ({money(day_high)}) × {DIP_ENTRY_FACTOR:g}, as confirmation "
+        f"of the bounce. Stop at {money(stop)}, the {DIP_LOW_DAYS}-day low ({money(low_10d)}) less "
+        f"{_day_ranges(DIP_STOP_ATR)} ({money(atr)}). Target the {DIP_MA_DAYS}-day average ({money(target)}), the "
+        f"usual snap-back level. Sell at the close after {DIP_TIME_STOP_DAYS} trading days if neither the stop nor "
+        "the target has hit."
+    )
+    reward_risk = (target - entry) / (entry - stop)
+    if target <= entry:
+        status, headline = "skip", POOR_REWARD
+        line = f"Skip: no room up to the {DIP_MA_DAYS}-day ({money(target)})"
+        rule += f" The {DIP_MA_DAYS}-day average is not above the entry, so there is no room to the target: skip."
+    elif reward_risk < DIP_MIN_REWARD_RISK - _EPS:
+        status, headline, line = "skip", POOR_REWARD, f"{POOR_REWARD} ({reward_risk:.2f})"
+        rule += f" Reward:risk is {reward_risk:.2f}, under the {DIP_MIN_REWARD_RISK:g} minimum, so skip."
+    else:
+        status, line = "ok", f"{headline} · stop {money(stop)} · target {money(target)}"
+    return Plan(
+        symbol,
+        "dip",
+        "dip",
+        status,
+        order="trigger",
+        entry=entry,
+        stop=stop,
+        target=target,
+        risk_pct=(entry - stop) / entry,
+        reward_risk=reward_risk,
+        headline=headline,
+        line=line,
+        rule=rule,
+        inputs=inputs,
+    )
 
 
 # --- Actionable day picks (A10) -------------------------------------------------

@@ -13,6 +13,7 @@ from tracker.plans import (
     day_badge,
     day_levels,
     day_plan,
+    dip_plan,
     is_actionable,
     money,
     regular_bars,
@@ -378,3 +379,50 @@ def test_day_badges():
     assert day_badge(day_row("S"), day_plan_with("S", status="skip"), picks) == "Skip"
     assert day_badge(day_row("N"), None, picks) == "Skip"
     assert day_badge(day_row("Q", gate=False), day_plan_with("Q"), picks) == "Quiet"
+
+
+# --- Dip plans (A21) ------------------------------------------------------------
+
+
+def test_dip_plan_worked_example():
+    p = dip_plan("DIPX", day_high=100.0, low_10d=97.1, atr=4.0, ma20=110.1)
+    assert (p.style, p.kind, p.order, p.status) == ("dip", "dip", "trigger", "ok")
+    assert p.entry == pytest.approx(100.1) and p.stop == pytest.approx(95.1) and p.target == pytest.approx(110.1)
+    assert p.reward_risk == pytest.approx(2.0) and p.risk_pct == pytest.approx(0.04995, abs=1e-5)
+    assert p.headline == "Dip buy above $100.10"
+    assert p.line == "Dip buy above $100.10 · stop $95.10 · target $110.10"
+    assert p.inputs["time_stop_days"] == 10 and "10 trading days" in p.rule
+    expected = {"day_high": 100.0, "low_10d": 97.1, "atr": 4.0, "ma20": 110.1, "time_stop_days": 10}
+    assert p.inputs == pytest.approx(expected)
+    for words in ("today's high ($100.00) × 1.001", "the 10-day low ($97.10) less half a typical day's range",
+                  "the 20-day average ($110.10)", "snap-back"):
+        assert words in p.rule
+    json.dumps(asdict(p), allow_nan=False)
+
+
+def test_dip_plan_skip():
+    p = dip_plan("DIPX", day_high=100.0, low_10d=97.1, atr=4.0, ma20=107.1)
+    assert p.status == "skip" and round(p.reward_risk, 2) == 1.4
+    assert p.headline == "Skip: poor reward vs risk" and p.line == "Skip: poor reward vs risk (1.40)"
+    assert p.entry == pytest.approx(100.1) and p.stop == pytest.approx(95.1) and p.target == pytest.approx(107.1)
+    assert p.rule.endswith("Reward:risk is 1.40, under the 1.5 minimum, so skip.")
+
+
+def test_dip_plan_no_room_to_the_20_day():
+    p = dip_plan("DIPX", day_high=100.0, low_10d=97.1, atr=4.0, ma20=100.0)
+    assert p.status == "skip" and p.headline == "Skip: poor reward vs risk"
+    assert p.line == "Skip: no room up to the 20-day ($100.00)"
+    assert p.entry == pytest.approx(100.1) and p.target == pytest.approx(100.0)
+
+
+def test_dip_plan_missing_input():
+    p = dip_plan("DIPX", day_high=100.0, low_10d=97.1, atr=float("nan"), ma20=110.1)
+    assert (p.style, p.status, p.headline) == ("dip", "no_plan", "No valid plan")
+    assert p.inputs["atr"] is None and "the typical day's range" in p.rule.lower()
+    assert p.entry is None and p.stop is None
+    json.dumps(asdict(p), allow_nan=False)
+
+
+def test_dip_plan_stop_not_below_the_entry_is_no_plan():
+    p = dip_plan("DIPX", day_high=100.0, low_10d=101.0, atr=0.0, ma20=110.1)
+    assert p.status == "no_plan" and p.headline == "No valid plan" and "would not be below the entry" in p.rule

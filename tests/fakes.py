@@ -31,6 +31,10 @@ def _daily_closes(symbol: str, days: pd.DatetimeIndex) -> pd.Series | None:
     elif symbol == "DOWNCO":
         closes = np.full(count, 100.0)
         closes[-21:] = np.linspace(100, 75, 22)[1:]
+    elif symbol == "DIPCO":  # UPCO's rise, then 15 closes falling 2.5% each and a last close 1% up
+        closes = 50 * 1.003 ** np.arange(count)
+        closes[-16:-1] = closes[-17] * 0.975 ** np.arange(1, 16)
+        closes[-1] = closes[-2] * 1.01
     elif symbol == "NEWCO":
         closes = np.full(count, np.nan)
         closes[-30:] = 80.0
@@ -113,6 +117,21 @@ def fake_headlines(t: Ticker, now: datetime = FAKE_NOW) -> list[Headline]:
 
 def fake_earnings(symbol: str) -> list[date]:
     return list(FAKE_EARNINGS.get(symbol, []))
+
+
+DIPCO_TOML = """
+[[ticker]]
+symbol = "DIPCO"
+name = "Dipco Devices"
+kind = "stock"
+aliases = ["Dipco"]
+"""
+
+
+def add_dipco(home: Path) -> None:
+    """Append DIPCO, a stock that qualifies as a dip buy at FAKE_NOW, to the home's watchlist."""
+    with open(home / "watchlist.toml", "a", encoding="utf-8") as f:
+        f.write(DIPCO_TOML)
 
 
 def make_home_snapshot(home: Path, now: datetime) -> bool:

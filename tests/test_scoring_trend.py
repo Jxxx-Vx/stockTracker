@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -8,6 +8,7 @@ from tracker.scoring import (
     TrendResult,
     momentum_percentiles,
     momentum_ranks,
+    rsi_wilder,
     score_trend,
     sentiment_component,
     sentiment_word,
@@ -250,3 +251,63 @@ def test_missing_daily_is_no_data():
     (result,) = score_trend([ticker("GONE")], {}, {}, {}, TODAY)
     assert result.status == "no_data" and result.reason == "no data"
     assert result.price is None and not result.passes_gate
+
+
+# --- Dip inputs (A21) -----------------------------------------------------------
+
+ZIGZAG = [100, 102, 101, 103, 102, 104, 103, 105, 104, 106, 105, 107, 106, 108, 107]
+
+
+def test_rsi_wilder_first_average():
+    assert rsi_wilder(ZIGZAG) == pytest.approx(200 / 3)  # gains 1.0, losses 0.5
+
+
+def test_rsi_wilder_smooths_later_changes():
+    assert rsi_wilder(ZIGZAG + [104]) == pytest.approx(520 / 9)  # 13/14 vs 9.5/14
+
+
+def test_rsi_wilder_edges():
+    assert rsi_wilder(ZIGZAG[:14]) is None
+    assert rsi_wilder(list(range(100, 115))) == 100.0 and rsi_wilder([100.0] * 15) == 50.0
+
+
+def test_rsi_wilder_takes_a_series():
+    assert rsi_wilder(daily_frame(ZIGZAG)["adj_close"]) == pytest.approx(200 / 3)
+
+
+DIP_FRAME = daily_frame([100.0] * 229 + [101.0])
+
+
+def test_trend_result_carries_dip_inputs():
+    today = DIP_FRAME.index[-1].date() + timedelta(days=1)
+    (r,) = score_trend([ticker("DIP")], {"DIP": DIP_FRAME}, {}, {}, today)
+    assert r.status == "ranked"
+    assert r.ma20 == pytest.approx(100.05) and r.ma200_prev == pytest.approx(100.0)
+    assert r.low_10d == pytest.approx(99.0)
+    assert (r.last_close, r.prior_close) == (101.0, 100.0)
+    assert r.rsi == 100.0
+
+
+def test_todays_bar_is_not_a_completed_close():
+    today = DIP_FRAME.index[-1].date()
+    (r,) = score_trend([ticker("DIP")], {"DIP": DIP_FRAME}, {}, {}, today)
+    assert (r.last_close, r.prior_close) == (100.0, 100.0)
+    assert r.low_10d == pytest.approx(99.0) and r.rsi == 100.0  # today's bar still counts for these
+
+
+def test_ten_day_low_includes_todays_bar():
+    frame = daily_frame([100.0] * 229 + [90.0])
+    (r,) = score_trend([ticker("DIP")], {"DIP": frame}, {}, {}, frame.index[-1].date())
+    assert r.low_10d == pytest.approx(89.1)
+
+
+def test_short_history_has_no_200_day_reading_20_sessions_ago():
+    (r,) = score_trend([ticker("DIP")], {"DIP": daily_frame([100.0] * 210)}, {}, {}, TODAY)
+    assert r.status == "ranked" and r.ma200_prev is None and r.ma20 == pytest.approx(100.0)
+
+
+def test_unranked_rows_have_no_dip_inputs():
+    tickers = [ticker("YOUNG"), ticker("LEV", "leveraged")]
+    daily = {"YOUNG": daily_frame(rising(0.003, bars=150)), "LEV": daily_frame(rising(0.003))}
+    for r in score_trend(tickers, daily, {}, {}, TODAY):
+        assert (r.rsi, r.ma20, r.ma200_prev, r.low_10d, r.last_close, r.prior_close) == (None,) * 6
