@@ -473,6 +473,7 @@ function draw() {
     const started = (payload.accounts ?? []).length > 0;
     $('a-chart-sub').textContent = started ? `both accounts and QQQ, from $100,000 on ${dayLabel(payload.started_on)}` : 'both accounts and QQQ, from $100,000';
     $('a-note').innerHTML = `${started ? `${esc(GAP_NOTE)} ` : ''}<b>${esc(payload.note)}</b>`
+      + (payload.error ? ` <span class="warn">⚠ ${esc(payload.error)}</span>` : '')
       + (local.error ? ` <span class="warn">Couldn't refresh: ${esc(local.error)}</span>` : '');
     if (started) {
       const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();

@@ -352,9 +352,10 @@ def test_errors_are_json_not_tracebacks(home, monkeypatch):
     logged = (home / "logs" / "server.log").read_text(encoding="utf-8")
     assert "GET /api/dashboard failed" in logged and "RuntimeError: boom" in logged and "Traceback" in logged
 
-    (home / "data" / DB_FILE).write_bytes(b"not a database" * 100)  # a corrupt accounts.db
+    (home / "data" / DB_FILE).write_bytes(b"not a database" * 100)  # a corrupt accounts.db: the tab says so
     response = served.get("/api/accounts")
-    assert response.status_code == 500 and strict(response)["error"].startswith("DatabaseError: ")
+    assert response.status_code == 200 and strict(response)["accounts"] == []
+    assert strict(response)["error"].startswith("The accounts database can't be read: ")
 
     missing = served.get("/api/nothing-here")
     assert missing.status_code == 404 and strict(missing) == {"error": "Not Found"}

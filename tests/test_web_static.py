@@ -120,3 +120,8 @@ def test_every_scrolling_panel_has_an_id():
 
 def test_dip_colour_token():
     assert re.search(r"--style-dip:\s*#[0-9a-f]{6}", _read(WEB / "styles.css"))
+
+
+def test_the_page_shows_an_unreadable_accounts_database():
+    assert "data.accounts_error" in _read(WEB / "js" / "overview.js")
+    assert "payload.error" in _read(WEB / "js" / "accounts.js")

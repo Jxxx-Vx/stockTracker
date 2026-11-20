@@ -9,6 +9,7 @@ Headlines, analysis and ticker notes stay raw text: the page escapes them.
 """
 
 import math
+import sqlite3
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict
@@ -117,8 +118,12 @@ def dashboard(now: datetime) -> dict:
     fetch = read_fetch_status(p.data)
     status = research.read_status(p.data)
     events, event_errors = _events(p, settings, meta, now)
-    with _accounts_db() as conn:
-        accounts = [{key: view[key] for key in ACCOUNT_SUMMARY} for view in _account_views(conn, loaded, now)]
+    accounts, accounts_error = [], None
+    try:
+        with _accounts_db() as conn:
+            accounts = [{key: view[key] for key in ACCOUNT_SUMMARY} for view in _account_views(conn, loaded, now)]
+    except sqlite3.Error as exc:
+        accounts_error = _accounts_error(exc)
     payload = {
         "now": now.isoformat(),
         "fetched_at": meta.get("fetched_at"),
@@ -138,6 +143,7 @@ def dashboard(now: datetime) -> dict:
         "fetch": fetch,
         "accounts": accounts,
         "config_error": config_error,
+        "accounts_error": accounts_error,
         "poll_seconds": PAGE_POLL_SECONDS,
     }
     return _strict(payload)
@@ -213,14 +219,19 @@ def news(symbol: str | None, now: datetime) -> dict:
 
 def accounts_payload(now: datetime) -> dict:
     """The Accounts tab (A4's /api/accounts): both accounts in full, the equity chart, what became of the last
-    research run's orders and the Rules account's Risk-off note. Before the accounts start, `accounts` is []."""
+    research run's orders and the Rules account's Risk-off note. Before the accounts start, `accounts` is [];
+    when the database can't be read, it is [] too and `error` says why."""
     p = paths()
     loaded = load_snapshot(p.data)
-    with _accounts_db() as conn:
-        views = _account_views(conn, loaded, now)
-        started = started_on(conn) if views else None
-        equity = equity_series(conn) if views else []
-        skipped = get_note(conn, TREND_SKIPPED_NOTE) if conn is not None else None
+    views, started, equity, skipped, error = [], None, [], None, None
+    try:
+        with _accounts_db() as conn:
+            views = _account_views(conn, loaded, now)
+            started = started_on(conn) if views else None
+            equity = equity_series(conn) if views else []
+            skipped = get_note(conn, TREND_SKIPPED_NOTE) if conn is not None else None
+    except sqlite3.Error as exc:
+        views, started, equity, skipped, error = [], None, [], None, _accounts_error(exc)
     return _strict({
         "started_on": started,
         "accounts": views,
@@ -228,6 +239,7 @@ def accounts_payload(now: datetime) -> dict:
         "research_orders": research.read_status(p.data)["orders"],  # dropped entries stay untrusted text
         "trend_skipped": skipped or None,  # the loop clears it to "" on any mood but Risk-off
         "note": SIMULATION_NOTE,
+        "error": error,
     })
 
 
@@ -305,6 +317,11 @@ def _accounts_db() -> Iterator[Connection | None]:
     finally:
         if conn is not None:
             conn.close()
+
+
+def _accounts_error(exc: sqlite3.Error) -> str:
+    """What the page says when data/accounts.db can't be read."""
+    return f"The accounts database can't be read: {exc}"
 
 
 def _held(symbol: str) -> bool:

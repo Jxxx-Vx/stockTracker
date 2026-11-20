@@ -23,7 +23,7 @@ DASHBOARD_KEYS = {
     "mood", "trend", "trend_picks", "on_deck", "day", "day_picks", "most_in_play", "day_badges",
     "trend_plans", "day_plans", "dip", "dip_picks", "dip_plans", "dip_panel", "errors",
     "tickers", "sparks", "events", "event_errors", "analysis", "research", "fetch", "accounts",
-    "config_error", "poll_seconds",
+    "config_error", "accounts_error", "poll_seconds",
 }
 DETAIL_KEYS = {
     "symbol", "name", "kind", "tracks", "trend", "day", "trend_plan", "day_plan", "badge",
@@ -456,3 +456,24 @@ def test_accounts_payload_before_and_after_start(snap):
     summary = dashboard(FAKE_NOW)["accounts"]
     assert [set(account) for account in summary] == [{"name", "label", "equity", "cash", "total_return", "vs_qqq"}] * 2
     assert summary[0]["equity"] == 100_000.0
+
+
+def test_a_broken_accounts_database_never_breaks_the_page(snap):
+    (snap / "data" / "accounts.db").write_bytes(b"this is not a database" * 100)
+
+    payload = dashboard(FAKE_NOW)
+    assert payload["accounts"] == []
+    assert payload["accounts_error"].startswith("The accounts database can't be read: ")
+    assert payload["trend"]  # the rest of the page still loads
+    strict(payload)
+
+    accounts = accounts_payload(FAKE_NOW)
+    assert accounts["accounts"] == [] and accounts["equity"] == [] and accounts["started_on"] is None
+    assert accounts["error"] == payload["accounts_error"]
+    assert accounts["note"] == "The simulation only trades while this PC is on and the server is running."
+    strict(accounts)
+
+
+def test_accounts_error_is_none_when_the_database_is_fine(snap):
+    assert dashboard(FAKE_NOW)["accounts_error"] is None
+    assert accounts_payload(FAKE_NOW)["error"] is None

@@ -294,6 +294,7 @@ function renderWatchlist(data) {
   $('o-watch').innerHTML = symbols.map(s => watchRow(data, s)).join('') || '<div class="empty">No tickers yet.</div>';
   const lines = [];
   if (data.config_error) lines.push(`watchlist.toml: ${data.config_error}`);
+  if (data.accounts_error) lines.push(data.accounts_error);
   if ((data.errors ?? []).length) lines.push(`Could not update: ${data.errors.join('; ')}`);
   const caption = $('o-watch-errors');
   caption.hidden = !lines.length;
