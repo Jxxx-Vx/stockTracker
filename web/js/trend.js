@@ -4,14 +4,17 @@
 
    The list comes from /api/dashboard; the detail from /api/ticker/<symbol>, fetched when a row is selected and
    again on every refresh. Every number and sentence is the server's. A clicked header sorts the rows within each
-   group, and the header's search narrows them by ticker or name (A22); the pane can remove its ticker. */
+   group, and the header's search narrows them by ticker or name (A22); the pane can remove its ticker.
+
+   Compact view: each row also carries its plan line (.cplan, compact only) while styles.css hides the name, price
+   and move; the pane keeps the plan card, Claude's case and three headlines (the breakdown and chart are hidden). */
 
 import { searchFor, setFiltered, state } from '../app.js';
 import { clearCharts, dailyChart, planLines } from './charts.js';
 import { removeHtml, removeState, wireRemove } from './remove.js';
 import { hasText, paintSort, sorter } from './tables.js';
 import {
-  api, changeTag, esc, headlineList, md, money, pct, planCard, scoreBar, setupTag,
+  api, changeTag, esc, headlineList, md, money, pct, planCard, planLine, scoreBar, setupTag,
 } from './util.js';
 
 const $ = id => document.getElementById(id);
@@ -77,10 +80,11 @@ function listRow(data, row, group, rank, note = '') {
     score = row.total != null ? scoreBar(row.total, !row.passes_gate) : '';
     tag = setupTag(symbol, data) || `<span class="muted">${esc(row.reason)}</span>`;
   }
+  const plan = group === DIP ? data.dip_plans?.[symbol] : data.trend_plans?.[symbol];
   return `<div class="lrow t-cols${selected ? ' sel' : ''}" data-row="${esc(symbol)}" data-group="${group}" role="button" tabindex="0" aria-pressed="${selected}">`
     + `<span class="rank">${rank ?? ''}</span><span class="tk">${esc(symbol)}</span>`
     + `<span class="nmcell">${esc(ticker.name ?? symbol)}${ticker.tracks ? `, ${esc(ticker.tracks)}` : ''}</span>`
-    + `<span>${score}</span><span class="num">${money(price)}</span><span class="num">${changeTag(move)}</span><span class="setup">${tag}</span></div>`
+    + `<span>${score}</span><span class="num">${money(price)}</span><span class="num">${changeTag(move)}</span><span class="setup">${tag}</span><span class="cplan c-only">${planLine(plan)}</span></div>`
     + (note ? `<div class="lnote">${esc(note)}</div>` : '');
 }
 
@@ -177,7 +181,7 @@ function trendCards(data, symbol, b) {
   const m = b.momentum ?? {};
   const s = b.strength ?? {};
   const n = b.sentiment ?? {};
-  return `<div><div class="sechead"><h3>Score breakdown</h3><span class="formula">Score = ${esc(b.formula)}</span></div>
+  return `<div class="c-hide"><div class="sechead"><h3>Score breakdown</h3><span class="formula">Score = ${esc(b.formula)}</span></div>
     <div class="cards four">
       <div class="card">${top('Trend', row.trend)}<ul>${checks}</ul></div>
       <div class="card">${top('Momentum', row.momentum)}<p>3-month return <b class="mono">${pct(m.ret_3m)}</b><br>6-month return <b class="mono">${pct(m.ret_6m)}</b><br>`
@@ -195,7 +199,7 @@ function dipBreakdown(b) {
     + `<span class="num">${esc(p.got == null ? '—' : Number(p.got.toFixed(1)))} / ${esc(p.of)}</span></div>`).join('');
   const checks = (b.checks ?? []).map(c => `<div><span class="${c.ok ? 'up' : 'muted'}">${c.ok ? '✓' : '✗'}</span> `
     + `<b>${esc(c.label)}</b>: ${esc(c.text)}</div>`).join('');
-  return `<div><div class="sechead"><h3>Dip score breakdown</h3>${b.formula ? `<span class="formula">Score = ${esc(b.formula)}</span>` : ''}</div>
+  return `<div class="c-hide"><div class="sechead"><h3>Dip score breakdown</h3>${b.formula ? `<span class="formula">Score = ${esc(b.formula)}</span>` : ''}</div>
     <div class="split even"><div class="dippts">${points}</div><div class="gate dipchecks">${checks}</div></div></div>`;
 }
 
@@ -221,7 +225,7 @@ function notRanked(data, symbol) {
 }
 
 function paneBody(data, symbol, d) {
-  const chart = `<div><div class="sechead"><h3>6 months</h3><div class="legend" id="t-leg"></div></div><div class="chart" id="t-chart"></div></div>`;
+  const chart = `<div class="c-hide"><div class="sechead"><h3>6 months</h3><div class="legend" id="t-leg"></div></div><div class="chart" id="t-chart"></div></div>`;
   let body = '';
   if (local.group === DIP) {
     const days = d.dip_plan?.inputs?.time_stop_days;
@@ -233,7 +237,7 @@ function paneBody(data, symbol, d) {
     body += d.trend_plan ? planCard(d.trend_plan) : notRanked(data, symbol);
     if (d.trend_breakdown) body += trendCards(data, symbol, d.trend_breakdown);
   }
-  body += `<div class="split">${chart}${claudesCase(d.notes?.trend)}</div>`;
+  body += `<div class="split cs">${chart}${claudesCase(d.notes?.trend)}</div>`;
   body += headlines(data, symbol, d.headlines);
   return body;
 }

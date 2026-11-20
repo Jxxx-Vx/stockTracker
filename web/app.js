@@ -3,10 +3,15 @@
    is registered below; only the tab on screen is re-rendered when new data arrives, and every panel keeps its
    scroll position. filter() redraws the tab's lists for a new search (A22); each tab keeps its own query.
 
+   Compact (the header's toggle) is presentation only: body.compact and styles.css hide the secondary detail,
+   and each tab's compact-only blocks show a one-line summary from the same payload. It is saved in the browser
+   (through tables.js) and outlives every refresh.
+
    Every number and sentence shown comes from the server's payload; this file only places it. */
 
 import { api, esc } from './js/util.js';
 import { clearCharts } from './js/charts.js';
+import { readFlag, writeFlag } from './js/tables.js';
 import accounts from './js/accounts.js';
 import day from './js/day.js';
 import news from './js/news.js';
@@ -230,6 +235,20 @@ async function refreshNow(button) {
   renderBanner();
 }
 
+// --- compact view ---------------------------------------------------------------------
+
+/** Turns the compact view on or off: the body class, the button's label and pressed state, the saved setting,
+    and the tab on screen drawn again (its charts take the new layout's size). */
+function setCompact(on, save = true) {
+  document.body.classList.toggle('compact', on);
+  const button = $('compact');
+  button.textContent = on ? 'Full view' : 'Compact';
+  button.setAttribute('aria-pressed', String(on));
+  if (save) writeFlag('compact', on);
+  rendered.clear();
+  if (state.data) renderTab(state.tab);
+}
+
 // --- wiring ---------------------------------------------------------------------------
 
 function wire() {
@@ -238,6 +257,7 @@ function wire() {
     if (button) show(button.dataset.tab);
   });
   $('refresh-now').addEventListener('click', event => refreshNow(event.currentTarget));
+  $('compact').addEventListener('click', () => setCompact(!document.body.classList.contains('compact')));
   $('search').addEventListener('input', event => applySearch(event.currentTarget.value));
   // Esc clears the search: in the box, or anywhere but another form field (the add-ticker form keeps its own).
   document.addEventListener('keydown', event => {
@@ -265,5 +285,6 @@ registerTab('trend', trend);
 registerTab('day', day);
 registerTab('news', news);
 registerTab('accounts', accounts);
+setCompact(readFlag('compact'), false);
 wire();
 refresh();

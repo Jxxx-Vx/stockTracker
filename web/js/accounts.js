@@ -5,7 +5,11 @@
    Data from /api/accounts, fetched when the tab opens and on every refresh while it is on screen. The log lines
    were written by the engine when each thing happened; this file only lays them out, by what they say. Every
    line, reason and name goes through esc: Claude's order reasons are untrusted text. The trade history sorts by
-   a clicked header and the header's search narrows every list by ticker (A22). */
+   a clicked header and the header's search narrows every list by ticker (A22).
+
+   Compact view: the cards keep value, today, total return and vs QQQ; trades, orders and never-filled rows keep
+   their first line; each decision-log step shows its title and one headline line taken from its own log lines,
+   and opens to its full body on a click. */
 
 import { searchFor, setFiltered, state } from '../app.js';
 import { clearCharts, equityChart } from './charts.js';
@@ -36,8 +40,9 @@ const PENDING = {
 };
 const GAP_NOTE = 'Hatched breaks are times the PC was off or asleep: nothing was traded or recorded then.';
 
-// The latest /api/accounts payload (or the error fetching it), the chart's marker handle and the fetch in flight.
-const local = { payload: null, error: null, chart: null, seq: 0 };
+// The latest /api/accounts payload (or the error fetching it), the chart's marker handle, the fetch in flight and
+// the decision-log steps opened in the compact view ("rules:trade:3:2").
+const local = { payload: null, error: null, chart: null, seq: 0, open: new Set() };
 // The trade history's sort (both accounts): the date newest first, text A to Z, P&L biggest first.
 const TRADE_COLUMNS = [['date', 'Closed'], ['ticker', 'Ticker'], ['style', 'Style'], ['pnl', 'P&L'], ['pnl_pct', 'P&L %']];
 const sort = sorter('trades', { date: 'desc', ticker: 'asc', style: 'asc', pnl: 'desc', pnl_pct: 'desc' }, () => redrawLists());
@@ -56,7 +61,7 @@ function upDown(v, text) {
   return `<span class="${v >= 0 ? 'up' : 'down'}">${v >= 0 ? '▲' : '▼'} ${esc(text)}</span>`;
 }
 /** The server's change over the latest session: "▲ +$1,240.15 today (+1.2%)", "▼ Fri −$310.00 (−0.3%)", "—". */
-function dayChange(d) {
+export function dayChange(d) {
   if (d?.change == null || !Number.isFinite(d.change)) return '<span class="muted">—</span>';
   const amount = d.is_today ? `${signedMoney(d.change)} today` : `${d.label} ${signedMoney(d.change)}`;
   const text = `${amount} (${pct(d.pct)})`;
@@ -84,7 +89,7 @@ function items(payload) {
 // --- cards ------------------------------------------------------------------------------------
 
 function cardHead(name, started) {
-  return `<div class="head"><i class="sw"></i><h2>${LABELS[name]}</h2><span class="sub">${BLURBS[name]}</span><div class="spacer"></div>`
+  return `<div class="head"><i class="sw"></i><h2>${LABELS[name]}</h2><span class="sub c-hide">${BLURBS[name]}</span><div class="spacer"></div>`
     + `<span class="sub">${started ? `since ${esc(dayLabel(started))}` : 'not started'}</span></div>`;
 }
 
@@ -121,17 +126,17 @@ function card(payload, name) {
       <div class="ln">${upDown(a.total_return, pct(a.total_return))}<span class="k">total return</span></div>
       <div class="ln today">${dayChange(a.today)}</div>
       <div class="ln">${upDown(a.vs_qqq, pct(a.vs_qqq))}<span class="k">vs QQQ</span></div>
-      <div class="ln"><span class="k">Cash</span><b>${money(a.cash)}</b></div>
-      <div class="ln"><span class="k">Max drawdown</span>${upDown(a.max_drawdown, pct(a.max_drawdown))}</div></div>
-    <table class="astats"><thead><tr><th></th><th>Trades</th><th>Win rate</th><th>Avg win</th><th>Avg loss</th></tr></thead>
-      <tbody>${row('All', s.all)}${row('Day', s.day)}${row('Trend', s.trend)}${row('Dip', s.dip)}</tbody></table></div>${caption}`;
+      <div class="ln c-hide"><span class="k">Cash</span><b>${money(a.cash)}</b></div>
+      <div class="ln c-hide"><span class="k">Max drawdown</span>${upDown(a.max_drawdown, pct(a.max_drawdown))}</div></div>
+    <table class="astats c-hide"><thead><tr><th></th><th>Trades</th><th>Win rate</th><th>Avg win</th><th>Avg loss</th></tr></thead>
+      <tbody>${row('All', s.all)}${row('Day', s.day)}${row('Trend', s.trend)}${row('Dip', s.dip)}</tbody></table></div><div class="c-hide">${caption}</div>`;
 }
 
 // --- lists ------------------------------------------------------------------------------------
 
 function rowHtml(id, it) {
   const { kind, r } = it;
-  const open = `<div class="arow${id === state.selected.accounts ? ' sel' : ''}" data-item="${esc(id)}" role="button" tabindex="0">`;
+  const open = `<div class="arow k-${kind}${id === state.selected.accounts ? ' sel' : ''}" data-item="${esc(id)}" role="button" tabindex="0">`;
   const tk = `<span class="tk">${esc(r.symbol)}</span>`;
   if (kind === 'pos') {
     const raised = r.initial_stop != null && r.stop > r.initial_stop ? ` <span class="muted">(raised from ${money(r.initial_stop)})</span>` : '';
@@ -366,7 +371,30 @@ function stillOpen(it) {
   return `Still open. It closes at ${ways.length ? `${ways.join(', ')} or ${last}` : last}.`;
 }
 
-function steps(it) {
+/** A step's one headline line for the compact view, taken from its own log lines: what the step decided. */
+function stepSummary(n, lines) {
+  const find = re => lines.find(l => re.test(l));
+  if (n === 1) return find(/^(?!Rule plan at the time: |Research run: |Setup|Market|In-play score)(?!.*[✓✗]$)/) ?? lines[0];
+  if (n === 2) {
+    const end = /→ (\S+)$/.exec(find(/^slippage /) ?? '')?.[1];
+    return end ? `Bought at ${end} a share, after slippage` : (find(/fill = /) ?? lines[0]);
+  }
+  if (n === 3) return cap1(find(/^chosen: /)?.slice(8) ?? lines[0]);
+  if (n === 4) {
+    const stop = find(/^initial stop /)?.split(' = ')[0];
+    const target = find(/^(target|no target)/)?.split(/ = |: /)[0];
+    return [stop && cap1(stop), target].filter(Boolean).join(' · ') || lines[0];
+  }
+  if (n === 5) {
+    const exit = find(/^(target|stop|trend stop) \$|^end of day: |^time stop: |^sell order/);
+    return [exit && cap1(exit), find(/^P&L /)].filter(Boolean).join(' · ') || lines[0];
+  }
+  return cap1(lines[0]);
+}
+
+function steps(it, id) {
+  const key = n => `${id}:${n}`;
+  const openTag = (n, cls) => `<li class="dstep${cls}${local.open.has(key(n)) ? ' open' : ''}" data-step="${esc(key(n))}">`;
   const byStep = {};
   for (const entry of it.r.log ?? []) (byStep[entry.step] ??= []).push(entry);
   const wanted = it.kind === 'not' ? [1, 6] : [1, 2, 3, 4, 5];
@@ -378,7 +406,7 @@ function steps(it) {
         const why = it.a.name === 'claude'
           ? `${claudeBits(`Claude: ${it.r.reason ?? ''}`) ?? ''}<p class="muted small">The entry was dropped when the orders file was checked, so there is no rule-plan comparison.</p>`
           : `<p class="lead">${esc(it.r.reason)}</p>`;
-        html += `<li class="dstep st1"><div class="dnum">1</div><div><div class="dhead"><h3>${STEP_TITLES[1]}</h3><span class="dt">${esc(ptStamp(it.r.created_at))}</span></div><div class="dbody">${why}</div></div></li>`;
+        html += `${openTag(1, ' st1')}<div class="dnum">1</div><div><div class="dhead"><h3>${STEP_TITLES[1]}</h3><span class="dt">${esc(ptStamp(it.r.created_at))}</span></div><div class="dbody">${why}</div></div></li>`;
         continue;
       }
       let note = it.kind === 'ord' ? PENDING[n] : null;
@@ -390,10 +418,12 @@ function steps(it) {
       html += `<li class="dstep pending st${n}"><div class="dnum">${n}</div><div><div class="dhead"><h3>${STEP_TITLES[n]}</h3></div><div class="dbody">${note}</div></div></li>`;
       continue;
     }
-    const body = n === 4 ? step4(entries) : RENDER[n](entries.flatMap(e => e.lines), it);
+    const lines = entries.flatMap(e => e.lines);
+    const body = n === 4 ? step4(entries) : RENDER[n](lines, it);
     const title = n === 6 ? `Never filled: ${esc(String(entries[0].title ?? '').toLowerCase())}` : esc(entries[0].title || STEP_TITLES[n]);
-    html += `<li class="dstep${n === 6 ? ' not' : ''} st${n}"><div class="dnum">${n}</div><div><div class="dhead"><h3>${title}</h3>`
-      + `<span class="dt">${esc(ptStamp(entries[0].at))}</span></div><div class="dbody">${body}</div></div></li>`;
+    html += `${openTag(n, `${n === 6 ? ' not' : ''} st${n}`)}<div class="dnum">${n}</div><div><div class="dhead"><h3>${title}</h3>`
+      + `<span class="dt">${esc(ptStamp(entries[0].at))}</span></div><div class="dsum c-only">${esc(stepSummary(n, lines) ?? '')}</div>`
+      + `<div class="dbody">${body}</div></div></li>`;
   }
   return `<ol class="dlog">${html}</ol>`;
 }
@@ -427,7 +457,7 @@ function facts(it) {
     + fact(it.kind === 'ord' ? 'Placed' : (NEVER[r.status] ?? 'Closed'), esc(ptDay(when)), ptClock(when));
 }
 
-function paneHtml(it) {
+function paneHtml(it, id) {
   const r = it.r;
   let tag;
   let total;
@@ -452,8 +482,8 @@ function paneHtml(it) {
   return `<div class="phead"><span class="tk">${esc(r.symbol)}</span><div><div class="nm">${esc(name)} ${tag}</div>
       <div class="who"><span class="abadge ${it.a.name}">${LABELS[it.a.name] ?? esc(it.a.label)} account</span> · ${esc(STYLE_WORDS[r.style] ?? r.style)}${r.shares ? ` · ${esc(shares(r.shares))} shares` : ''}</div></div>
       <div class="spacer"></div>${total}</div>
-    <div class="pbody scroll" id="a-body"><div class="facts">${facts(it)}</div>${steps(it)}
-      <p class="pfoot">Each step was written down when it happened and is never rebuilt afterwards. Times are PT.</p></div>`;
+    <div class="pbody scroll" id="a-body"><div class="facts c-hide">${facts(it)}</div>${steps(it, id)}
+      <p class="pfoot c-hide">Each step was written down when it happened and is never rebuilt afterwards. Times are PT.</p></div>`;
 }
 
 function emptyPane(message) {
@@ -476,7 +506,7 @@ function drawPane(all, reveal = false) {
   const it = all[id];
   const top = pane.dataset.key === id ? ($('a-body')?.scrollTop ?? 0) : 0;
   pane.dataset.key = id ?? '';
-  pane.innerHTML = it ? paneHtml(it) : emptyPane(local.payload?.accounts?.length
+  pane.innerHTML = it ? paneHtml(it, id) : emptyPane(local.payload?.accounts?.length
     ? '<p class="why">Select a row on the left.</p>'
     : '<p class="why">The accounts start on the first trading day the app runs.</p>');
   $('a-body').scrollTop = top;
@@ -559,6 +589,15 @@ function select(id) {
 
 $('v-accounts').addEventListener('click', event => {
   if (sort.click(event)) return;
+  // Compact view: a decision-log step's title opens or closes its full body.
+  const step = event.target.closest('.dstep[data-step]');
+  if (step && document.body.classList.contains('compact') && !event.target.closest('a')) {
+    const on = !local.open.has(step.dataset.step);
+    if (on) local.open.add(step.dataset.step);
+    else local.open.delete(step.dataset.step);
+    step.classList.toggle('open', on);
+    return;
+  }
   const row = event.target.closest('[data-item]');
   if (row) select(row.dataset.item);
 });

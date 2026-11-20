@@ -27,6 +27,7 @@
     <input type="search" id="search" placeholder="Search the watchlist" aria-label="Search the watchlist" title="Esc clears" autocomplete="off" spellcheck="false" maxlength="60">
     <span class="search-count" id="search-count" role="status" hidden></span>
   </div>
+  <button class="btn" type="button" id="compact" aria-pressed="false" title="Show only the crucial numbers on every tab">Compact</button>
   <button class="btn primary" type="button" id="refresh-now">Refresh now</button>
 </header>
 <div class="moodbar" id="moodbar">
@@ -52,7 +53,8 @@
     </section>
     <section class="panel fill">
       <div class="head"><h2 class="sec sec-events">Coming up</h2><span class="sub">times in PT</span></div>
-      <div class="scroll" id="o-events"></div>
+      <div class="scroll c-hide" id="o-events"></div>
+      <div class="c-only cevents" id="o-events-c"></div>
       <div class="caption" id="o-event-errors" hidden></div>
     </section>
   </div>
@@ -63,10 +65,15 @@
     </section>
     <section class="panel fill">
       <div class="head"><h2 class="sec sec-analysis">Claude's take</h2><span class="sub" id="o-take-sub"></span><div class="spacer"></div><button class="btn" type="button" id="refresh-analysis">Refresh analysis</button></div>
-      <div class="scroll take" id="o-take"></div>
+      <div class="scroll take c-hide" id="o-take"></div>
+      <div class="scroll take c-only" id="o-take-c"></div>
     </section>
   </div>
   <div class="col">
+    <section class="panel shrink c-only" id="o-accts-p">
+      <div class="head"><h2 class="sec sec-accounts">Accounts today</h2><div class="spacer"></div><button class="symlink" type="button" data-go="accounts">Open</button></div>
+      <div id="o-accts"></div>
+    </section>
     <section class="panel fill" data-table="watch-table">
       <div class="head"><h2 class="sec sec-watch">Watchlist</h2><span class="sub" id="o-watch-sub"></span><div class="spacer"></div><button class="btn mini" type="button" data-sort-reset hidden>Default order</button><button class="btn" type="button" id="add-ticker" aria-expanded="false" aria-controls="add-form">Add ticker</button></div>
       <form class="addform" id="add-form" hidden novalidate>
@@ -87,7 +94,7 @@
 <main class="view" id="v-trend">
   <section class="panel" data-table="trend-table">
     <div class="head"><h2 class="sec sec-trend">Trend ranking</h2><span class="sub">every rankable name, best score first</span><div class="spacer"></div><button class="btn mini" type="button" data-sort-reset hidden>Default order</button></div>
-    <div class="lhead t-cols"><span></span><button class="sorth" type="button" data-sort="ticker">Ticker<span class="dir"></span></button><span></span><button class="sorth" type="button" data-sort="score">Score<span class="dir"></span></button><button class="sorth num" type="button" data-sort="price">Price<span class="dir"></span></button><button class="sorth num" type="button" data-sort="move">Today<span class="dir"></span></button><button class="sorth" type="button" data-sort="setup">Setup<span class="dir"></span></button></div>
+    <div class="lhead t-cols"><span></span><button class="sorth" type="button" data-sort="ticker">Ticker<span class="dir"></span></button><span></span><button class="sorth" type="button" data-sort="score">Score<span class="dir"></span></button><button class="sorth num" type="button" data-sort="price">Price<span class="dir"></span></button><button class="sorth num" type="button" data-sort="move">Today<span class="dir"></span></button><button class="sorth" type="button" data-sort="setup">Setup<span class="dir"></span></button><span class="c-only">Plan</span></div>
     <div class="scroll" id="t-list"></div>
   </section>
   <section class="panel" id="t-pane"></section>
@@ -96,7 +103,7 @@
 <main class="view" id="v-day">
   <section class="panel" data-table="day-table">
     <div class="head"><h2 class="sec sec-day">In play today</h2><span class="sub">every eligible ticker, most active first</span><div class="spacer"></div><button class="btn mini" type="button" data-sort-reset hidden>Default order</button></div>
-    <div class="lhead d-cols"><span></span><button class="sorth" type="button" data-sort="ticker">Ticker<span class="dir"></span></button><span></span><button class="sorth num" type="button" data-sort="move">Move<span class="dir"></span></button><button class="sorth num" type="button" data-sort="rvol">RVOL<span class="dir"></span></button><button class="sorth num" type="button" data-sort="range">Range<span class="dir"></span></button><button class="sorth" type="button" data-sort="news">News<span class="dir"></span></button><button class="sorth" type="button" data-sort="score">Score<span class="dir"></span></button><span></span></div>
+    <div class="lhead d-cols"><span></span><button class="sorth" type="button" data-sort="ticker">Ticker<span class="dir"></span></button><span></span><button class="sorth num" type="button" data-sort="move">Move<span class="dir"></span></button><button class="sorth num" type="button" data-sort="rvol">RVOL<span class="dir"></span></button><button class="sorth num" type="button" data-sort="range">Range<span class="dir"></span></button><button class="sorth" type="button" data-sort="news">News<span class="dir"></span></button><button class="sorth" type="button" data-sort="score">Score<span class="dir"></span></button><span></span><span class="c-only">Plan</span></div>
     <div class="scroll" id="d-list"></div>
   </section>
   <section class="panel" id="d-pane"></section>

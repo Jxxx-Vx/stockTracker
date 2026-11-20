@@ -5,13 +5,16 @@
    The list comes from /api/dashboard; the detail from /api/ticker/<symbol>, fetched when a row is selected and
    again on every refresh. Every number and sentence is the server's. A clicked header sorts the list (the
    "Not enough data" rows apart), and the header's search narrows it by ticker or name (A22); the pane can remove
-   its ticker. */
+   its ticker.
+
+   Compact view: each row also carries its plan line (.cplan, compact only) while styles.css hides the move, RVOL,
+   range and news columns; the pane keeps the plan card, Claude's note and three catalyst headlines. */
 
 import { searchFor, setFiltered, state } from '../app.js';
 import { clearCharts, intradayChart, planLines } from './charts.js';
 import { removeHtml, removeState, wireRemove } from './remove.js';
 import { hasText, paintSort, sorter } from './tables.js';
-import { api, changeTag, esc, headlineList, md, money, planCard, scoreBar } from './util.js';
+import { api, changeTag, esc, headlineList, md, money, planCard, planLine, scoreBar } from './util.js';
 
 const $ = id => document.getElementById(id);
 const BADGES = {
@@ -54,7 +57,7 @@ function listRow(data, row, rank) {
     + `<span class="nmcell">${esc(ticker.tracks || ticker.name || symbol)}</span>`
     + `<span class="num">${changeTag(row.move)}</span><span class="num">${esc(rvolText(row))}</span><span class="num">${esc(rangeText(row))}</span>`
     + `<span>${row.catalyst ? '<span class="badge">News</span>' : ''}</span><span>${scoreBar(row.score, !row.passes_gate)}</span>`
-    + `<span>${badge(data, symbol)}</span></div>`;
+    + `<span>${badge(data, symbol)}</span><span class="cplan c-only">${planLine(data.day_plans?.[symbol])}</span></div>`;
 }
 
 function renderList(data) {
@@ -140,11 +143,11 @@ function keyLevels(levels) {
 
 function paneBody(data, symbol, d) {
   const b = d.day_breakdown;
-  let body = b ? `<p class="why">${esc(b.why)}</p>` : `<p class="why">${esc(rowOf(data.day, symbol)?.reason || 'No day-trade numbers yet.')}</p>`;
+  let body = `<p class="why c-hide">${esc(b ? b.why : (rowOf(data.day, symbol)?.reason || 'No day-trade numbers yet.'))}</p>`;
   body += plan(data, symbol, d);
-  if (b) body += `<div class="split even">${pointsAndGate(b)}${keyLevels(d.levels)}</div>`;
-  body += '<div><div class="sechead"><h3>Today</h3><span class="sub">5-minute prices, PT</span><div class="legend" id="d-leg"></div></div><div class="chart" id="d-chart"></div></div>';
-  body += `<div class="split even"><div><div class="sechead"><h3>Catalyst headlines</h3><div class="spacer"></div>`
+  if (b) body += `<div class="split even c-hide">${pointsAndGate(b)}${keyLevels(d.levels)}</div>`;
+  body += '<div class="c-hide"><div class="sechead"><h3>Today</h3><span class="sub">5-minute prices, PT</span><div class="legend" id="d-leg"></div></div><div class="chart" id="d-chart"></div></div>';
+  body += `<div class="split even cs"><div><div class="sechead"><h3>Catalyst headlines</h3><div class="spacer"></div>`
     + `<button class="symlink" type="button" data-go="news" data-sym="${esc(symbol)}">All ${esc(symbol)} news</button></div>${headlineList(d.catalysts, data.now)}</div>`
     + `<div><div class="sechead"><h3>Claude's day-trade note</h3></div><div class="case">`
     + `${d.notes?.day ? `<div class="prose">${md(d.notes.day)}</div>` : '<p class="muted">Not researched yet.</p>'}</div></div></div>`;

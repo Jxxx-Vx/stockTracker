@@ -1,9 +1,14 @@
 /* The Overview tab (addendum A5, A12, A21): trend picks with On deck, day-trade picks, Coming up, dip buys,
    Claude's take and the watchlist with Add ticker and remove (×). Everything shown is the /api/dashboard
    payload's own numbers and wording. The watchlist sorts by a clicked header and the header's search narrows it
-   by ticker or name (A22). */
+   by ticker or name (A22).
+
+   Compact view: each pick also draws a one-line twin (.cline, shown only under body.compact) holding the ticker,
+   the plan's own line and the first phrase of its reason; Coming up, Claude's take and Accounts today have
+   compact-only blocks of their own (the next high-impact events, the Big picture paragraph, today's change). */
 
 import { refresh, searchFor, setFiltered, state } from '../app.js';
+import { dayChange } from './accounts.js';
 import { clearCharts, spark } from './charts.js';
 import { hasText, paintSort, sorter } from './tables.js';
 import {
@@ -20,6 +25,8 @@ const TRACKS_HELP = 'Say what the fund tracks, such as 2× silver';
 const SYMBOL_HELP = 'Enter a ticker symbol, such as MU';
 const START_WAIT_MS = 20_000;  // how long a launched research run has to show up before it counts as failed
 const START_POLL_MS = 2_000;
+const HIGH_EVENTS_SHOWN = 2;  // compact: the next high-impact events only
+const NO_HIGH_EVENTS = 'No high-impact events in the next two weeks.';
 const $ = id => document.getElementById(id);
 
 const take = { starting: false, error: null };
@@ -45,13 +52,26 @@ function name(data, symbol) {
   return data.tickers?.[symbol]?.name ?? symbol;
 }
 
+// --- compact one-liners ---------------------------------------------------------------
+
+/** A reason's phrases, as the server joins them with " · ". */
+const phrases = text => String(text ?? '').split(' · ').filter(Boolean);
+
+/** A pick on one line for the compact view: ticker, the plan's line (buy, stop, target or risk) and a short
+    reason. `attrs` makes it open the ticker like the full row. */
+function compactLine(attrs, symbol, plan, reason) {
+  return `<div class="cline c-only" ${attrs}><span class="tk">${esc(symbol)}</span>`
+    + `${planLine(plan) || '<span class="planline pl-none">No plan</span>'}<span class="cwhy" title="${esc(reason)}">${esc(reason)}</span></div>`;
+}
+
 // --- trend picks and On deck -----------------------------------------------------------
 
 function trendPick(data, symbol, i) {
   const row = rowOf(data.trend, symbol) ?? {};
   const { price, move } = quote(data, symbol);
   const flags = (row.flags ?? []).map(f => `<span class="flag">⚠ ${esc(f)}</span>`).join(' ');
-  return `<div class="pick" ${go('trend', symbol)}>
+  return compactLine(go('trend', symbol), symbol, data.trend_plans?.[symbol], phrases(row.reason)[0] ?? '')
+    + `<div class="pick c-hide" ${go('trend', symbol)}>
     <div class="rank">${i + 1}</div>
     <div>
       <div><span class="tk">${esc(symbol)}</span><span class="nm">${esc(name(data, symbol))}</span> ${setupTag(symbol, data)}</div>
@@ -87,7 +107,9 @@ function dayPick(data, symbol, i) {
   const ticker = data.tickers?.[symbol] ?? {};
   const rvol = row.rvol == null ? '—' : `${row.rvol.toFixed(1)}×${row.rvol_from_yesterday ? ' (yesterday)' : ''}`;
   const range = row.atr_pct == null ? '—' : `${(row.atr_pct * 100).toFixed(1)}%`;
-  return `<div class="pick" ${go('day', symbol)}>
+  const why = phrases(row.reason).filter(p => /^RVOL\b|^news$/.test(p)).join(' · ') || phrases(row.reason)[0] || '';
+  return compactLine(go('day', symbol), symbol, data.day_plans?.[symbol], why)
+    + `<div class="pick c-hide" ${go('day', symbol)}>
     <div class="rank">${i + 1}</div>
     <div>
       <div><span class="tk">${esc(symbol)}</span><span class="nm">${esc(ticker.tracks || ticker.name || '')}</span></div>
@@ -134,7 +156,7 @@ function renderDay(data) {
   if (picks.length) {
     html = picks.map((s, i) => dayPick(data, s, i)).join('');
   } else if ((data.most_in_play ?? []).length) {
-    html = `<div class="empty"><b>${esc(NO_DAY_PICKS)}</b><br>${esc(mostInPlay(data))}</div>`;
+    html = `<div class="empty"><b>${esc(NO_DAY_PICKS)}</b><span class="c-hide"><br>${esc(mostInPlay(data))}</span></div>`;
   } else {
     html = `<div class="empty">${esc(QUIET_DAY)}</div>`;
   }
@@ -146,11 +168,13 @@ function renderDay(data) {
 // --- dip buys -------------------------------------------------------------------------
 
 function dipRow(row) {
-  const plan = row.line ? planLine({
+  const summary = row.line ? {
     line: row.line, status: row.status, for_next_session: row.for_next_session,
     headline: row.status === 'ok' ? row.line.split(' · ')[0] : '',
-  }) : '';
-  return `<div class="pick dip" ${go('trend', row.symbol)} data-view="dip">
+  } : null;
+  const plan = planLine(summary);
+  return compactLine(`${go('trend', row.symbol)} data-view="dip"`, row.symbol, summary, phrases(row.reason).slice(0, 2).join(' · '))
+    + `<div class="pick dip c-hide" ${go('trend', row.symbol)} data-view="dip">
     <div>
       <div><span class="tk">${esc(row.symbol)}</span><span class="nm">${esc(row.name)}</span> <span class="tag dip">${esc(row.tag || 'against the trend')}</span></div>
       <div class="nums"><span class="px">${money(row.price)}</span>${changeTag(row.move)}<span class="kv">Dip score ${scoreBar(row.score)}</span></div>
@@ -169,7 +193,7 @@ function renderDips(data) {
 
 const capital = text => (text ? text[0].toUpperCase() + text.slice(1) : '');
 
-function eventRow(data, event) {
+function eventRow(data, event, withDay = false) {
   const tickers = event.tickers ?? [];
   const tag = tickers.length
     ? tickers.map(t => (data.tickers?.[t]
@@ -178,7 +202,8 @@ function eventRow(data, event) {
     : esc(capital(event.kind));
   const notes = [event.estimated && !/estimated/i.test(event.title) ? 'date estimated' : '', event.confirmed === false ? 'unconfirmed' : '']
     .filter(Boolean);
-  return `<div class="ev"><span class="time">${esc(capital(event.time_label))}</span>`
+  const when = withDay ? [dayLabel(event.day), event.time_label].filter(Boolean).join(', ') : capital(event.time_label);
+  return `<div class="ev${withDay ? ' cev' : ''}"><span class="time">${esc(when)}</span>`
     + `<span class="title" title="${esc(event.title)}">${safeLink(event.source, event.title)}`
     + `${notes.length ? ` <span class="muted">(${notes.join(', ')})</span>` : ''}</span>`
     + `<span class="kv">${tag}</span><span class="imp ${esc(event.impact)}">${esc(capital(event.impact))}</span></div>`;
@@ -198,6 +223,25 @@ function renderEvents(data) {
   const caption = $('o-event-errors');
   caption.hidden = !errors.length;
   caption.textContent = errors.length ? `Skipped: ${errors.join('; ')}` : '';
+  const high = (data.events ?? []).filter(e => e.impact === 'high').slice(0, HIGH_EVENTS_SHOWN);
+  $('o-events-c').innerHTML = high.length
+    ? high.map(e => eventRow(data, e, true)).join('')
+    : `<div class="empty">${esc(NO_HIGH_EVENTS)}</div>`;
+}
+
+// --- accounts today (compact only) ---------------------------------------------------------
+
+function renderAccounts(data) {
+  const rows = data.accounts ?? [];
+  let html;
+  if (data.accounts_error) html = `<div class="empty">${esc(data.accounts_error)}</div>`;
+  else if (!rows.length) html = '<div class="empty">The accounts start on the first trading day the app runs.</div>';
+  else {
+    html = rows.map(a => `<div class="cacct ${a.name === 'claude' ? 'claude' : 'rules'}" data-go="accounts" role="button" tabindex="0">`
+      + `<span class="aname"><i class="sw"></i>${esc(a.label)}</span><span class="num">${money(a.equity)}</span>`
+      + `<span class="num"><span class="muted">Today</span> ${dayChange(a.today)}</span></div>`).join('');
+  }
+  $('o-accts').innerHTML = html;
 }
 
 // --- Claude's take --------------------------------------------------------------------
@@ -224,7 +268,18 @@ function renderTake(data) {
   }
   if (analysis.exists && analysis.stale) notes.push(STALE_TAKE);
   const body = analysis.exists && analysis.markdown ? `<div class="prose">${md(analysis.markdown)}</div>` : '<p class="muted">No analysis yet.</p>';
-  $('o-take').innerHTML = notes.map(n => `<p class="take-note warn">${esc(n)}</p>`).join('') + body;
+  const warnings = notes.map(n => `<p class="take-note warn">${esc(n)}</p>`).join('');
+  $('o-take').innerHTML = warnings + body;
+  const first = analysis.exists ? bigPicture(analysis.markdown) : '';
+  $('o-take-c').innerHTML = warnings + (first ? `<div class="prose">${md(first)}</div>` : '<p class="muted">No analysis yet.</p>');
+}
+
+/** The analysis's first paragraph under "Big picture" (else its first paragraph), for the compact view. */
+function bigPicture(markdown) {
+  const blocks = String(markdown ?? '').split(/\n\s*\n/).map(b => b.trim()).filter(Boolean);
+  const heading = blocks.findIndex(b => /^#+\s*big picture\b/i.test(b));
+  const isText = b => !/^#/.test(b);
+  return blocks.slice(heading + 1).find(isText) ?? blocks.find(isText) ?? '';
 }
 
 /** Starts a research run. The server answers at once; the run then has a few seconds to take the lock
@@ -341,6 +396,7 @@ function render(data) {
   renderDay(data);
   renderDips(data);
   renderEvents(data);
+  renderAccounts(data);
   renderTake(data);
   renderWatchlist(data);
   drawSparks(data);

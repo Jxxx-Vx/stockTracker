@@ -226,3 +226,60 @@ def test_every_tab_can_filter():
         text = _read(WEB / "js" / f"{name}.js")
         assert re.search(r"export default \{[^}]*\bfilter\b", text), f"{name}.js exports filter"
         assert f"setFiltered('{name}'" in text, f"{name}.js reports Filtered: N of M"
+
+
+# --- Compact view: a header toggle that hides the secondary detail, presentation only ------------------------
+
+
+def test_header_has_the_compact_toggle_next_to_refresh_now():
+    page = _read(WEB / "index.html")
+    header = page[page.index("<header>") : page.index("</header>")]
+    toggle = re.search(r'<button[^>]*id="compact"[^>]*>Compact</button>', header)
+    assert toggle and 'aria-pressed="false"' in toggle.group()
+    assert header.index('id="compact"') < header.index('id="refresh-now"'), "Compact sits just left of Refresh now"
+
+
+def test_compact_state_is_a_body_class_saved_through_the_storage_helper():
+    app = _read(WEB / "app.js")
+    assert "classList.toggle('compact'" in app
+    assert "'Full view' : 'Compact'" in app, "the button reads Full view while compact is on"
+    assert "readFlag('compact')" in app and "writeFlag('compact'" in app
+    tables = _read(WEB / "js" / "tables.js")
+    for helper in ("readFlag", "writeFlag"):
+        assert re.search(rf"export function {helper}\(", tables), helper
+    # the flag is applied once at start-up, before the first refresh, so every 60 s refresh keeps it
+    assert app.index("setCompact(readFlag('compact'), false)") < app.rindex("refresh();")
+
+
+def test_compact_is_presentation_only():
+    """No new endpoint or request: compact draws from the payloads the tabs already have."""
+    for path in _own_files():
+        if path.suffix == ".js":
+            assert re.search(r"api\(['`][^'`]*compact", _read(path)) is None, path.name
+    css = _read(WEB / "styles.css")
+    assert "body:not(.compact) .c-only { display: none !important; }" in css
+    assert "body.compact .c-hide { display: none !important; }" in css
+
+
+def test_compact_blocks_exist_on_every_tab():
+    page = _read(WEB / "index.html")
+    for block in ('id="o-events-c"', 'id="o-take-c"', 'id="o-accts"'):
+        assert block in page, block
+    overview = _read(WEB / "js" / "overview.js")
+    assert "function compactLine(" in overview and "function bigPicture(" in overview
+    assert "e.impact === 'high'" in overview and "HIGH_EVENTS_SHOWN = 2" in overview
+    for name in ("trend", "day"):
+        assert 'class="cplan c-only"' in _read(WEB / "js" / f"{name}.js"), f"{name}.js rows carry the plan line"
+    accounts = _read(WEB / "js" / "accounts.js")
+    assert "function stepSummary(" in accounts and 'class="dsum c-only"' in accounts
+    assert "esc(stepSummary(" in accounts, "a step's headline line is escaped"
+    css = _read(WEB / "styles.css")
+    assert "body.compact .hl-list .hl-row:nth-child(n+4)" in css, "at most three headlines"
+    assert "body.compact .nrow .sent" in css
+
+
+def test_compact_styles_keep_to_the_palette():
+    """The compact rules use the palette tokens: no hard-coded colours, so no blue, purple or neon slips in."""
+    css = _read(WEB / "styles.css")
+    compact = css[css.index("/* ---------- Compact view") :]
+    assert re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(\s*\d", compact) is None

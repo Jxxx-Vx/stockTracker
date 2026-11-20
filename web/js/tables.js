@@ -49,6 +49,24 @@ export function writeSort(table, sort, storage) {
   }
 }
 
+/** A saved on/off view setting (the Compact view: "stocktracker.compact"): true only for a stored "1". */
+export function readFlag(name, storage) {
+  try {
+    return storageOf(storage)?.getItem(`stocktracker.${name}`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Saves an on/off view setting. A browser that refuses storage just doesn't remember. */
+export function writeFlag(name, on, storage) {
+  try {
+    storageOf(storage)?.setItem(`stocktracker.${name}`, on ? '1' : '0');
+  } catch {
+    // nothing to do: the setting still applies until the page reloads
+  }
+}
+
 /** The sort after clicking `col`: the same column reverses, a new one starts at `firstDir`. */
 export function nextSort(sort, col, firstDir = 'desc') {
   if (sort?.col === col) return { col, dir: sort.dir === 'asc' ? 'desc' : 'asc' };

@@ -610,3 +610,68 @@ table.astats { width: 100%; border-collapse: collapse; font-size: .87rem; font-v
 .rmstrip { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .6rem; padding: .4rem 1.1rem; font-size: .88rem;
   background: rgba(var(--ylc), .05); border-bottom: 1px solid var(--line); flex: none; }
 .rmstrip .acts { display: inline-flex; gap: .4rem; align-items: baseline; }
+
+/* ---------- Compact view (header toggle): presentation only, the same payloads with the secondary detail hidden ----------
+   .c-only blocks show only in compact, .c-hide blocks only in the full view. Chrome stays silver. */
+body:not(.compact) .c-only { display: none !important; }
+body.compact .c-hide { display: none !important; }
+#compact[aria-pressed=true] { border-color: var(--chrome); background: rgba(var(--acc), .16); }
+
+/* Overview: one line per pick, a short Coming up, the Big picture, today's account change, a ticker + today watchlist */
+body.compact #v-overview { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.15fr) minmax(0, .6fr); }
+body.compact #v-overview .legend, body.compact #v-overview .head > .sub, body.compact .deckhead, body.compact .deck { display: none; }
+.cline { display: grid; grid-template-columns: minmax(3.6rem, auto) minmax(0, 1fr) auto; column-gap: .7rem; align-items: baseline; padding: .5rem .9rem; }
+.cline + .cline { border-top: 1px solid var(--line); }
+.cline .tk { font-size: 1.05rem; }
+.cline .planline { margin: 0; font-size: .92rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cline .cwhy { color: var(--ink-3); font-size: .84rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 13rem; }
+body.compact #v-overview .panel.fill:has(#o-events-c) { flex: 0 1 auto; }
+.cevents { padding: .35rem .9rem .45rem; }
+.ev.cev { grid-template-columns: 8.4rem minmax(0, 1fr) auto auto; }
+.cevents .empty { padding: .35rem 0; }
+#o-take-c .prose { font-size: 1.05rem; }
+.cacct { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: .6rem; row-gap: .05rem; align-items: baseline; padding: .4rem .9rem; }
+.cacct + .cacct { border-top: 1px solid var(--line); }
+.cacct .aname { display: inline-flex; align-items: center; gap: .45rem; font-family: var(--display); font-weight: 700; }
+.cacct.rules { --acc-c: var(--acct-rules); } .cacct.claude { --acc-c: var(--acct-claude); }
+.cacct .num:last-child { grid-column: 1 / -1; text-align: left; font-size: .88rem; }
+body.compact .wrow, body.compact .whead { grid-template-columns: minmax(0, 1fr) auto; }
+body.compact :is(.wrow:not(.confirm), .whead) > :is(:nth-child(2), :nth-child(3), :nth-child(n+5)) { display: none; }
+body.compact .wrow { max-height: 2.6rem; }
+
+/* Trend and Day trade: ticker, setup or badge, plan line, score; the pane keeps the plan and Claude's words */
+.cplan { min-width: 0; }
+.cplan .planline { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: .86rem; }
+body.compact .t-cols { grid-template-columns: minmax(4rem, 5rem) minmax(0, 8.5rem) minmax(0, 1fr) 5.9rem; }
+body.compact .t-cols > :nth-child(1), body.compact .t-cols > :nth-child(3), body.compact .t-cols > :nth-child(5),
+body.compact .t-cols > :nth-child(6) { display: none; }
+body.compact .t-cols > :nth-child(4) { order: 1; }
+body.compact .d-cols { grid-template-columns: minmax(4rem, 5rem) minmax(0, 6.4rem) minmax(0, 1fr) 5.9rem; }
+body.compact .d-cols > :nth-child(1), body.compact .d-cols > :nth-child(3):not(.wide), body.compact .d-cols > :nth-child(n+4):nth-child(-n+7) { display: none; }
+body.compact .d-cols > :nth-child(8) { order: 1; }
+body.compact .lrow .nmcell.wide { grid-column: 2 / -1; }
+body.compact .lnote, body.compact #v-trend .head > .sub, body.compact #v-day .head > .sub { display: none; }
+body.compact .split.cs { grid-template-columns: minmax(0, 1fr); }
+body.compact .plan .foot, body.compact .pbody .sechead > .sub { display: none; }
+body.compact .hl-list .hl-row:nth-child(n+4) { display: none; }
+
+/* News: titles, with the source and the age */
+body.compact .nrow { grid-template-columns: minmax(0, 1fr) 11rem 4.6rem; }
+body.compact .nrow .sent, body.compact .nrow .tks, body.compact .nrow .badge.key, body.compact #n-sub { display: none; }
+
+/* Accounts: value, today, total return and vs QQQ; one line per trade; the log's steps as headlines */
+body.compact .acct { grid-template-columns: minmax(0, 1fr); padding-bottom: .5rem; }
+body.compact .aval { display: flex; flex-wrap: wrap; align-items: baseline; gap: .15rem 1.1rem; }
+body.compact .aval .big { flex-basis: 100%; }
+body.compact .aval .ln { margin-top: 0; }
+body.compact .arow:not(.k-pos) > .when.t, body.compact .arow:not(.k-pos) > .awhy, body.compact .arow:not(.k-pos) > .amt.t { display: none; }
+body.compact .anote { display: none; }
+body.compact .dstep { padding-bottom: .7rem; cursor: pointer; }
+body.compact .dstep:not(.open) .dsum ~ .dbody { display: none; }
+body.compact .dstep.open .dsum { display: none !important; }
+.dsum { font-size: .95rem; color: var(--ink); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+body.compact .dhead h3::after { content: " ▸"; color: var(--ink-3); font-weight: 400; }
+body.compact .dstep.open .dhead h3::after { content: " ▾"; }
+body.compact .dstep.pending .dhead h3::after { content: none; }
+body.compact #d-pane .split.cs > :last-child { order: -1; }  /* Claude's note right under the plan */
+@media (max-width: 1600px) { .cline .cwhy { max-width: 8.5rem; } }
