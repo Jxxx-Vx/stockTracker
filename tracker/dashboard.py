@@ -79,6 +79,7 @@ FROM_META = {  # dashboard keys passed straight through from the snapshot's meta
     "mood": None,
     "trend": [],
     "trend_picks": [],
+    "best_picks": [],
     "on_deck": [],
     "day": [],
     "day_picks": [],
@@ -211,6 +212,7 @@ def ticker_detail(symbol: str, now: datetime) -> dict | None:
         "daily": [dict(zip(DAILY_FIELDS, row)) for row in _daily_rows(loaded, symbol)],
         "intraday": intraday,
         "levels": levels,
+        "best_breakdown": _best_breakdown(trend),
         "trend_breakdown": _trend_breakdown(trend, meta.get("trend", [])),
         "day_breakdown": _day_breakdown(day, ticker, catalysts),
         "headlines": shown,
@@ -608,6 +610,20 @@ def _trend_breakdown(row: dict | None, rows: list[dict]) -> dict | None:
         "sentiment": {"count": row["headline_count"], "word": row["news_word"], "points": row["sentiment"]},
         "need": {"pct": row["ma200"] / row["price"] - 1, "ma200": row["ma200"]},
     }
+
+
+def _best_breakdown(row: dict | None) -> dict | None:
+    """The Best buys score taken apart (bestbuys.combine's own numbers), for a row that has one: the total, the
+    note on missing parts, each component with its weight, share, points and reasons, and the sum as a formula."""
+    best = (row or {}).get("best")
+    if not best:
+        return None
+    used = [c for c in best["components"] if c.get("points") is not None]
+    formula = None
+    if best.get("total") is not None and used:
+        parts = " + ".join(f"{c['share']:.2f} × {round(c['score'])}" for c in used)
+        formula = f"{parts} = {round(best['total'])}"
+    return best | {"formula": formula}
 
 
 def _day_breakdown(row: dict | None, ticker: Ticker | None, catalysts: list[dict]) -> dict | None:

@@ -1,23 +1,23 @@
-/* The Overview tab (addendum A5, A12, A21): trend picks with On deck, day-trade picks, Coming up, dip buys,
-   Claude's take and the watchlist with Add ticker and remove (×). Everything shown is the /api/dashboard
-   payload's own numbers and wording. The watchlist sorts by a clicked header and the header's search narrows it
-   by ticker or name (A22).
+/* The Overview tab (addendum A5, A12, A21): Best buys (the combined ranking's top five with their plans),
+   day-trade picks, Coming up, dip buys, Claude's take and the watchlist with Add ticker and remove (×).
+   Everything shown is the /api/dashboard payload's own numbers and wording. The watchlist sorts by a clicked
+   header and the header's search narrows it by ticker or name (A22).
 
    Compact view: each pick also draws a one-line twin (.cline, shown only under body.compact) holding the ticker,
-   the plan's own line and the first phrase of its reason; Coming up, Claude's take and Accounts today have
-   compact-only blocks of their own (the next high-impact events, the Big picture paragraph, today's change). */
+   the plan's own line and its short reason (a Best buys pick: its top two reasons); Coming up, Claude's take and
+   Accounts today have compact-only blocks of their own (the next high-impact events, the Big picture paragraph,
+   today's change). */
 
 import { refresh, searchFor, setFiltered, state } from '../app.js';
 import { dayChange } from './accounts.js';
 import { clearCharts, spark } from './charts.js';
 import { hasText, paintSort, sorter } from './tables.js';
 import {
-  ago, api, changeTag, dayLabel, duration, esc, md, money, planLine, ptClock, safeLink, scoreBar, setupTag,
+  ago, api, bestPlan, changeTag, dayLabel, duration, esc, md, money, planLine, ptClock, safeLink, scoreBar, setupTag,
 } from './util.js';
 
-const ON_DECK_SHOWN = 3;
 const STALE_TAKE = 'This analysis is from yesterday. The numbers have moved since.';
-const NO_TREND_PICKS = 'Nothing passes the 200-day filter today.';
+const NO_BEST_PICKS = 'No ranked stock has enough data for a Best buys score yet.';
 const NO_DAY_PICKS = 'No clean setups right now';
 const QUIET_DAY = 'Nothing on your list is moving much today.';
 const NO_DIPS = 'No dip buys: nothing on your list is oversold with a first bounce.';
@@ -64,40 +64,37 @@ function compactLine(attrs, symbol, plan, reason) {
     + `${planLine(plan) || '<span class="planline pl-none">No plan</span>'}<span class="cwhy" title="${esc(reason)}">${esc(reason)}</span></div>`;
 }
 
-// --- trend picks and On deck -----------------------------------------------------------
+// --- best buys ------------------------------------------------------------------------
 
-function trendPick(data, symbol, i) {
+/** A Best buys pick: its total and trend score, the top two reasons, flags and the plan that applies (trend, on
+    deck or dip), all as the server gave them. */
+function bestPick(data, symbol, i) {
   const row = rowOf(data.trend, symbol) ?? {};
+  const best = row.best ?? {};
   const { price, move } = quote(data, symbol);
+  const { plan, kind } = bestPlan(data, symbol);
+  const why = (best.top ?? []).join(' · ');
   const flags = (row.flags ?? []).map(f => `<span class="flag">⚠ ${esc(f)}</span>`).join(' ');
-  return compactLine(go('trend', symbol), symbol, data.trend_plans?.[symbol], phrases(row.reason)[0] ?? '')
+  const dipTag = kind === 'dip' ? ' <span class="tag dip">dip plan</span>' : '';
+  return compactLine(go('trend', symbol), symbol, plan, why)
     + `<div class="pick c-hide" ${go('trend', symbol)}>
     <div class="rank">${i + 1}</div>
     <div>
-      <div><span class="tk">${esc(symbol)}</span><span class="nm">${esc(name(data, symbol))}</span> ${setupTag(symbol, data)}</div>
-      <div class="nums"><span class="px">${money(price)}</span>${changeTag(move)}<span class="kv">Score ${scoreBar(row.total)}</span></div>
-      <div class="reason">${esc(row.reason)}</div>
+      <div><span class="tk">${esc(symbol)}</span><span class="nm">${esc(name(data, symbol))}</span> ${setupTag(symbol, data)}${dipTag}</div>
+      <div class="nums"><span class="px">${money(price)}</span>${changeTag(move)}<span class="kv">Best ${scoreBar(best.total)}</span><span class="kv">Trend <b>${row.total == null ? '—' : Math.round(row.total)}</b></span></div>
+      <div class="reason">${esc(why)}</div>
       ${flags ? `<div>${flags}</div>` : ''}
-      ${planLine(data.trend_plans?.[symbol])}
+      ${planLine(plan)}
     </div>
     <div class="spark" data-spark="trend" data-sym="${esc(symbol)}"></div>
   </div>`;
 }
 
-function deckRow(data, symbol) {
-  const row = rowOf(data.trend, symbol) ?? {};
-  return `<div class="deck" ${go('trend', symbol)}><span class="tk">${esc(symbol)}</span>${setupTag(symbol, data)}`
-    + `${planLine(data.trend_plans?.[symbol]) || '<span></span>'}${scoreBar(row.total, true)}</div>`;
-}
-
-function renderTrend(data) {
-  const picks = data.trend_picks ?? [];
-  const deck = (data.on_deck ?? []).slice(0, ON_DECK_SHOWN);
-  let html = picks.length ? picks.map((s, i) => trendPick(data, s, i)).join('') : `<div class="empty">${esc(NO_TREND_PICKS)}</div>`;
-  if (deck.length) {
-    html += '<div class="deckhead">On deck: closest to becoming a pick</div>' + deck.map(s => deckRow(data, s)).join('');
-  }
-  $('o-trend').innerHTML = html;
+function renderBest(data) {
+  const picks = data.best_picks ?? [];
+  $('o-trend').innerHTML = picks.length
+    ? picks.map((s, i) => bestPick(data, s, i)).join('')
+    : `<div class="empty">${esc(NO_BEST_PICKS)}</div>`;
 }
 
 // --- day-trade picks ------------------------------------------------------------------
@@ -392,7 +389,7 @@ function drawSparks(data) {
 
 function render(data) {
   if (removal.symbol && !watchSymbols(data).includes(removal.symbol)) Object.assign(removal, { symbol: null, error: null });
-  renderTrend(data);
+  renderBest(data);
   renderDay(data);
   renderDips(data);
   renderEvents(data);

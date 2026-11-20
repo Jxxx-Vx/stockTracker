@@ -12,7 +12,7 @@ Write in plain English for a reader who is not a finance professional. Use concr
 
 ## What you have to work from
 
-The app's latest numbers. Scores run from 0 to 100, and each has the app's one-line reason. The headline sentiment is a crude automatic word count, so treat it as a hint and no more.
+The app's latest numbers. Scores run from 0 to 100, and each has the app's one-line reason. The headline sentiment is a crude automatic word count, so treat it as a hint and no more. The Best buys score is the app's main ranking: it blends the trend score with valuation, quality, analyst views, how the stock held up against the Nasdaq, and news; each stock's fundamentals are listed beside it.
 
 <snapshot>
 {{SNAPSHOT}}
@@ -104,7 +104,7 @@ In both of those sections, when a leveraged fund comes up, say what it tracks an
 
 - `**Case for**`: the best reasons to own it now.
 - `**Case against**`: the best reasons not to.
-- `**Verdict**`: your call in a sentence or two.
+- `**Verdict**`: your call in a sentence or two, reacting to its Best buys score and components: say if a part such as value or analysts looks wrong or stale.
 - `**My entry**`: agree with the rule plan or adjust it, with prices: entry, stop and, if you would use one, a target. If you would not buy, say what would change your mind.
 - `**Key headlines**`: the 2–3 headlines from the snapshot above that matter most for this ticker, as a list of Markdown links, each copied exactly from the headlines provided: the same title and the same link.
 

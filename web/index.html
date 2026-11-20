@@ -49,7 +49,7 @@
   <div class="col">
     <section class="panel shrink">
       <div class="head">
-        <h2 class="sec sec-trend">Trend picks</h2><span class="sub">hold weeks to months</span><div class="spacer"></div>
+        <h2 class="sec sec-trend">Best buys</h2><span class="sub">trend, value, quality, analysts · hold weeks to months</span><div class="spacer"></div>
         <div class="legend"><span><i style="background:var(--ink)"></i>Price</span><span><i style="background:var(--ma50)"></i>50-day</span><span><i class="l200"></i>200-day</span></div>
       </div>
       <div class="scroll" id="o-trend"></div>
@@ -103,8 +103,8 @@
 
 <main class="view" id="v-trend">
   <section class="panel" data-table="trend-table">
-    <div class="head"><h2 class="sec sec-trend">Trend ranking</h2><span class="sub">every rankable name, best score first</span><div class="spacer"></div><button class="btn mini" type="button" data-sort-reset hidden>Default order</button></div>
-    <div class="lhead t-cols"><span></span><button class="sorth" type="button" data-sort="ticker">Ticker<span class="dir"></span></button><span></span><button class="sorth" type="button" data-sort="score">Score<span class="dir"></span></button><button class="sorth num" type="button" data-sort="price">Price<span class="dir"></span></button><button class="sorth num" type="button" data-sort="move">Today<span class="dir"></span></button><button class="sorth" type="button" data-sort="setup">Setup<span class="dir"></span></button><span class="c-only">Plan</span></div>
+    <div class="head"><h2 class="sec sec-trend">Best buys</h2><span class="sub">every rankable name, best combined score first</span><div class="spacer"></div><button class="btn mini" type="button" data-sort-reset hidden>Default order</button></div>
+    <div class="lhead t-cols"><span></span><button class="sorth" type="button" data-sort="ticker">Ticker<span class="dir"></span></button><span></span><button class="sorth" type="button" data-sort="best" title="Best buys: trend, value, quality, analysts, resilience and news in one score">Best<span class="dir"></span></button><button class="sorth num" type="button" data-sort="trend" title="The trend score alone">Trend<span class="dir"></span></button><button class="sorth num" type="button" data-sort="price">Price<span class="dir"></span></button><button class="sorth num" type="button" data-sort="move">Today<span class="dir"></span></button><button class="sorth" type="button" data-sort="setup">Setup<span class="dir"></span></button><span class="c-only">Plan</span></div>
     <div class="scroll" id="t-list"></div>
   </section>
   <section class="panel" id="t-pane"></section>

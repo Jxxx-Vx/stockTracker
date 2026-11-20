@@ -27,6 +27,8 @@ from tracker.config import (
     load_settings,
     paths,
 )
+from tracker import fundamentals as fundamentals_source
+from tracker.bestbuys import best_picks, month_return, score_best
 from tracker.dips import DIP_TAG, dip_picks, score_dips
 from tracker.market import (
     ET,
@@ -41,7 +43,7 @@ from tracker.market import (
 from tracker.mood import benchmark_avg_return, market_mood
 from tracker.news import Headline, fetch_headlines, names_ticker
 from tracker.plans import Plan, actionable_picks, day_badge, day_plan, dip_plan, regular_bars, trend_plan
-from tracker.scoring import TrendResult, day_picks, score_day, score_trend, trend_picks
+from tracker.scoring import TrendResult, day_move, day_picks, score_day, score_trend, trend_picks
 from tracker.setups import on_deck
 from tracker.snapshot import Loaded, load_snapshot, save_snapshot, write_fetch_status
 
@@ -267,12 +269,14 @@ def build_snapshot(
     download: Downloader = yf_download,
     headlines_for: Callable[[Ticker], list[Headline]] = fetch_headlines,
     earnings_for: Callable[[str], list[date]] = yf_earnings,
+    fundamentals_for: Callable[[str], dict] | None = None,
 ) -> tuple[dict, pd.DataFrame, pd.DataFrame]:
     """Fetch and score everything: (meta, daily long frame, intraday long frame).
 
     The market benchmarks and `extra_symbols` (held positions) are downloaded and saved with the watchlist,
     in the same two calls, but only watchlist tickers are scored and planned.
     Raises FetchError when Yahoo gives no prices, ValueError when `now` is naive. `force` skips the headline cache.
+    `fundamentals_for` defaults to fundamentals.yf_fundamentals, looked up when called (tests replace it).
     """
     if now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
@@ -296,6 +300,9 @@ def build_snapshot(
 
     headlines, news_fetched_at = _headlines(tickers, now, previous_meta, force, headlines_for)
     earnings = _earnings(tickers, today_pt, previous_meta, earnings_for)
+    fundamentals = fundamentals_source.cached_fundamentals(
+        tickers, today_pt, previous_meta, fundamentals_for or fundamentals_source.yf_fundamentals
+    )
 
     sentiment_since = now - timedelta(hours=SENTIMENT_WINDOW_HOURS)
     compounds = {s: [h.compound for h in found if h.published >= sentiment_since] for s, found in headlines.items()}
@@ -319,9 +326,21 @@ def build_snapshot(
         if label and (missing := _missing_prices(s, daily, intraday))
     ]
 
+    day_rows = {r.symbol: r for r in day}
+    kinds = {t.symbol: t.kind for t in tickers}
+    best = score_best(
+        trend,
+        kinds,
+        fundamentals,
+        prices={s: r.price for s, r in day_rows.items()},
+        moves={s: r.move for s, r in day_rows.items()},
+        month_returns={s: month_return(daily.get(s)) for s in watchlist},
+        bench_move=day_move(daily.get(MARKET_BENCHMARK), intraday.get(MARKET_BENCHMARK), session_date, now),
+        bench_1m=month_return(daily.get(MARKET_BENCHMARK)),
+    )
+
     deck = on_deck(trend)
     deck_symbols = {r.symbol for r in deck}
-    kinds = {t.symbol: t.kind for t in tickers}
     trend_plans = _plans(
         (r for r in trend if r.status == "ranked" and kinds[r.symbol] != "leveraged"),
         lambda r: trend_plan(
@@ -354,11 +373,16 @@ def build_snapshot(
         "daily_fetched_at": now_utc,
         "news_fetched_at": news_fetched_at,
         "earnings_fetched_on": today_pt.isoformat(),
+        "fundamentals_fetched_on": today_pt.isoformat(),
         "session": session_at(now),
         "session_date": session_date.isoformat(),
         "mood": asdict(market_mood(daily)),
-        "trend": [asdict(r) | {"need": _need(r) if r.symbol in deck_symbols else None} for r in trend],
-        "trend_picks": [r.symbol for r in trend_picks(trend)],
+        "trend": [
+            asdict(r) | {"need": _need(r) if r.symbol in deck_symbols else None, "best": best.get(r.symbol)}
+            for r in trend
+        ],
+        "trend_picks": [r.symbol for r in trend_picks(trend)],  # the Rules account still trades these
+        "best_picks": best_picks(best),
         "on_deck": [r.symbol for r in deck],
         "trend_plans": {s: asdict(p) for s, p in trend_plans.items()},
         "day": [asdict(r) for r in day],
@@ -373,6 +397,7 @@ def build_snapshot(
         },
         "headlines": {s: [_headline_to_json(h) for h in found] for s, found in headlines.items()},
         "earnings": {s: [d.isoformat() for d in dates] for s, dates in earnings.items()},
+        "fundamentals": fundamentals,
         "errors": errors,
     }
     return meta, _long(daily, "date"), _long(intraday, "ts")

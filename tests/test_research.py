@@ -969,6 +969,18 @@ def test_summarize_snapshot(home):
     assert "snapshot" in summarize_snapshot(None).lower()
 
 
+def test_summarize_snapshot_has_best_buys_and_fundamentals(home):
+    assert make_home_snapshot(home, NOW)
+    meta = load_snapshot(paths().data).meta
+    summary = summarize_snapshot(meta)
+    assert f"Best buys (top by the combined score): {', '.join(meta['best_picks'])}" in summary
+    assert "Best buys scores (0-100, the combined ranking: trend 25%, value 25%" in summary
+    line = next(l for l in summary.splitlines() if l.startswith("- DOWNCO: best "))
+    assert "| trend 10, value " in line and "fwd P/E 11.8" in line and "PEG 0.90" in line
+    assert "12 analysts" in line and "mean target $95.00" in line and "margin 12.0%" in line
+    assert not any(l.startswith("- LEVX: best") or l.startswith("- NEWCO: best") for l in summary.splitlines())
+
+
 def test_summarize_plans(home):
     assert make_home_snapshot(home, NOW)
     meta = load_snapshot(paths().data).meta

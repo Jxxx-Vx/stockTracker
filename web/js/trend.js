@@ -1,20 +1,24 @@
-/* The Trend tab (addendum A5, A21): every ticker grouped as picks, on deck, dip buys, downtrend and not ranked,
-   with the selected row's detail on the right: its plan card, score breakdown, 6-month chart, Claude's case and
+/* The Trend tab (addendum A5, A21): every ranked name in one list by its Best buys score (the combined ranking:
+   trend, value, quality, analysts, resilience, news), its setup tag the grouping cue; then dip buys and the names
+   not ranked. The selected row's detail is on the right: "Why it's ranked here" (each component's score, weight,
+   points and reasons, the trend checks inside the Trend card), its plan card, 6-month chart, Claude's case and
    headlines. A dip-buy row shows the dip plan and the dip score instead.
 
    The list comes from /api/dashboard; the detail from /api/ticker/<symbol>, fetched when a row is selected and
    again on every refresh. Every number and sentence is the server's. A clicked header sorts the rows within each
-   group, and the header's search narrows them by ticker or name (A22); the pane can remove its ticker.
+   group (the default order is Best buys, best first), and the header's search narrows them by ticker or name
+   (A22); the pane can remove its ticker.
 
    Compact view: each row also carries its plan line (.cplan, compact only) while styles.css hides the name, price
-   and move; the pane keeps the plan card, Claude's case and three headlines (the breakdown and chart are hidden). */
+   and move; the pane keeps the Best buys total with its top two reasons, the plan card, Claude's case and three
+   headlines (the breakdown and chart are hidden). */
 
 import { searchFor, setFiltered, state } from '../app.js';
 import { clearCharts, dailyChart, planLines } from './charts.js';
 import { removeHtml, removeState, wireRemove } from './remove.js';
-import { hasText, paintSort, sorter } from './tables.js';
+import { hasText, paintSort, sorter, sortRows } from './tables.js';
 import {
-  api, changeTag, esc, headlineList, md, money, pct, planCard, planLine, scoreBar, setupTag,
+  api, bestPlan, changeTag, esc, headlineList, md, money, pct, planCard, planLine, scoreBar, setupTag,
 } from './util.js';
 
 const $ = id => document.getElementById(id);
@@ -26,8 +30,8 @@ const NO_MATCH = '<div class="aempty">No match.</div>';
 // The selected row's group, the latest detail payload (or the error fetching it) and the fetch in flight.
 const local = { group: MAIN, detail: null, error: null, pending: null, seq: 0 };
 const removal = removeState();
-// Text columns start A to Z, number columns biggest first.
-const sort = sorter('trend', { ticker: 'asc', score: 'desc', price: 'desc', move: 'desc', setup: 'asc' }, () => redrawList());
+// Text columns start A to Z, number columns biggest first. No sort chosen is the Best buys order.
+const sort = sorter('trend', { ticker: 'asc', best: 'desc', trend: 'desc', price: 'desc', move: 'desc', setup: 'asc' }, () => redrawList());
 
 const rowOf = (rows, symbol) => (rows ?? []).find(r => r.symbol === symbol) ?? null;
 const nameOf = (data, symbol) => data.tickers?.[symbol]?.name ?? symbol;
@@ -40,21 +44,22 @@ function quote(data, symbol) {
   return { price: day?.price ?? rowOf(data.trend, symbol)?.price ?? null, move: day?.move ?? null };
 }
 
+const bestTotal = row => row?.best?.total ?? null;
+
+/** The ranked rows by Best buys total, best first (rows without one last, in the server's order); the dip buys;
+    and the rest. Display order only: every total is the server's. */
 function groups(data) {
   const trend = data.trend ?? [];
   const ranked = trend.filter(r => r.status === 'ranked');
-  const deck = new Set(data.on_deck ?? []);
   return {
-    ranked,
-    picks: ranked.filter(r => r.passes_gate),
-    deck: (data.on_deck ?? []).map(s => rowOf(trend, s)).filter(Boolean),
+    best: sortRows(ranked, { col: 'best', dir: 'desc' }, bestTotal),
     dips: (data.dip_picks ?? []).map(s => rowOf(data.dip, s)).filter(Boolean),
-    rest: ranked.filter(r => !r.passes_gate && !deck.has(r.symbol)),
     unranked: trend.filter(r => r.status !== 'ranked'),
   };
 }
 
-const isMainPick = (data, symbol) => Boolean(rowOf(data.trend, symbol)?.passes_gate) || (data.on_deck ?? []).includes(symbol);
+const isMainPick = (data, symbol) => Boolean(rowOf(data.trend, symbol)?.passes_gate)
+  || (data.on_deck ?? []).includes(symbol) || (data.best_picks ?? []).includes(symbol);
 const isDip = (data, symbol) => (data.dip_picks ?? []).includes(symbol);
 
 /** "needs +3.5% to clear its 200-day ($326.79)", from the row's `need` (on-deck rows only). */
@@ -77,21 +82,24 @@ function listRow(data, row, group, rank, note = '') {
     score = scoreBar(row.score);
     tag = `<span class="tag dip">${esc(row.tag || 'against the trend')}</span>`;
   } else {
-    score = row.total != null ? scoreBar(row.total, !row.passes_gate) : '';
+    const best = bestTotal(row);
+    score = best != null ? scoreBar(best) : (row.status === 'ranked' ? '<span class="muted">n/a</span>' : '');
     tag = setupTag(symbol, data) || `<span class="muted">${esc(row.reason)}</span>`;
   }
-  const plan = group === DIP ? data.dip_plans?.[symbol] : data.trend_plans?.[symbol];
+  const plan = group === DIP ? data.dip_plans?.[symbol] : bestPlan(data, symbol).plan;
+  const trendRow = group === DIP ? rowOf(data.trend, symbol) : row;
   return `<div class="lrow t-cols${selected ? ' sel' : ''}" data-row="${esc(symbol)}" data-group="${group}" role="button" tabindex="0" aria-pressed="${selected}">`
     + `<span class="rank">${rank ?? ''}</span><span class="tk">${esc(symbol)}</span>`
     + `<span class="nmcell">${esc(ticker.name ?? symbol)}${ticker.tracks ? `, ${esc(ticker.tracks)}` : ''}</span>`
-    + `<span>${score}</span><span class="num">${money(price)}</span><span class="num">${changeTag(move)}</span><span class="setup">${tag}</span><span class="cplan c-only">${planLine(plan)}</span></div>`
+    + `<span>${score}</span><span class="num tscore">${ticks(trendRow?.total)}</span><span class="num">${money(price)}</span><span class="num">${changeTag(move)}</span><span class="setup">${tag}</span><span class="cplan c-only">${planLine(plan)}</span></div>`
     + (note ? `<div class="lnote">${esc(note)}</div>` : '');
 }
 
 /** A row's value in a sort column, as the payload gives it: a dip row's score is its dip score. */
 function sortValue(data, row, group, col) {
   if (col === 'ticker') return row.symbol;
-  if (col === 'score') return group === DIP ? row.score : row.total;
+  if (col === 'best') return group === DIP ? row.score : bestTotal(row);
+  if (col === 'trend') return (group === DIP ? rowOf(data.trend, row.symbol) : row)?.total ?? null;
   if (col === 'price') return quote(data, row.symbol).price;
   if (col === 'move') return quote(data, row.symbol).move;
   return group === DIP ? (row.tag || 'against the trend') : row.setup;  // setup
@@ -101,7 +109,8 @@ function renderList(data) {
   const g = groups(data);
   const query = searchFor('trend');
   const counts = { shown: 0, total: 0 };
-  const rank = row => g.ranked.indexOf(row) + 1 || null;
+  const rank = row => (bestTotal(row) != null ? g.best.indexOf(row) + 1 || null : null);
+  const deck = new Set(data.on_deck ?? []);
   // Each group keeps its place; the search and the sort apply to the rows inside it.
   const rowsOf = (rows, group, draw) => {
     counts.total += rows.length;
@@ -111,14 +120,11 @@ function renderList(data) {
   };
   const section = (title, count, rows) => `<div class="group">${esc(title)}<span>${esc(count)}</span></div>${rows}`;
   $('t-list').innerHTML = [
-    section('Picks: passing the 200-day filter', `${g.picks.length} of ${g.ranked.length}`,
-      rowsOf(g.picks, MAIN, r => listRow(data, r, MAIN, rank(r)))),
-    section('On deck: close to passing', g.deck.length,
-      rowsOf(g.deck, MAIN, r => listRow(data, r, MAIN, rank(r), needLine(r.need)))),
+    section('Best buys: trend, value, quality, analysts, resilience, news', `${g.best.length} ranked`,
+      rowsOf(g.best, MAIN, r => listRow(data, r, MAIN, rank(r), deck.has(r.symbol) ? needLine(r.need) : ''))),
     section('Dip buys: against the trend', g.dips.length,
       rowsOf(g.dips, DIP, r => listRow(data, r, DIP, null, r.reason))),
-    section('Downtrend or breaking down', g.rest.length, rowsOf(g.rest, MAIN, r => listRow(data, r, MAIN, rank(r)))),
-    section('Not ranked for trend', g.unranked.length, rowsOf(g.unranked, MAIN, r => listRow(data, r, MAIN, null))),
+    section('Not ranked', g.unranked.length, rowsOf(g.unranked, MAIN, r => listRow(data, r, MAIN, null))),
   ].join('');
   paintSort($('t-list').closest('section'), sort.sort);
   setFiltered('trend', counts.shown, counts.total);
@@ -140,10 +146,10 @@ function markSelected(reveal) {
   }
 }
 
-/** The first pick, else the first ranked name, else the first row. */
+/** The top Best buys name, else the first dip buy, else the first row. */
 function defaultSymbol(data) {
   const g = groups(data);
-  return (g.picks[0] ?? g.deck[0] ?? g.ranked[0] ?? g.dips[0] ?? (data.trend ?? [])[0])?.symbol ?? null;
+  return (g.best[0] ?? g.dips[0] ?? (data.trend ?? [])[0])?.symbol ?? null;
 }
 
 // --- the detail pane ----------------------------------------------------------------------
@@ -162,9 +168,14 @@ function paneHead(data, symbol, detail) {
     onDeck && row.need ? `<div class="kv">${esc(needLine(row.need))}</div>` : '',
     ...(row.flags ?? []).map(f => `<div class="flag">⚠ ${esc(f)}</div>`),
   ].join('');
-  const total = local.group === DIP
-    ? (dip?.score != null ? `<div class="total"><b>${ticks(dip.score)}</b><span>dip score</span></div>` : '')
-    : (row.total != null ? `<div class="total"><b>${ticks(row.total)}</b><span>trend score</span></div>` : '');
+  let total = '';
+  if (local.group === DIP) {
+    if (dip?.score != null) total = `<div class="total"><b>${ticks(dip.score)}</b><span>dip score</span></div>`;
+  } else if (row.status === 'ranked') {
+    const best = bestTotal(row);
+    total = `<div class="total minor"><b>${ticks(row.total)}</b><span>trend score</span></div>`
+      + `<div class="total"><b>${best == null ? 'n/a' : ticks(best)}</b><span>best buys</span></div>`;
+  }
   const name = detail?.name ?? nameOf(data, symbol);
   const remove = removeHtml(data, symbol, removal);
   return `<div class="phead"><span class="tk">${esc(symbol)}</span>
@@ -172,24 +183,56 @@ function paneHead(data, symbol, detail) {
     <div class="ptags"><div class="tagrow">${tags}</div>${notes}</div><div class="spacer"></div>${total}${remove.button}</div>${remove.strip}`;
 }
 
-function trendCards(data, symbol, b) {
-  const row = rowOf(data.trend, symbol) ?? {};
-  const top = (title, v) => `<div class="ctop"><h3>${esc(title)}</h3><b>${ticks(v)}</b><span class="muted">/ 100</span></div>`
-    + `<div class="meter"><span style="width:${Math.max(0, Math.min(100, v ?? 0)).toFixed(1)}%"></span></div>`;
+const pts = v => (v == null || !Number.isFinite(v) ? '—' : v.toFixed(1));
+const pctOf = v => `${Math.round((v ?? 0) * 100)}%`;
+const meter = v => `<div class="meter"><span style="width:${Math.max(0, Math.min(100, v ?? 0)).toFixed(1)}%"></span></div>`;
+
+/** The trend score's own breakdown, inside the Trend card: its formula, the four checks, and momentum, strength
+    and sentiment a line each. */
+function trendDetail(row, b) {
+  if (!b) return '';
   const checks = (b.checks ?? []).map(c => `<li><span class="${c.ok ? 'y' : 'n'}">${c.ok ? '✓' : '✗'}</span>`
     + `<span>${esc(c.label)}</span><span class="pts">${ticks(c.points)}/${ticks(c.of)}</span></li>`).join('');
   const m = b.momentum ?? {};
   const s = b.strength ?? {};
   const n = b.sentiment ?? {};
-  return `<div class="c-hide"><div class="sechead"><h3>Score breakdown</h3><span class="formula">Score = ${esc(b.formula)}</span></div>
-    <div class="cards four">
-      <div class="card">${top('Trend', row.trend)}<ul>${checks}</ul></div>
-      <div class="card">${top('Momentum', row.momentum)}<p>3-month return <b class="mono">${pct(m.ret_3m)}</b><br>6-month return <b class="mono">${pct(m.ret_6m)}</b><br>`
-    + `Rank <b class="mono">${esc(m.rank ?? '—')}</b> of ${esc(m.of ?? '—')} (1 is best)</p></div>
-      <div class="card">${top('Strength vs Nasdaq', row.strength ?? s.points)}<p>Its average return <b class="mono">${pct(s.stock)}</b><br>`
-    + `Nasdaq's <b class="mono">${pct(s.nasdaq)}</b><br>Gap <b class="mono">${pct(s.gap)}</b> · <b class="mono">${ticks(s.points)}</b> points</p></div>
-      <div class="card">${top('Sentiment', row.sentiment ?? n.points)}<p><b class="mono">${esc(n.count ?? 0)}</b> headlines in the last 72 hours read as <b>${esc(n.word ?? '—')}</b>.</p></div>
-    </div></div>`;
+  return `<div class="tdetail"><p class="formula">Trend score = ${esc(b.formula)}</p>`
+    + `<div class="tsub">Trend checks <b class="mono">${ticks(row.trend)}</b> / 100</div><ul>${checks}</ul>`
+    + `<p>Momentum <b class="mono">${ticks(row.momentum)}</b>: 3-mo <b class="mono">${pct(m.ret_3m)}</b>, 6-mo <b class="mono">${pct(m.ret_6m)}</b>, `
+    + `rank ${esc(m.rank ?? '—')} of ${esc(m.of ?? '—')}<br>`
+    + `Strength vs Nasdaq <b class="mono">${ticks(row.strength ?? s.points)}</b>: its ${pct(s.stock)} vs ${pct(s.nasdaq)}<br>`
+    + `Sentiment <b class="mono">${ticks(row.sentiment ?? n.points)}</b>: ${esc(n.count ?? 0)} headlines, ${esc(n.word ?? '—')}</p></div>`;
+}
+
+/** One Best buys component: its score bar, its weight (and its share here when others are missing), the points
+    it adds and its reasons; n/a says why. */
+function componentCard(c, extra = '') {
+  const na = c.score == null;
+  const share = c.share != null && Math.abs(c.share - c.weight) > 0.005 ? ` → ${pctOf(c.share)} here` : '';
+  const adds = c.points != null ? ` · <b>+${pts(c.points)}</b> pts` : '';
+  const top = `<div class="ctop"><h3>${esc(c.label)}</h3><b>${na ? 'n/a' : ticks(c.score)}</b>${na ? '' : '<span class="muted">/ 100</span>'}`
+    + `<span class="w">${pctOf(c.weight)} weight${share}${adds}</span></div>`;
+  const reasons = na
+    ? `<p class="muted">n/a — ${esc(c.na || 'no data')}</p>`
+    : `<ul class="reasons">${(c.reasons ?? []).map(r => `<li>${esc(r)}</li>`).join('')}</ul>`;
+  return `<div class="card bcard${na ? ' na' : ''}">${top}${na ? '' : meter(c.score)}${reasons}${extra}</div>`;
+}
+
+/** "Why it's ranked here": the Best buys total as a formula, a note on missing parts and a card per component,
+    the trend checks inside the Trend card. Compact keeps only the total and its top two reasons. */
+function bestBreakdown(data, symbol, d) {
+  const b = d.best_breakdown;
+  if (!b) return '';
+  const row = rowOf(data.trend, symbol) ?? d.trend ?? {};
+  const cards = (b.components ?? [])
+    .map(c => componentCard(c, c.key === 'trend' ? trendDetail(row, d.trend_breakdown) : '')).join('');
+  const total = b.total == null ? 'n/a' : ticks(b.total);
+  const why = b.total == null ? [b.note].filter(Boolean) : (b.top ?? []);
+  const summary = `<div class="bestsum c-only"><b>Best buys ${esc(total)}</b>${why.map(r => ` · ${esc(r)}`).join('')}</div>`;
+  const formula = b.formula ? `<span class="formula">Best buys = ${esc(b.formula)}</span>` : '';
+  const note = b.note ? `<p class="bnote">${esc(b.note)}</p>` : '';
+  return `${summary}<div class="c-hide"><div class="sechead"><h3>Why it's ranked here</h3>${formula}</div>${note}`
+    + `<div class="bcards">${cards}</div></div>`;
 }
 
 function dipBreakdown(b) {
@@ -234,8 +277,10 @@ function paneBody(data, symbol, d) {
     if (isMainPick(data, symbol)) body += planCard(d.trend_plan, 'Trend plan');
     body += dipBreakdown(d.dip_breakdown);
   } else {
-    body += d.trend_plan ? planCard(d.trend_plan) : notRanked(data, symbol);
-    if (d.trend_breakdown) body += trendCards(data, symbol, d.trend_breakdown);
+    body += bestBreakdown(data, symbol, d);
+    const applies = bestPlan({ trend_plans: { [symbol]: d.trend_plan }, dip_plans: { [symbol]: d.dip_plan }, dip_picks: data.dip_picks }, symbol);
+    if (applies.kind === 'dip') body += planCard(applies.plan, 'Dip plan');
+    else body += d.trend_plan ? planCard(d.trend_plan) : notRanked(data, symbol);
   }
   body += `<div class="split cs">${chart}${claudesCase(d.notes?.trend)}</div>`;
   body += headlines(data, symbol, d.headlines);

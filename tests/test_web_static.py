@@ -185,7 +185,7 @@ def test_header_has_one_search_box_and_a_filtered_count():
 def test_the_four_tables_have_sortable_headers_and_a_default_order_control():
     parsed = _sortable()
     assert parsed.keys["watch-table"] == ["ticker", "score", "price", "move"]
-    assert parsed.keys["trend-table"] == ["ticker", "score", "price", "move", "setup"]
+    assert parsed.keys["trend-table"] == ["ticker", "best", "trend", "price", "move", "setup"]
     assert parsed.keys["day-table"] == ["ticker", "move", "rvol", "range", "news", "score"]
     assert {"watch-table", "trend-table", "day-table"} <= parsed.resets
     accounts = _read(WEB / "js" / "accounts.js")
@@ -367,3 +367,38 @@ def test_auto_popover_chooses_the_research_model_and_shows_the_last_run():
     assert "saveSetting({ research_model:" in app
     assert "`<option value=\"${esc(m.id)}\">${esc(m.label)}</option>`" in app, "model labels are escaped"
     assert "Last run: ${parts.filter(Boolean).map(esc).join(' · ')}" in app, "the last run's text is escaped"
+
+
+# --- Best buys: the combined ranking ----------------------------------------------------------------------------
+
+
+def test_best_buys_replace_trend_picks_on_the_overview_and_head_the_trend_tab():
+    page = _read(WEB / "index.html")
+    assert "Trend picks" not in page and page.count('<h2 class="sec sec-trend">Best buys</h2>') == 2
+    overview = _read(WEB / "js" / "overview.js")
+    assert "data.best_picks" in overview and "bestPlan(data, symbol)" in overview
+    assert "esc(why)" in overview, "the reasons are escaped"
+
+
+def test_trend_tab_ranks_by_best_and_defaults_its_sort_to_it():
+    trend = _read(WEB / "js" / "trend.js")
+    assert "sorter('trend', { ticker: 'asc', best: 'desc', trend: 'desc'," in trend
+    assert "best: sortRows(ranked, { col: 'best', dir: 'desc' }, bestTotal)" in trend
+    assert "col === 'score'" not in trend, "an old saved 'score' sort no longer applies, so Best is the default"
+
+
+def test_why_its_ranked_here_escapes_every_reason_and_shows_na():
+    trend = _read(WEB / "js" / "trend.js")
+    assert "Why it's ranked here" in trend
+    assert "(c.reasons ?? []).map(r => `<li>${esc(r)}</li>`)" in trend
+    assert "n/a — ${esc(c.na || 'no data')}" in trend
+    assert "esc(c.label)" in trend and "esc(b.formula)" in trend and "esc(b.note)" in trend
+    assert "trendDetail(row, d.trend_breakdown)" in trend, "the trend checks sit inside the Trend card"
+    assert 'class="bestsum c-only"' in trend, "compact keeps the total and its top reasons"
+
+
+def test_best_buys_styles_keep_to_the_palette():
+    css = _read(WEB / "styles.css")
+    best = css[css.index("/* ---------- Best buys") : css.index("/* ---------- end Best buys")]
+    assert ".bcards" in best
+    assert re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(\s*\d", best) is None, "Best buys styles use tokens only"

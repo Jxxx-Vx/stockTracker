@@ -204,6 +204,15 @@ export function planLine(plan) {
   return `${html}</div>`;
 }
 
+/** The plan that applies to a ranked name, as the server made it: its trend plan (trend or on deck), or its dip
+    plan when it is a dip buy and the trend plan has no buy. `kind` says which. */
+export function bestPlan(data, symbol) {
+  const trend = data.trend_plans?.[symbol] ?? null;
+  const dip = (data.dip_picks ?? []).includes(symbol) ? data.dip_plans?.[symbol] ?? null : null;
+  if (dip && (!trend || trend.status === 'no_buy' || trend.status === 'no_plan')) return { plan: dip, kind: 'dip' };
+  return { plan: trend, kind: 'trend' };
+}
+
 const FOOTNOTE = 'Rule-based levels from price data, not a guarantee.';
 const PLAN_CARD_CLASSES = { ok: '', wait: 'wait', skip: 'skip', no_buy: 'none', no_plan: 'none' };
 const ENTRY_LABELS = { market: 'Buy up to', limit: 'Buy at', trigger: 'Buy above', close_above: 'Buy on a close above' };

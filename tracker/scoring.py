@@ -445,6 +445,17 @@ def _last_price(daily: pd.DataFrame, intraday: pd.DataFrame | None, now: datetim
     return None if closes.empty else float(closes.iloc[-1])
 
 
+def day_move(daily: pd.DataFrame | None, intraday: pd.DataFrame | None, session_date: date, now: datetime) -> float | None:
+    """The latest price against the last close before the session, as a day row's move; None without both."""
+    if daily is None:
+        return None
+    price = _last_price(daily, intraday, now)
+    closes = _completed(daily, session_date)["close"].dropna()
+    if price is None or closes.empty:
+        return None
+    return price / float(closes.iloc[-1]) - 1
+
+
 def _day_result(
     ticker: Ticker,
     daily: pd.DataFrame | None,

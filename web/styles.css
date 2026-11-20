@@ -213,11 +213,6 @@ h2.sec-accounts::before { background: linear-gradient(90deg, var(--acct-rules) 5
 .pick { display: grid; grid-template-columns: 1.5rem minmax(0, 1fr) 38%; column-gap: .7rem; padding: .55rem .9rem; align-items: center; }
 .pick + .pick { border-top: 1px solid var(--line); }
 .rank { font-size: 1rem; color: var(--ink-3); align-self: start; padding-top: .2rem; }
-.deckhead { padding: .35rem .9rem .15rem; font-size: .82rem; color: var(--ink-3); border-top: 1px solid var(--line); }
-.deck { display: grid; grid-template-columns: 3.4rem auto minmax(0, 1fr) auto; column-gap: .7rem; align-items: center; padding: .22rem .9rem; font-size: .9rem; }
-.deck:last-child { padding-bottom: .45rem; }
-.deck .tk { font-size: 1rem; }
-.deck .planline { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .9rem; }
 
 /* sparklines */
 .spark { position: relative; height: 3.7rem; min-width: 0; }
@@ -394,7 +389,8 @@ h2.sec-dip { --sc: var(--sec-dip); }
 .addmsg.warn { color: var(--yellow); }
 
 /* ---------- Trend and Day trade lists ---------- */
-.t-cols { grid-template-columns: 1.4rem minmax(4.8rem, 5.6rem) minmax(0, 1fr) 5.9rem 5.4rem 5.2rem minmax(0, 9.6rem); }
+.t-cols { grid-template-columns: 1.4rem minmax(4.8rem, 5.6rem) minmax(0, 1fr) 5.9rem 3rem 5.4rem 5.2rem minmax(0, 9.6rem); }
+.lrow .tscore { color: var(--ink-2); }
 .d-cols { grid-template-columns: 1.4rem minmax(4.8rem, 5.6rem) minmax(0, 1fr) 5.2rem 3.8rem 3.6rem 2.9rem 5.9rem minmax(0, 6.4rem); }
 .lrow .tk { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lrow .setup { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: .86rem; }
@@ -408,9 +404,24 @@ h2.sec-dip { --sc: var(--sec-dip); }
 .ptags .tagrow { display: flex; flex-wrap: wrap; gap: .3rem; }
 .ptags .kv, .ptags .flag { font-size: .84rem; }
 .why.warn { color: var(--yellow); border-left-color: var(--yellow); }
-.cards.four { grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, 1fr)); }
 .card .ctop { flex-wrap: wrap; column-gap: .45rem; }
-@media (max-width: 1600px) { .cards.four { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* ---------- Best buys: "Why it's ranked here", one card per component; the Trend card holds the trend checks */
+.bcards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .6rem; }
+@media (max-width: 1600px) { .bcards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.bcard .ctop .w { margin-left: auto; white-space: nowrap; }
+.bcard .ctop .w b { font-size: .8rem; color: var(--ink); }
+.card .reasons li { display: block; padding: .1rem 0; color: var(--ink); }
+.bcard.na { opacity: .62; }
+.bcard.na p { margin-top: .35rem; }
+.tdetail { margin-top: .45rem; padding-top: .4rem; border-top: 1px solid var(--line); }
+.tdetail .formula { font-size: .8rem; margin-bottom: .25rem; }
+.tdetail .tsub { font-size: .84rem; color: var(--ink-2); }
+.tdetail p { font-size: .84rem; margin-top: .25rem; }
+.bnote { font-size: .84rem; color: var(--ink-3); margin: -.15rem 0 .45rem; }
+.bestsum { font-size: .9rem; color: var(--ink-2); padding: .1rem 0 .2rem; }
+.bestsum b { color: var(--chrome); }
+.total.minor b { font-size: 1.1rem; color: var(--ink-2); }
+/* ---------- end Best buys */
 .gate-sum { margin-top: .2rem; color: var(--ink); }
 .dipchecks div { padding: .12rem 0; }
 .dipchecks b { color: var(--ink); font-weight: 600; }
@@ -642,7 +653,7 @@ body.compact .c-hide { display: none !important; }
 
 /* Overview: one line per pick, a short Coming up, the Big picture, today's account change, a ticker + today watchlist */
 body.compact #v-overview { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.15fr) minmax(0, .6fr); }
-body.compact #v-overview .legend, body.compact #v-overview .head > .sub, body.compact .deckhead, body.compact .deck { display: none; }
+body.compact #v-overview .legend, body.compact #v-overview .head > .sub { display: none; }
 .cline { display: grid; grid-template-columns: minmax(3.6rem, auto) minmax(0, 1fr) auto; column-gap: .7rem; align-items: baseline; padding: .5rem .9rem; }
 .cline + .cline { border-top: 1px solid var(--line); }
 .cline .tk { font-size: 1.05rem; }
@@ -667,7 +678,7 @@ body.compact .wrow { max-height: 2.6rem; }
 .cplan .planline { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: .86rem; }
 body.compact .t-cols { grid-template-columns: minmax(4rem, 5rem) minmax(0, 8.5rem) minmax(0, 1fr) 5.9rem; }
 body.compact .t-cols > :nth-child(1), body.compact .t-cols > :nth-child(3), body.compact .t-cols > :nth-child(5),
-body.compact .t-cols > :nth-child(6) { display: none; }
+body.compact .t-cols > :nth-child(6), body.compact .t-cols > :nth-child(7) { display: none; }
 body.compact .t-cols > :nth-child(4) { order: 1; }
 body.compact .d-cols { grid-template-columns: minmax(4rem, 5rem) minmax(0, 6.4rem) minmax(0, 1fr) 5.9rem; }
 body.compact .d-cols > :nth-child(1), body.compact .d-cols > :nth-child(3):not(.wide), body.compact .d-cols > :nth-child(n+4):nth-child(-n+7) { display: none; }

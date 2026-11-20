@@ -34,6 +34,7 @@ from tracker.config import (
     load_settings,
     paths,
 )
+from tracker.bestbuys import big_dollars, dollars, signed_pct
 from tracker.events import Event, earnings_events, load_events, merge_events, parse_events_toml, upcoming
 from tracker.market import ET, PT, is_trading_day
 from tracker.mood import NO_DATA_LINE
@@ -233,6 +234,43 @@ def _score_line(result: dict, score_field: str) -> str:
     return f"{line} | flags: {', '.join(flags)}" if flags else line
 
 
+BEST_HEADER = (
+    "Best buys scores (0-100, the combined ranking: trend 25%, value 25%, quality 15%, analysts 15%, "
+    "resilience vs the Nasdaq 10%, news 10%; reweighted over the parts with data), with each stock's fundamentals:"
+)
+
+
+def _fundamental_parts(f: dict) -> list[str]:
+    """A stock's fundamentals as short data phrases; missing ones are left out."""
+    shown = [
+        ("forward_pe", lambda v: f"fwd P/E {v:.1f}"),
+        ("trailing_pe", lambda v: f"trailing P/E {v:.1f}"),
+        ("peg", lambda v: f"PEG {v:.2f}"),
+        ("profit_margin", lambda v: f"margin {v * 100:.1f}%"),
+        ("free_cashflow", lambda v: f"FCF {big_dollars(v)}"),
+        ("debt_to_equity", lambda v: f"debt/equity {v:.0f}%"),
+        ("revenue_growth", lambda v: f"revenue growth {signed_pct(v)}"),
+        ("earnings_growth", lambda v: f"earnings growth {signed_pct(v)}"),
+        ("rec_mean", lambda v: f"analyst rating {v:.2f} (1 strong buy to 5 sell)"),
+        ("analyst_count", lambda v: f"{v:.0f} analysts"),
+        ("target_mean", lambda v: f"mean target {dollars(v)}"),
+    ]
+    return [show(f[key]) for key, show in shown if f.get(key) is not None]
+
+
+def _best_line(row: dict, fundamentals: dict) -> str:
+    """One ranked row's Best buys total, its components (n/a with why) and the stock's fundamentals."""
+    best = row["best"]
+    total = "n/a" if best.get("total") is None else f"{best['total']:.0f}"
+    parts = ", ".join(
+        f"{c['key']} {c['score']:.0f}" if c.get("score") is not None else f"{c['key']} n/a ({c.get('na')})"
+        for c in best.get("components", [])
+    )
+    line = f"- {row['symbol']}: best {total} | {parts}"
+    data = _fundamental_parts(fundamentals.get(row["symbol"]) or {})
+    return f"{line} | {', '.join(data)}" if data else line
+
+
 def _symbols(symbols: list[str] | None) -> str:
     return ", ".join(symbols or []) or "none"
 
@@ -259,6 +297,7 @@ def summarize_snapshot(meta: dict | None) -> str:
         (meta.get("mood") or {}).get("line") or NO_DATA_LINE,
         f"Market session: {meta.get('session')} (session date {meta.get('session_date')}); "
         f"prices fetched {meta.get('fetched_at')} UTC.",
+        f"Best buys (top by the combined score): {_symbols(meta.get('best_picks'))}",
         f"Trend picks: {_symbols(meta.get('trend_picks'))}",
         f"On deck (close to a trend buy): {_symbols(meta.get('on_deck'))}",
         f"In play today: {_symbols(meta.get('most_in_play'))}",
@@ -267,6 +306,9 @@ def summarize_snapshot(meta: dict | None) -> str:
         "",
         "Trend scores (0-100, for holding weeks to months), with each ranked ticker's setup:",
         *(_score_line(r, "total") for r in meta.get("trend", [])),
+        "",
+        BEST_HEADER,
+        *(_best_line(r, meta.get("fundamentals") or {}) for r in meta.get("trend", []) if r.get("best")),
         "",
         "Day-trade scores (0-100, today only):",
         *(_score_line(r, "score") for r in meta.get("day", [])),

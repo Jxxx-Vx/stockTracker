@@ -21,6 +21,24 @@ INTRADAY_SESSIONS = 10
 BAR_VOLUME = 5_000
 FAKE_NOW = datetime(2026, 11, 19, 5, 45, tzinfo=PT)
 FAKE_EARNINGS = {"UPCO": [date(2026, 11, 24)], "DOWNCO": [date(2027, 1, 28)], "NEWCO": [date(2027, 2, 4)]}
+# Fundamentals in the snapshot's keys: UPCO rich and loved, DOWNCO cheap with thin cover, NEWCO unprofitable.
+FAKE_FUNDAMENTALS = {
+    "UPCO": {
+        "forward_pe": 32.4, "trailing_pe": 41.0, "peg": 2.2, "profit_margin": 0.27, "free_cashflow": 9.5e9,
+        "debt_to_equity": 140.0, "revenue_growth": 0.08, "earnings_growth": 0.11, "rec_mean": 2.1,
+        "analyst_count": 38.0, "target_mean": 130.0,
+    },
+    "DOWNCO": {
+        "forward_pe": 11.8, "trailing_pe": 14.2, "peg": 0.9, "profit_margin": 0.12, "free_cashflow": 1.2e9,
+        "debt_to_equity": 45.0, "revenue_growth": 0.03, "earnings_growth": -0.05, "rec_mean": 1.8,
+        "analyst_count": 12.0, "target_mean": 95.0,
+    },
+    "NEWCO": {
+        "forward_pe": -20.0, "trailing_pe": None, "peg": None, "profit_margin": -0.15, "free_cashflow": -3.0e8,
+        "debt_to_equity": None, "revenue_growth": 0.4, "earnings_growth": None, "rec_mean": 2.5,
+        "analyst_count": 2.0, "target_mean": 90.0,
+    },
+}
 
 
 def _daily_closes(symbol: str, days: pd.DatetimeIndex) -> pd.Series | None:
@@ -119,6 +137,13 @@ def fake_earnings(symbol: str) -> list[date]:
     return list(FAKE_EARNINGS.get(symbol, []))
 
 
+def fake_fundamentals(symbol: str) -> dict:
+    """FAKE_FUNDAMENTALS' values for a symbol, else every field missing (as when Yahoo's lookup fails)."""
+    from tracker.fundamentals import empty
+
+    return empty() | FAKE_FUNDAMENTALS.get(symbol, {})
+
+
 DIPCO_TOML = """
 [[ticker]]
 symbol = "DIPCO"
@@ -142,4 +167,5 @@ def make_home_snapshot(home: Path, now: datetime) -> bool:
         download=partial(fake_download, today=now.astimezone(ET).date()),
         headlines_for=partial(fake_headlines, now=now),
         earnings_for=fake_earnings,
+        fundamentals_for=fake_fundamentals,
     )

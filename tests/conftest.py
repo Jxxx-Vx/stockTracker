@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from tracker import startup
+from tracker import fundamentals, startup
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -32,3 +32,9 @@ def no_launches(request, monkeypatch):
     yield calls
     if request.node.get_closest_marker("launches") is None:
         assert calls == [], f"the test started research or opened a browser: {calls}"
+
+
+@pytest.fixture(autouse=True)
+def no_fundamentals_lookups(monkeypatch):
+    """No test asks Yahoo for fundamentals: a snapshot built without `fundamentals_for` gets empty values."""
+    monkeypatch.setattr(fundamentals, "yf_fundamentals", lambda symbol: fundamentals.empty())

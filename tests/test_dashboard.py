@@ -20,14 +20,14 @@ from tracker.snapshot import write_fetch_status
 TICKERS = {"UPCO", "DOWNCO", "NEWCO", "LEVX"}
 DASHBOARD_KEYS = {
     "now", "fetched_at", "session", "session_date", "status_line", "banner",
-    "mood", "trend", "trend_picks", "on_deck", "day", "day_picks", "most_in_play", "day_badges",
+    "mood", "trend", "trend_picks", "best_picks", "on_deck", "day", "day_picks", "most_in_play", "day_badges",
     "trend_plans", "day_plans", "dip", "dip_picks", "dip_plans", "dip_panel", "errors",
     "tickers", "sparks", "events", "event_errors", "analysis", "research", "fetch", "accounts",
     "config_error", "accounts_error", "poll_seconds",
 }
 DETAIL_KEYS = {
     "symbol", "name", "kind", "tracks", "trend", "day", "trend_plan", "day_plan", "badge",
-    "daily", "intraday", "levels", "trend_breakdown", "day_breakdown", "headlines", "catalysts", "notes",
+    "daily", "intraday", "levels", "best_breakdown", "trend_breakdown", "day_breakdown", "headlines", "catalysts", "notes",
     "dip", "dip_plan", "dip_breakdown",
 }
 UPCO_NOTES = """## Big picture
@@ -215,6 +215,24 @@ def test_ticker_detail_for_a_ranked_stock(snap):
     assert detail["headlines"] and all("Upco" in h["title"] for h in detail["headlines"])
     assert detail["notes"] == {"trend": None, "day": None}
     strict(detail)
+
+
+def test_ticker_detail_best_breakdown(snap):
+    detail = ticker_detail("DOWNCO", FAKE_NOW)
+    best = detail["best_breakdown"]
+    assert best["total"] == detail["trend"]["best"]["total"] and best["note"] == ""
+    keys = [c["key"] for c in best["components"]]
+    assert keys == ["trend", "value", "quality", "analysts", "resilience", "news"]
+    value = best["components"][1]
+    assert value["weight"] == 0.25 and value["share"] == 0.25 and value["reasons"][0].startswith("Forward P/E 11.8")
+    assert best["formula"].startswith("0.25 × ") and best["formula"].endswith(f"= {round(best['total'])}")
+    assert len(best["top"]) == 2
+    payload = dashboard(FAKE_NOW)
+    assert set(payload["best_picks"]) == {"UPCO", "DOWNCO"}
+    assert all("best" in r for r in payload["trend"])
+    json.dumps(payload, allow_nan=False)
+    assert ticker_detail("LEVX", FAKE_NOW)["best_breakdown"] is None
+    assert ticker_detail("NEWCO", FAKE_NOW)["best_breakdown"] is None
 
 
 def test_ticker_detail_for_a_leveraged_fund(snap):

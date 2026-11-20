@@ -56,6 +56,16 @@ DIP_PICKS = 5; DIP_MA_DAYS = 20; DIP_LOW_DAYS = 10
 DIP_ENTRY_FACTOR = 1.001; DIP_STOP_ATR = 0.5; DIP_MIN_REWARD_RISK = 1.5; DIP_TIME_STOP_DAYS = 10
 DIP_RISK_FRACTION = 0.075   # the Rules account's dip buys: half the shared 15% (Task 20)
 
+# Best buys: one combined 0-100 ranking. Each component is 0-100; the total reweights over the ones with data.
+BEST_WEIGHTS = {"trend": 0.25, "value": 0.25, "quality": 0.15, "analysts": 0.15, "resilience": 0.10, "news": 0.10}
+BEST_MIN_COMPONENTS = 3; BEST_PICKS = 5
+VALUE_PARTS = {"pe": 0.5, "peg": 0.5}; PEG_BEST = 1.0; PEG_WORST = 3.0
+QUALITY_MARGIN_FULL = 0.25; QUALITY_DEBT_BEST = 50.0; QUALITY_DEBT_WORST = 200.0   # debt/equity as Yahoo gives it (%)
+ANALYST_PARTS = {"rating": 0.6, "upside": 0.4}; ANALYST_RATING_BEST = 1.0; ANALYST_RATING_WORST = 3.0
+ANALYST_UPSIDE_FULL = 0.30; ANALYST_MIN_COUNT = 3
+RESILIENCE_PARTS = {"today": 0.6, "month": 0.4}; RESILIENCE_TODAY_FULL = 0.03; RESILIENCE_MONTH_FULL = 0.15
+RET_1M_DAYS = 21
+
 # Full-day NYSE closures, checked against nyse.com/markets/hours-calendars.
 NYSE_HOLIDAYS: frozenset[date] = frozenset(
     date(year, month, day)
