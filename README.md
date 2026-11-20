@@ -139,6 +139,7 @@ Six tabs. Everything fits on one screen; long panels scroll inside themselves.
 ### Compact mode
 - Click **Compact** (top right) for the 5–10 second view:
   - picks as one line each (ticker, buy, stop, target, short reason)
+  - the dip buys, one line each, under the day-trade picks
   - the next two big events
   - Claude's take, the accounts and the watchlist stay as in the full view
   - news titles only

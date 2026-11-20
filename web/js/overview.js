@@ -19,6 +19,7 @@ import {
 const STALE_TAKE = 'This analysis is from yesterday. The numbers have moved since.';
 const NO_BEST_PICKS = 'No ranked stock has enough data for a Best buys score yet.';
 const NO_DAY_PICKS = 'No clean setups right now';
+const NO_DIPS = 'No dip buys: nothing on your list is oversold with a first bounce.';
 const QUIET_DAY = 'Nothing on your list is moving much today.';
 const TRACKS_HELP = 'Say what the fund tracks, such as 2× silver';
 const SYMBOL_HELP = 'Enter a ticker symbol, such as MU';
@@ -162,6 +163,21 @@ function renderDay(data) {
 }
 
 // --- dip buys -------------------------------------------------------------------------
+
+// --- dip buys (compact only; the full view lists them on the Trend tab) -------------------
+
+function dipLine(row) {
+  const summary = row.line ? {
+    line: row.line, status: row.status, for_next_session: row.for_next_session,
+    headline: row.status === 'ok' ? row.line.split(' · ')[0] : '',
+  } : null;
+  return compactLine(`${go('trend', row.symbol)} data-view="dip"`, row.symbol, summary, phrases(row.reason).slice(0, 2).join(' · '));
+}
+
+function renderDips(data) {
+  const rows = data.dip_panel ?? [];
+  $('o-dip').innerHTML = rows.length ? rows.map(dipLine).join('') : `<div class="empty">${esc(NO_DIPS)}</div>`;
+}
 
 // --- coming up ------------------------------------------------------------------------
 
@@ -360,6 +376,7 @@ function render(data) {
   renderDay(data);
   renderEvents(data);
   renderAccounts(data);
+  renderDips(data);
   renderTake(data);
   renderWatchlist(data);
   drawSparks(data);
