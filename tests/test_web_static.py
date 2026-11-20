@@ -620,3 +620,11 @@ def test_your_position_is_drawn_by_the_plan_card():
     assert "${mineBlock(plan.mine)}" in util
     assert "esc(mine.buy_line)" in util and "esc(mine.compact)" in util and "esc(l.label)" in util
     assert "esc(ex.line)" in util and "esc(mine.hint)" in util
+
+
+def test_the_page_has_its_own_icon():
+    assert '<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">' in _read(WEB / "index.html")
+    svg = _read(WEB / "favicon.svg")
+    assert svg.startswith('<svg xmlns="http://www.w3.org/2000/svg"') and "#c4a03c" in svg
+    import xml.dom.minidom
+    xml.dom.minidom.parseString(svg)  # well-formed: a "--" in a comment once broke it
