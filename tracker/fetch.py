@@ -50,6 +50,7 @@ Downloader = Callable[[list[str], str, str, bool], pd.DataFrame]  # (symbols, pe
 DAILY_COLUMNS = ["open", "high", "low", "close", "adj_close", "volume"]
 INTRADAY_COLUMNS = ["open", "high", "low", "close", "volume"]
 LOG_FILE = "fetch.log"
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 LOGGED_PACKAGES = ("tracker", "yfinance")
 _file_logging_active = False
 
@@ -357,7 +358,7 @@ def _logging_to_file():
     except OSError:
         yield
         return
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    handler.setFormatter(logging.Formatter(LOG_FORMAT))
     loggers = [logging.getLogger(name) for name in LOGGED_PACKAGES]
     previous_level = loggers[0].level
     loggers[0].setLevel(logging.INFO)
