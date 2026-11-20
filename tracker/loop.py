@@ -110,7 +110,9 @@ def cycle(
     """One cycle: refresh the data, fetching the held symbols too, then update both accounts. Never raises.
 
     When the accounts database can't be opened or read, the prices are still refreshed (without the held symbols)
-    and only the simulation is skipped. The cycle lock is held throughout. When another cycle holds it, `wait` says whether to wait for that one to
+    and only the simulation is skipped.
+
+    The cycle lock is held throughout. When another cycle holds it, `wait` says whether to wait for that one to
     finish and then run, or to return at once without running. `now` defaults to when the cycle starts; `force`
     skips the headline cache; `deps` go to `refresh`.
     Returns {"ran", "saved", "message"}, the message being "ok", why the accounts were left alone, or the error.
