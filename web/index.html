@@ -28,6 +28,16 @@
     <span class="search-count" id="search-count" role="status" hidden></span>
   </div>
   <button class="btn" type="button" id="compact" aria-pressed="false" title="Show only the crucial numbers on every tab">Compact</button>
+  <div class="autobox" id="autobox">
+    <button class="btn" type="button" id="auto" aria-haspopup="true" aria-expanded="false" aria-controls="auto-pop" title="Automatic research and price updates">Auto: On</button>
+    <div class="autopop" id="auto-pop" role="dialog" aria-label="Automatic updates" hidden>
+      <label class="aswitch"><input type="checkbox" role="switch" id="auto-research"><span class="sw-track" aria-hidden="true"></span><span class="sw-text">Auto research (6:10 AM + catch-up at login)</span></label>
+      <label class="aswitch"><input type="checkbox" role="switch" id="auto-refresh"><span class="sw-track" aria-hidden="true"></span><span class="sw-text">Auto price updates &amp; trading (every 5 min)<small>Off = the simulated accounts don’t trade.</small></span></label>
+      <label class="model"><span>Research model</span><select id="auto-model"></select></label>
+      <div class="lastrun" id="auto-lastrun"></div>
+      <div class="autoerr" id="auto-error" role="alert" hidden></div>
+    </div>
+  </div>
   <button class="btn primary" type="button" id="refresh-now">Refresh now</button>
 </header>
 <div class="moodbar" id="moodbar">

@@ -263,3 +263,41 @@ def test_start_runs_the_loop_in_a_daemon_thread(monkeypatch):
 
     assert thread.daemon is True
     assert len(started) == 1 and isinstance(started[0], threading.Event) and not started[0].is_set()
+
+
+def test_run_forever_skips_automatic_cycles_while_auto_refresh_is_off(home):
+    """The flag is read every tick: off, no cycle starts; back on, the next tick starts one."""
+    from tracker import settings
+
+    settings.save({"auto_refresh": False})
+    stop, calls, ticks = threading.Event(), [], []
+    times = iter([PRE_MARKET, PRE_MARKET + timedelta(minutes=5), PRE_MARKET + timedelta(minutes=6)])
+
+    def clock():
+        ticks.append(True)
+        if len(ticks) == 2:
+            settings.save({"auto_refresh": True})
+        return next(times)
+
+    def run(**kwargs):
+        calls.append(kwargs)
+        stop.set()
+        return {"ran": True, "saved": True, "message": "ok"}
+
+    worker = threading.Thread(target=run_forever, args=(stop,), kwargs={"clock": clock, "tick_seconds": 0, "run": run})
+    try:
+        worker.start()
+        worker.join(5)
+        assert not worker.is_alive()
+    finally:
+        stop.set()
+    assert len(ticks) == 2 and calls == [{"wait": False}], "the first tick skipped, the second ran"
+
+
+def test_a_manual_cycle_runs_with_auto_refresh_off(home):
+    from tracker import settings
+
+    settings.save({"auto_refresh": False})
+    seen = []
+    result = cycle(NOW, force=True, refresh=lambda **kwargs: seen.append("refresh") or False)
+    assert seen == ["refresh"] and result["ran"] is True

@@ -20,6 +20,7 @@ from sqlite3 import Connection
 import numpy as np
 
 from tracker import research
+from tracker import settings as user_settings  # the Auto switches; `settings` here is the watchlist
 from tracker.accounts import (
     ACCOUNTS,
     account_view,
@@ -154,8 +155,25 @@ def dashboard(now: datetime) -> dict:
         "config_error": config_error,
         "accounts_error": accounts_error,
         "poll_seconds": PAGE_POLL_SECONDS,
+        "settings": settings_payload(settings),
     }
     return _strict(payload)
+
+
+def settings_payload(settings: Settings | None = None) -> dict:
+    """The Auto switches, the research model in use (the chosen one, else watchlist.toml's) and the choices.
+    `settings` is the loaded watchlist when the caller has it; None reads it (an unreadable one means the first
+    model)."""
+    if settings is None:
+        settings, _ = _settings()
+    configured = settings.research_model if settings is not None else user_settings.MODEL_IDS[0]
+    chosen = user_settings.load()
+    return {
+        "auto_research": chosen["auto_research"],
+        "auto_refresh": chosen["auto_refresh"],
+        "research_model": chosen["research_model"] or configured,
+        "models": [{"id": model, "label": label} for model, label in user_settings.MODELS],
+    }
 
 
 def ticker_detail(symbol: str, now: datetime) -> dict | None:

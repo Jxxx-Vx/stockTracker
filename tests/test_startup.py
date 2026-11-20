@@ -170,3 +170,12 @@ def test_app_task_arguments_match():
     assert "'\"{0}\" server-console server.py' -f $Launcher" in text and "--no-browser" not in text
     assert "--no-loop" not in text
     assert "opens the page once it answers" in text
+
+
+def test_catch_up_is_skipped_when_auto_research_is_off(home):
+    from tracker import settings
+
+    settings.save({"auto_research": False})
+    assert catch_up(at(19, 9, 0)) == "skipped: auto research is off"
+    assert not (home / "data" / CATCH_UP_FILE).exists()
+    assert "catch-up research: skipped: auto research is off" in _server_log(home)

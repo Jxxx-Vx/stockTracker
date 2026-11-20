@@ -18,6 +18,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from tracker import fetch
+from tracker import settings as user_settings  # the page's switches and model; `settings` is the watchlist's
 from tracker.accounts import DB_FILE, STYLES, account_view, connect_readonly
 from tracker.config import (
     ACCOUNT_START_CASH,
@@ -752,7 +753,7 @@ def run_research(
         try:
             if unreadable is not None:
                 raise unreadable
-            status["model"] = model or settings.research_model
+            status["model"] = model or user_settings.research_model(settings.research_model)
             _write_status(p.data, status)
             status |= _research(p, settings, status, started, now, runner, claude_path, refresh, log)
         except Exception as exc:
@@ -791,11 +792,16 @@ def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Research the news, rewrite analysis.md and hand over the Claude account's orders."
     )
-    parser.add_argument("--model", help="run this once on another model, without changing watchlist.toml")
+    parser.add_argument("--model", help="run this once on another model, without changing the saved choice")
     parser.add_argument("--scheduled", action="store_true", help="the weekday morning task: skip market holidays")
     args = parser.parse_args(argv)
     if args.scheduled and not is_trading_day((now or datetime.now(PT)).astimezone(ET).date()):
         print("Not a trading day; skipping.")
+        return 0
+    if args.scheduled and not user_settings.load()["auto_research"]:
+        print("auto research is off; skipping.")
+        stamp = (now or datetime.now(PT)).astimezone(PT)
+        _append_log(paths().logs / f"research-{stamp:%Y%m%d-%H%M}.log", "skipped", "auto research is off")
         return 0
     status = run_research(model=args.model)
     print(f"{status['state']}: {status['message']}")

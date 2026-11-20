@@ -463,3 +463,83 @@ def test_demo_home_carries_hostile_text(tmp_path, monkeypatch):
 
     with pytest.raises(FileExistsError):  # never over a home that holds anything, such as the real one
         demo_home.build(tmp_path)
+
+
+# --- Auto switches: /api/settings -----------------------------------------------------------------------------
+
+
+def _flags(body):
+    return {key: body[key] for key in ("auto_research", "auto_refresh")}
+
+
+def test_settings_default_to_on_and_save_partially(home):
+    served = Served()
+    response = served.get("/api/settings")
+    assert response.status_code == 200 and _flags(strict(response)) == {"auto_research": True, "auto_refresh": True}
+    response = served.post("/api/settings", json={"auto_refresh": False})
+    assert response.status_code == 200 and _flags(strict(response)) == {"auto_research": True, "auto_refresh": False}
+    assert _flags(served.get("/api/settings").json) == {"auto_research": True, "auto_refresh": False}
+    response = served.post("/api/settings", json={"auto_research": False, "auto_refresh": True})
+    assert _flags(strict(response)) == {"auto_research": False, "auto_refresh": True}
+    saved = json.loads((home / "data" / "settings.json").read_text(encoding="utf-8"))
+    assert saved == {"auto_research": False, "auto_refresh": True}
+    assert served.cycles == [] and served.launches == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "", "true", "[]", "{}", '{"auto_research": 1}', '{"auto_refresh": "false"}', '{"auto_research": null}',
+        '{"other": true}', '{"auto_research": true, "extra": false}', "not json",
+    ],
+)
+def test_settings_input_is_validated(home, body):
+    served = Served()
+    response = served.post("/api/settings", data=body, content_type="application/json")
+    assert response.status_code == 400 and "error" in strict(response)
+    assert not (home / "data" / "settings.json").exists()
+
+
+def test_settings_go_through_the_security_checks(home):
+    served = Served()
+    body = {"auto_research": False}
+    response = served.post("/api/settings", headers={}, json=body)
+    assert response.status_code == 403 and strict(response) == {"error": server.HEADER_MISSING}
+    response = served.post("/api/settings", headers={**H, **EVIL}, json=body)
+    assert response.status_code == 403 and strict(response) == {"error": server.FOREIGN_ORIGIN}
+    response = served.post("/api/settings", base="http://evil.example:8501", json=body)
+    assert response.status_code == 403 and strict(response) == {"error": server.WRONG_HOST}
+    assert served.get("/api/settings", base="http://evil.example:8501").status_code == 403
+    assert not (home / "data" / "settings.json").exists()
+
+
+def test_dashboard_shows_the_switches_and_follows_a_change(home):
+    served = Served(clock=lambda: FAKE_NOW)
+    assert _flags(served.get("/api/dashboard").json["settings"]) == {"auto_research": True, "auto_refresh": True}
+    served.post("/api/settings", json={"auto_refresh": False})
+    assert _flags(served.get("/api/dashboard").json["settings"]) == {"auto_research": True, "auto_refresh": False}
+
+
+def test_refresh_now_still_runs_with_auto_refresh_off(home):
+    served = Served()
+    served.post("/api/settings", json={"auto_refresh": False})
+    assert served.post("/api/refresh").status_code == 200
+    assert served.cycles == [{"force": True, "wait": True}]
+
+
+def test_settings_carry_the_research_model(home):
+    served = Served()
+    assert served.get("/api/settings").json["research_model"] == load_settings().research_model
+    response = served.post("/api/settings", json={"research_model": "claude-haiku-5-5"})
+    assert response.status_code == 200 and strict(response)["research_model"] == "claude-haiku-5-5"
+    assert served.get("/api/settings").json["research_model"] == "claude-haiku-5-5"
+    models = served.get("/api/settings").json["models"]
+    assert [m["id"] for m in models] == ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
+
+
+@pytest.mark.parametrize("model", ["claude-fable-5", "gpt-4", "", 5, None, "claude-opus-5-5 --x"])
+def test_settings_reject_unknown_models(home, model):
+    served = Served()
+    response = served.post("/api/settings", json={"research_model": model})
+    assert response.status_code == 400 and "error" in strict(response)
+    assert not (home / "data" / "settings.json").exists()

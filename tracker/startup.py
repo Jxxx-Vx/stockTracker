@@ -1,7 +1,8 @@
 """What the server does once at start (addendum A20, "Catch-up at logon"), on a background thread:
 
 1. catch up the morning research: start a run if none has finished since the most recent weekday 6:10 AM PT,
-   at most once a day; the research lock keeps it from overlapping the 6:10 task;
+   at most once a day, unless auto research is off (data/settings.json); the research lock keeps it from
+   overlapping the 6:10 task;
 2. open the page in the default browser once the server answers.
 
 Neither ever stops the server: every outcome, failures included, is logged to logs/server.log.
@@ -17,7 +18,7 @@ from collections.abc import Callable
 from datetime import date, datetime
 from pathlib import Path
 
-from tracker import loop, research
+from tracker import loop, research, settings
 from tracker.config import BROWSER_WAIT_SECONDS, RESEARCH_SCHEDULE_PT, SERVER_HOST, SERVER_PORT, paths
 from tracker.market import PT, format_pt_time, is_trading_day, previous_trading_day
 from tracker.snapshot import atomic_write_text
@@ -74,6 +75,11 @@ def catch_up(now: datetime | None = None) -> str:
     try:
         now = now or datetime.now(PT)
         data = paths().data
+        if not settings.load()["auto_research"]:
+            result = "skipped: auto research is off"
+            with loop.server_logging():
+                log.info("catch-up research: %s", result)
+            return result
         finished = research.read_status(data)["finished_at"]
         due, reason = research_due(
             now,

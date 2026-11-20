@@ -322,3 +322,48 @@ def test_noise_patterns_live_in_one_constant():
     assert group.count("export const NOISE_PATTERNS = [") == 1
     assert "NOISE_PATTERNS" not in _read(WEB / "js" / "news.js"), "news.js asks isNoise via newsgroup.js"
     assert "Fund holdings filings" in _read(WEB / "js" / "news.js")
+
+
+# --- Auto switches: a header button with a popover of two switches --------------------------------------------
+
+
+def test_header_has_the_auto_button_next_to_compact():
+    page = _read(WEB / "index.html")
+    header = page[page.index("<header>") : page.index("</header>")]
+    button = re.search(r'<button[^>]*id="auto"[^>]*>Auto: On</button>', header)
+    assert button and 'aria-haspopup="true"' in button.group() and 'aria-expanded="false"' in button.group()
+    assert header.index('id="compact"') < header.index('id="auto"') < header.index('id="refresh-now"')
+    pop = re.search(r'<div[^>]*id="auto-pop"[^>]*>', header)
+    assert pop and " hidden" in pop.group(), "the popover starts closed"
+    body = header[pop.start() :]
+    assert 'id="auto-research"' in body and 'id="auto-refresh"' in body
+    assert "Auto research (6:10 AM + catch-up at login)" in body
+    assert "Auto price updates &amp; trading (every 5 min)" in body
+    assert "Off = the simulated accounts don’t trade." in body
+
+
+def test_auto_button_talks_to_the_settings_api_and_closes_on_esc_or_outside_click():
+    app = _read(WEB / "app.js")
+    assert "api('/api/settings', { method: 'POST', body:" in app, "changes go through api(), which adds the header"
+    assert "fetch(" not in app
+    for label in ("'Auto: On'", "'Auto: Off'", "'Auto: Partly'"):
+        assert label in app, label
+    assert "Auto updates off" in app
+    assert "closeAutoPop(" in app
+    assert "!$('autobox').contains(event.target)" in app, "a click outside closes the popover"
+
+
+def test_auto_styles_keep_to_the_palette():
+    css = _read(WEB / "styles.css")
+    auto = css[css.index("/* ---------- Auto switches") : css.index("/* ---------- end Auto switches")]
+    assert re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(\s*\d", auto) is None, "auto styles use tokens only"
+
+
+def test_auto_popover_chooses_the_research_model_and_shows_the_last_run():
+    page = _read(WEB / "index.html")
+    pop = page[page.index('id="auto-pop"') : page.index("</header>")]
+    assert "Research model" in pop and '<select id="auto-model">' in pop and 'id="auto-lastrun"' in pop
+    app = _read(WEB / "app.js")
+    assert "saveSetting({ research_model:" in app
+    assert "`<option value=\"${esc(m.id)}\">${esc(m.label)}</option>`" in app, "model labels are escaped"
+    assert "Last run: ${parts.filter(Boolean).map(esc).join(' · ')}" in app, "the last run's text is escaped"

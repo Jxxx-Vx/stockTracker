@@ -1293,3 +1293,53 @@ def test_launch_background_starts_detached_module(home, monkeypatch):
     assert "--scheduled" not in plain + override
     assert kwargs["cwd"] == home
     assert kwargs["creationflags"] == research.CREATE_NO_WINDOW | research.DETACHED_PROCESS
+
+
+def test_scheduled_run_skips_when_auto_research_is_off(home, monkeypatch, capsys):
+    from tracker import settings
+
+    settings.save({"auto_research": False})
+    calls = []
+    monkeypatch.setattr(research, "run_research", lambda **kwargs: calls.append(kwargs))
+
+    assert main(["--scheduled"], now=datetime(2026, 11, 27, 6, 10, tzinfo=PT)) == 0  # a trading day
+
+    assert calls == [] and capsys.readouterr().out == "auto research is off; skipping.\n"
+    logged = "".join(log.read_text(encoding="utf-8") for log in (home / "logs").glob("*.log"))
+    assert "auto research is off" in logged
+
+
+def test_a_manual_run_still_works_with_auto_research_off(home, monkeypatch):
+    from tracker import settings
+
+    settings.save({"auto_research": False})
+    calls = []
+
+    def fake_run(settings=None, **kwargs):
+        calls.append(kwargs)
+        return {"state": "done", "message": "analysis updated"}
+
+    monkeypatch.setattr(research, "run_research", fake_run)
+
+    assert main([], now=datetime(2026, 11, 27, 6, 10, tzinfo=PT)) == 0
+    assert calls == [{"model": None}]
+
+
+def test_the_model_setting_is_used_for_every_run(home):
+    from tracker import settings
+
+    settings.save({"research_model": "claude-sonnet-5-5"})
+    fake_ok = writing_runner(GOOD)
+    st = run_research(runner=fake_ok, claude_path="claude", now=now)
+    cmd = fake_ok.calls[0]["cmd"]
+    assert cmd[cmd.index("--model") + 1] == "claude-sonnet-5-5" and st["model"] == "claude-sonnet-5-5"
+
+
+def test_an_explicit_model_beats_the_setting(home):
+    from tracker import settings
+
+    settings.save({"research_model": "claude-haiku-5-5"})
+    fake_ok = writing_runner(GOOD)
+    st = run_research(model=OTHER_MODEL, runner=fake_ok, claude_path="claude", now=now)
+    cmd = fake_ok.calls[0]["cmd"]
+    assert cmd[cmd.index("--model") + 1] == OTHER_MODEL and st["model"] == OTHER_MODEL

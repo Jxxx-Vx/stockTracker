@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timezone
 
-from tracker import accounts, fetch
+from tracker import accounts, fetch, settings
 from tracker import simulate as simulation  # `simulate` is cycle's parameter, so the module goes by another name
 from tracker.config import PRICE_REFRESH_SECONDS, paths
 from tracker.market import session_at
@@ -186,14 +186,15 @@ def run_forever(
 ) -> None:
     """Every `tick_seconds` until `stop` is set, start a cycle if one is due.
 
-    Outside the sessions that only checks whether one has started. A cycle already running (a "Refresh now")
+    Outside the sessions that only checks whether one has started. While auto refresh is off (data/settings.json,
+    read every tick) no cycle starts here; "Refresh now" still runs one. A cycle already running (a "Refresh now")
     makes this one skip rather than wait. Anything `run` raises is logged, and the next cycle tries again.
     """
     last_started = None
     while not stop.is_set():
         try:
             now = clock()
-            if is_due(now, last_started):
+            if settings.load()["auto_refresh"] and is_due(now, last_started):
                 last_started = now
                 run(wait=False)
         except Exception:

@@ -7,9 +7,13 @@
    and each tab's compact-only blocks show a one-line summary from the same payload. It is saved in the browser
    (through tables.js) and outlives every refresh.
 
+   Auto (the header button) opens a popover with the server's switches, saved in data/settings.json through
+   /api/settings: auto research (6:10 AM and the catch-up at login), auto price updates (the 5-minute loop, and
+   so the simulated trading) and the research model. Esc or a click outside closes it.
+
    Every number and sentence shown comes from the server's payload; this file only places it. */
 
-import { api, esc } from './js/util.js';
+import { api, duration, esc, money } from './js/util.js';
 import { clearCharts } from './js/charts.js';
 import { readFlag, writeFlag } from './js/tables.js';
 import accounts from './js/accounts.js';
@@ -190,8 +194,10 @@ function renderHeader() {
   const [first, ...rest] = (data.status_line ?? '').split(' · ');
   const asOf = first.match(/^(Data as of )(.+)$/);
   const lead = asOf ? `${esc(asOf[1])}<b>${esc(asOf[2])}</b>` : esc(first);
-  $('status').innerHTML = [lead, ...rest.map(esc)].join('<span class="sep"> · </span>');
+  const autoOff = data.settings?.auto_refresh === false ? ['<span class="autooff">Auto updates off</span>'] : [];
+  $('status').innerHTML = [lead, ...autoOff, ...rest.map(esc)].join('<span class="sep"> · </span>');
   renderMood(data.mood);
+  renderAuto();
   renderBanner();
 }
 
@@ -249,6 +255,68 @@ function setCompact(on, save = true) {
   if (state.data) renderTab(state.tab);
 }
 
+// --- Auto: the server's automatic research and price updates, and the research model ---------------------------
+
+/** The button's label, the popover's switches and model choice, and the last run's model, time and cost, from
+    the payload's `settings` and `research`. */
+function renderAuto() {
+  const settings = state.data?.settings;
+  if (!settings) return;
+  const on = [settings.auto_research, settings.auto_refresh].filter(Boolean).length;
+  const button = $('auto');
+  button.textContent = on === 2 ? 'Auto: On' : on === 0 ? 'Auto: Off' : 'Auto: Partly';
+  button.classList.toggle('off', on < 2);
+  $('auto-research').checked = settings.auto_research;
+  $('auto-refresh').checked = settings.auto_refresh;
+  const select = $('auto-model');
+  const models = settings.models ?? [];
+  // watchlist.toml may name a model off the list; it shows as itself until another is chosen
+  const listed = models.some(m => m.id === settings.research_model);
+  const options = (listed ? '' : `<option value="${esc(settings.research_model)}">${esc(settings.research_model)}</option>`) + models.map(m => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join('');
+  if (select.dataset.options !== options) {
+    select.innerHTML = options;
+    select.dataset.options = options;
+  }
+  select.value = settings.research_model;
+  $('auto-lastrun').innerHTML = lastRun(state.data.research, models);
+}
+
+/** "Last run: Opus 5.5 · 11 min · $3.03" from the research status, or '' before any run has finished. */
+function lastRun(research, models) {
+  if (!research?.finished_at) return '';
+  const known = models.find(m => m.id === research.model);
+  const name = known ? known.label.split(' (')[0] : research.model;
+  const parts = [name, duration(research.duration_seconds), research.cost_usd == null ? '' : money(research.cost_usd)];
+  return `Last run: ${parts.filter(Boolean).map(esc).join(' · ')}`;
+}
+
+function openAutoPop() {
+  $('auto-pop').hidden = false;
+  $('auto').setAttribute('aria-expanded', 'true');
+}
+
+function closeAutoPop() {
+  if ($('auto-pop').hidden) return false;
+  $('auto-pop').hidden = true;
+  $('auto').setAttribute('aria-expanded', 'false');
+  return true;
+}
+
+/** Saves one change; the answer (every setting) redraws the header. A refusal shows in the popover and the
+    switches go back to the saved state. */
+async function saveSetting(change) {
+  const error = $('auto-error');
+  error.hidden = true;
+  try {
+    const saved = await api('/api/settings', { method: 'POST', body: change });
+    if (state.data) state.data.settings = saved;
+  } catch (failure) {
+    error.textContent = `Could not save: ${failure.message}`;
+    error.hidden = false;
+  }
+  if (state.data) renderHeader();
+}
+
 // --- wiring ---------------------------------------------------------------------------
 
 function wire() {
@@ -258,10 +326,25 @@ function wire() {
   });
   $('refresh-now').addEventListener('click', event => refreshNow(event.currentTarget));
   $('compact').addEventListener('click', () => setCompact(!document.body.classList.contains('compact')));
+  $('auto').addEventListener('click', () => {
+    if (!closeAutoPop()) openAutoPop();
+  });
+  $('auto-research').addEventListener('change', event => saveSetting({ auto_research: event.currentTarget.checked }));
+  $('auto-refresh').addEventListener('change', event => saveSetting({ auto_refresh: event.currentTarget.checked }));
+  $('auto-model').addEventListener('change', event => saveSetting({ research_model: event.currentTarget.value }));
+  // A click outside the Auto button and its popover closes the popover.
+  document.addEventListener('click', event => {
+    if (!$('autobox').contains(event.target)) closeAutoPop();
+  });
   $('search').addEventListener('input', event => applySearch(event.currentTarget.value));
   // Esc clears the search: in the box, or anywhere but another form field (the add-ticker form keeps its own).
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape') return;
+    if (closeAutoPop()) {
+      event.preventDefault();
+      $('auto').focus();
+      return;
+    }
     const inBox = event.target === $('search');
     if (!inBox && event.target.closest?.('input, select, textarea')) return;
     if (clearSearch() || inBox) event.preventDefault();

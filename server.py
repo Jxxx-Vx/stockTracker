@@ -30,7 +30,7 @@ from flask import Flask, Response, request
 from werkzeug.exceptions import HTTPException
 
 import tracker.dashboard as payloads
-from tracker import accounts, loop, research, startup, watchlist_edit
+from tracker import accounts, loop, research, settings, startup, watchlist_edit
 from tracker.config import REQUEST_HEADER, SERVER_HOST, SERVER_PORT, Paths, paths
 from tracker.snapshot import FETCH_STATUS_FILE, SNAPSHOT_FILE
 
@@ -60,6 +60,7 @@ DASHBOARD_DATA_FILES = (
     accounts.DB_FILE,
     f"{accounts.DB_FILE}-wal",
     research.EVENTS_FILE,
+    settings.SETTINGS_FILE,
 )
 
 _SYMBOL = re.compile(watchlist_edit.SYMBOL_PATTERN)
@@ -209,6 +210,21 @@ def create_app(
     def research_status():
         data = paths().data
         return _json(research.read_status(data) | {"is_running": research.is_running(data, clock())})
+
+    @app.get("/api/settings")
+    def get_settings():
+        return _json(payloads.settings_payload())
+
+    @app.post("/api/settings")
+    def change_settings():
+        body = request.get_json(silent=True)
+        problem = settings.validate(body)
+        if problem is not None:
+            return _error(problem, 400)
+        settings.save(body)
+        with loop.server_logging():
+            log.info("settings changed: %s", _dumps(body))
+        return _json(payloads.settings_payload())
 
     @app.post("/api/watchlist")
     def add_ticker():
