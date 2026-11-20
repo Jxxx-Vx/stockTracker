@@ -1,0 +1,869 @@
+"""The simulated accounts (addendum A11): the SQLite store, position sizing, fill rules and decision logs.
+
+The server's market loop is the only writer of data/accounts.db; everything else opens it with
+`connect_readonly`. The database runs in WAL mode, so starting over means deleting accounts.db together with
+its accounts.db-wal and accounts.db-shm files.
+
+A decision log is a JSON list of {"step", "title", "at", "lines"}, appended when something happens and never
+rebuilt. Steps follow A11: 1 why this trade, 2 why this price, 3 why this many shares, 4 stops and targets,
+5 why it closed, 6 never filled or rejected.
+"""
+
+import json
+import math
+import sqlite3
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from statistics import fmean
+from typing import Literal
+
+from tracker.config import (
+    ACCOUNT_POSITION_CAP,
+    ACCOUNT_REJECTED_SHOWN,
+    ACCOUNT_RISK_FRACTION,
+    ACCOUNT_START_CASH,
+    EQUITY_GAP_MINUTES,
+    MARKET_BENCHMARK,
+    MAX_DAY_POSITIONS,
+    MAX_OPEN_POSITIONS,
+    SLIPPAGE,
+    paths,
+)
+from tracker.market import ET, format_pt_time, is_regular_time, is_trading_day, regular_minutes_between
+from tracker.plans import money
+
+ACCOUNTS = ("rules", "claude")
+DB_FILE = "accounts.db"
+LABELS = {"rules": "Rules", "claude": "Claude"}
+SIDES = ("buy", "sell")
+STYLES = ("day", "trend")
+ORDER_TYPES = ("market", "limit", "trigger", "close_above")
+EXPIRES = ("today", "gtc")
+ORDER_STATUSES = ("open", "armed", "filled", "expired", "cancelled", "rejected")
+LIVE_STATUSES = ("open", "armed")
+NOT_FILLED_STATUSES = ("rejected", "expired", "cancelled")
+EXIT_REASONS = ("stop", "target", "end of day", "end of day (late)", "trend stop", "sell order")
+STEP_TITLES = {
+    1: "Why this trade",
+    2: "Why this price",
+    3: "Why this many shares",
+    4: "Stops and targets",
+    5: "Why it closed",
+    6: "Never filled or rejected",
+}
+_NOT_FILLED_TITLES = {"rejected": "Rejected", "expired": "Expired", "cancelled": "Cancelled"}
+_BINDING_WORDS = {"risk": "the risk budget", "position cap": "the position cap", "cash": "available cash"}
+_MINUS = "−"  # the minus sign shown to the user
+_EPS = 1e-9  # float tolerance when a share count divides out exactly
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS accounts (
+    name TEXT PRIMARY KEY,
+    cash REAL NOT NULL,
+    started_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS orders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    side TEXT NOT NULL,
+    style TEXT NOT NULL DEFAULT '',
+    type TEXT NOT NULL DEFAULT '',
+    price REAL,
+    stop REAL,
+    target REAL,
+    cap REAL,                                -- a buy-now market order's most it pays (the plan's cap)
+    expires TEXT NOT NULL DEFAULT '',
+    session_date TEXT,
+    status TEXT NOT NULL,
+    status_reason TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    closed_at TEXT,
+    position_id INTEGER,
+    where_lines TEXT NOT NULL DEFAULT '[]',  -- where the level came from, written into step 2 at the fill
+    log TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS orders_by_status ON orders (status, account);
+CREATE TABLE IF NOT EXISTS positions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    style TEXT NOT NULL,
+    shares INTEGER NOT NULL,
+    entry_price REAL NOT NULL,
+    entry_at TEXT NOT NULL,
+    entry_bar_ts TEXT,
+    stop REAL NOT NULL,
+    initial_stop REAL NOT NULL,
+    target REAL,
+    status TEXT NOT NULL,
+    exit_price REAL,
+    exit_at TEXT,
+    exit_reason TEXT,
+    pnl REAL,
+    entry_reason TEXT NOT NULL DEFAULT '',
+    order_id INTEGER,
+    log TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS positions_by_status ON positions (status, account);
+CREATE TABLE IF NOT EXISTS equity (
+    account TEXT NOT NULL,
+    ts TEXT NOT NULL,
+    equity REAL NOT NULL,
+    cash REAL NOT NULL,
+    qqq REAL
+);
+CREATE INDEX IF NOT EXISTS equity_by_time ON equity (ts);
+CREATE TABLE IF NOT EXISTS notes (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+"""
+
+
+@dataclass(frozen=True)
+class Bar:
+    ts: datetime
+    open: float
+    high: float
+    low: float
+    close: float
+
+
+@dataclass(frozen=True)
+class Sizing:
+    shares: int
+    binding: Literal["risk", "position cap", "cash"]
+    equity: float
+    cash: float
+    risk_budget: float
+    risk_per_share: float
+    risk_shares: int
+    cap_shares: int
+    cash_shares: int
+    dollars_at_risk: float
+    pct_at_risk: float
+
+
+# --- Small helpers ----------------------------------------------------------------
+
+
+def _require(ok: bool, message: str) -> None:
+    if not ok:
+        raise ValueError(message)
+
+
+def _iso(moment: datetime) -> str:
+    """An aware time as stored: ISO 8601 in ET, to the second."""
+    _require(moment.tzinfo is not None, "times must be timezone-aware")
+    return moment.astimezone(ET).isoformat(timespec="seconds")
+
+
+def _number(value) -> float | None:
+    """A finite number above 0 as a float, else None (strings, bools, NaN and negatives are not prices)."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value) if math.isfinite(value) and value > 0 else None
+
+
+def _shares(count: int) -> str:
+    return f"{count:,} share" if count == 1 else f"{count:,} shares"
+
+
+def _signed(value: float, text: str) -> str:
+    """`text` (already unsigned) with + or the minus sign shown to the user."""
+    return f"{_MINUS if value < 0 else '+'}{text}"
+
+
+def _held(delta: timedelta) -> str:
+    minutes = max(int(delta.total_seconds() // 60), 0)
+    days, minutes = divmod(minutes, 24 * 60)
+    hours, minutes = divmod(minutes, 60)
+    if days:
+        return f"held {days}d {hours}h"
+    return f"held {hours}h {minutes}m" if hours else f"held {minutes}m"
+
+
+def _bar_line(bar: Bar) -> str:
+    return f"bar {format_pt_time(bar.ts)} PT, close {money(bar.close)}"
+
+
+def _entry(step: int, lines: Iterable[str], now: datetime, title: str | None = None) -> dict:
+    """One decision-log step."""
+    return {"step": step, "title": title or STEP_TITLES[step], "at": _iso(now), "lines": list(lines)}
+
+
+def _append(conn: sqlite3.Connection, table: str, row_id: int, entries: list[dict]) -> None:
+    """Add steps to the end of a row's decision log."""
+    row = conn.execute(f"SELECT log FROM {table} WHERE id = ?", (row_id,)).fetchone()
+    if row is None:
+        raise KeyError(f"no {table} row {row_id}")
+    log = json.loads(row["log"]) + entries
+    conn.execute(f"UPDATE {table} SET log = ? WHERE id = ?", (json.dumps(log, ensure_ascii=False), row_id))
+
+
+def _dict(row: sqlite3.Row) -> dict:
+    """A row as a dict, with its JSON columns parsed."""
+    out = dict(row)
+    for key in ("log", "where_lines"):
+        if key in out:
+            out[key] = json.loads(out[key])
+    return out
+
+
+# --- Store ------------------------------------------------------------------------
+
+
+def _db_path(path: Path | None) -> Path:
+    return Path(path) if path is not None else paths().data / DB_FILE
+
+
+def connect(path: Path | None = None) -> sqlite3.Connection:
+    """The writer's (the loop's) connection: creates the file and tables if needed, in WAL mode; rows are Rows."""
+    conn = sqlite3.connect(_db_path(path))
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.executescript(SCHEMA)
+    except Exception:
+        conn.close()
+        raise
+    return conn
+
+
+def connect_readonly(path: Path | None = None) -> sqlite3.Connection | None:
+    """A read-only connection for everything but the loop; None when the database doesn't exist yet."""
+    path = _db_path(path)
+    if not path.exists():
+        return None
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _account(conn: sqlite3.Connection, account: str) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM accounts WHERE name = ?", (account,)).fetchone()
+
+
+def _cash(conn: sqlite3.Connection, account: str) -> float:
+    row = _account(conn, account)
+    if row is None:
+        raise KeyError(f"the {account} account has not started")
+    return row["cash"]
+
+
+def _add_cash(conn: sqlite3.Connection, account: str, amount: float) -> None:
+    conn.execute("UPDATE accounts SET cash = ? WHERE name = ?", (round(_cash(conn, account) + amount, 2), account))
+
+
+def ensure_started(conn: sqlite3.Connection, now: datetime) -> bool:
+    """Create both accounts with ACCOUNT_START_CASH on a trading day; True once they exist."""
+    count = conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0]
+    if count >= len(ACCOUNTS):
+        return True
+    if not is_trading_day(now.astimezone(ET).date()):
+        return False
+    with conn:
+        conn.executemany(
+            "INSERT OR IGNORE INTO accounts (name, cash, started_at) VALUES (?, ?, ?)",
+            [(name, ACCOUNT_START_CASH, _iso(now)) for name in ACCOUNTS],
+        )
+    return True
+
+
+def started_on(conn: sqlite3.Connection) -> date | None:
+    """The ET date the accounts started, or None before they exist."""
+    value = conn.execute("SELECT MIN(started_at) FROM accounts").fetchone()[0]
+    return None if value is None else datetime.fromisoformat(value).astimezone(ET).date()
+
+
+def get_note(conn: sqlite3.Connection, key: str) -> str | None:
+    row = conn.execute("SELECT value FROM notes WHERE key = ?", (key,)).fetchone()
+    return None if row is None else row["value"]
+
+
+def set_note(conn: sqlite3.Connection, key: str, value: str) -> None:
+    with conn:
+        conn.execute(
+            "INSERT INTO notes (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+
+
+# --- Sizing -----------------------------------------------------------------------
+
+
+def _whole(amount: float, per_share: float) -> int:
+    """Whole shares `amount` buys at `per_share`; 0 unless both are positive and finite."""
+    if not (math.isfinite(amount) and math.isfinite(per_share) and amount > 0 and per_share > 0):
+        return 0
+    return math.floor(amount / per_share + _EPS)
+
+
+def size_position(equity: float, cash: float, entry: float, stop: float) -> Sizing:
+    """A11's sizing: the fewest shares allowed by the risk budget, the position cap and the cash.
+
+    On a tie the binding limit is cash, then the position cap, then risk.
+    """
+    risk_budget = ACCOUNT_RISK_FRACTION * equity
+    risk_per_share = entry - stop
+    limits = {
+        "cash": _whole(cash, entry),
+        "position cap": _whole(ACCOUNT_POSITION_CAP * equity, entry),
+        "risk": _whole(risk_budget, risk_per_share),
+    }
+    binding = min(limits, key=limits.get)  # the first of equal limits wins: cash, then the cap, then risk
+    shares = limits[binding]
+    dollars_at_risk = shares * risk_per_share if shares else 0.0
+    return Sizing(
+        shares=shares,
+        binding=binding,
+        equity=equity,
+        cash=cash,
+        risk_budget=risk_budget,
+        risk_per_share=risk_per_share,
+        risk_shares=limits["risk"],
+        cap_shares=limits["position cap"],
+        cash_shares=limits["cash"],
+        dollars_at_risk=dollars_at_risk,
+        pct_at_risk=dollars_at_risk / equity if equity > 0 else 0.0,
+    )
+
+
+def sizing_lines(s: Sizing, entry: float, stop: float) -> list[str]:
+    """Step 3 of the decision log: the sizing worked through, naming the binding limit."""
+    return [
+        f"equity at the time: {money(s.equity)}",
+        f"risk budget: {ACCOUNT_RISK_FRACTION:.0%} = {money(s.risk_budget)}",
+        f"risk per share = entry {_MINUS} stop = {money(entry)} {_MINUS} {money(stop)} = {money(s.risk_per_share)} "
+        f"→ the risk limit allows {_shares(s.risk_shares)}",
+        f"position cap: {ACCOUNT_POSITION_CAP:.0%} of equity = {money(ACCOUNT_POSITION_CAP * s.equity)} "
+        f"→ {_shares(s.cap_shares)}",
+        f"cash available: {money(s.cash)} → {_shares(s.cash_shares)}",
+        f"chosen: {_shares(s.shares)}, limited by {_BINDING_WORDS[s.binding]}",
+        f"at risk: {money(s.dollars_at_risk)} ({s.pct_at_risk:.1%} of the account)",
+    ]
+
+
+# --- Fill rules -------------------------------------------------------------------
+
+
+def _slipped(base: float, side: str, rule: str) -> tuple[float, list[str]]:
+    """The fill after slippage against us, rounded to cents, with its rule and slippage lines."""
+    if side == "buy":
+        fill = round(base * (1 + SLIPPAGE), 2)
+        slip = f"slippage +{SLIPPAGE:.2%} = {money(fill - base)} → {money(fill)}"
+    else:
+        fill = round(base * (1 - SLIPPAGE), 2)
+        slip = f"slippage {_MINUS}{SLIPPAGE:.2%} = {money(base - fill)} → {money(fill)}"
+    return fill, [f"{rule} = {money(base)}", slip]
+
+
+def buy_fill(order_type: str, level: float | None, bar: Bar) -> tuple[float, list[str]] | None:
+    """A buy order's fill on a bar, or None when it doesn't fill. `close_above` never fills from a bar."""
+    if order_type == "trigger":
+        if not bar.high >= level:
+            return None
+        return _slipped(max(level, bar.close), "buy", "trigger crossed; fill = max(trigger, bar close)")
+    if order_type == "limit":
+        if not bar.low <= level:
+            return None
+        return _slipped(min(level, bar.close), "buy", "limit reached; fill = min(limit, bar close)")
+    if order_type == "market":
+        return _slipped(bar.close, "buy", "market order; fill = bar close")
+    if order_type == "close_above":
+        return None  # judged on the session's close by the cycle, which turns it into a market order
+    raise ValueError(f"unknown buy order type {order_type!r}")
+
+
+def sell_fill(order_type: str, level: float | None, bar: Bar) -> tuple[float, list[str]] | None:
+    """A sell order's fill on a bar, or None when it doesn't fill."""
+    if order_type == "limit":
+        if not bar.high >= level:
+            return None
+        return _slipped(max(level, bar.close), "sell", "limit reached; fill = max(limit, bar close)")
+    if order_type == "market":
+        return _slipped(bar.close, "sell", "market order; fill = bar close")
+    raise ValueError(f"unknown sell order type {order_type!r}")
+
+
+def exit_fill(stop: float, target: float | None, bar: Bar) -> tuple[str, float, list[str]] | None:
+    """A position's stop or target on a bar: ("stop" | "target", fill, lines). The stop is checked first,
+    so a bar that crosses both is a stop."""
+    if bar.low <= stop:
+        fill, lines = _slipped(min(stop, bar.close), "sell", "stop hit; fill = min(stop, bar close)")
+        return "stop", fill, lines
+    if target is not None and bar.high >= target:
+        fill, lines = _slipped(max(target, bar.close), "sell", "target hit; fill = max(target, bar close)")
+        return "target", fill, lines
+    return None
+
+
+# --- Orders -----------------------------------------------------------------------
+
+
+def place_order(
+    conn: sqlite3.Connection,
+    account: str,
+    *,
+    symbol: str,
+    side: str,
+    style: str,
+    type: str,
+    price: float | None,
+    stop: float | None,
+    target: float | None,
+    expires: str,
+    session_date: date,
+    reason: str,
+    source: str,
+    why: list[str],
+    where: list[str],
+    now: datetime,
+    cap: float | None = None,
+) -> int:
+    """A new open order; `why` is logged now as step 1, `where` goes into step 2 when it fills.
+
+    `cap` makes a buy market order a buy-now order: it is rejected when the bar closes above the cap.
+    """
+    _require(account in ACCOUNTS, f"unknown account {account!r}")
+    _require(side in SIDES, f"side must be buy or sell, got {side!r}")
+    _require(style in STYLES, f"style must be day or trend, got {style!r}")
+    _require(expires in EXPIRES, f"expires must be today or gtc, got {expires!r}")
+    if side == "buy":
+        _require(type in ORDER_TYPES, f"unknown order type {type!r}")
+        _require(stop is not None, "a buy needs a stop")
+    else:
+        _require(type in ("market", "limit"), f"a sell is market or limit, got {type!r}")
+    _require(type == "market" or price is not None, f"a {type} order needs a price")
+    _require(cap is None or (side == "buy" and type == "market"), "only a buy market order takes a cap")
+    with conn:
+        _require(_account(conn, account) is not None, f"the {account} account has not started")
+        cursor = conn.execute(
+            "INSERT INTO orders (account, symbol, side, style, type, price, stop, target, cap, expires, session_date, "
+            "status, reason, source, created_at, where_lines, log) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?)",
+            (
+                account, symbol, side, style, type, price, stop, target, cap, expires, session_date.isoformat(),
+                reason, source, _iso(now), json.dumps(list(where), ensure_ascii=False),
+                json.dumps([_entry(1, why, now)] if why else [], ensure_ascii=False),
+            ),
+        )
+    return cursor.lastrowid
+
+
+def record_rejected(
+    conn: sqlite3.Connection,
+    account: str,
+    *,
+    symbol: str,
+    reason: str,
+    source: str,
+    why_not: str,
+    now: datetime,
+    side: str = "buy",
+    style: str = "",
+    entry: dict | None = None,
+) -> int:
+    """An order that never went live, recorded with status "rejected" and a step-6 line.
+
+    `entry` (an order as written, e.g. from Claude's file) fills in the order's levels where they are usable.
+    """
+    _require(account in ACCOUNTS, f"unknown account {account!r}")
+    entry = entry if isinstance(entry, Mapping) else {}
+
+    def pick(key: str, allowed: tuple[str, ...]) -> str:
+        value = entry.get(key)
+        return value if isinstance(value, str) and value in allowed else ""
+
+    with conn:
+        cursor = conn.execute(
+            "INSERT INTO orders (account, symbol, side, style, type, price, stop, target, expires, session_date, "
+            "status, status_reason, reason, source, created_at, closed_at, log) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'rejected', ?, ?, ?, ?, ?, ?)",
+            (
+                account, symbol, side, style or pick("style", STYLES), pick("order", ORDER_TYPES),
+                _number(entry.get("price")), _number(entry.get("stop")), _number(entry.get("target")),
+                pick("expires", EXPIRES), now.astimezone(ET).date().isoformat(), why_not, reason, source,
+                _iso(now), _iso(now), json.dumps([_entry(6, [why_not], now, "Rejected")], ensure_ascii=False),
+            ),
+        )
+    return cursor.lastrowid
+
+
+def _set_status(
+    conn: sqlite3.Connection, order_id: int, status: str, why: str, now: datetime, *, lines: list[str] | None = None,
+    step: int = 6, type: str | None = None, position_id: int | None = None,
+) -> None:
+    """Change an order's status; log `lines` (default: `why`) under `step` unless it filled."""
+    _require(status in ORDER_STATUSES, f"unknown order status {status!r}")
+    _require(type is None or type in ORDER_TYPES, f"unknown order type {type!r}")
+    _require(step in STEP_TITLES, f"no decision-log step {step!r}")
+    closed_at = None if status in LIVE_STATUSES else _iso(now)
+    updated = conn.execute(
+        "UPDATE orders SET status = ?, status_reason = ?, closed_at = ?, type = COALESCE(?, type), "
+        "position_id = COALESCE(?, position_id) WHERE id = ?",
+        (status, why, closed_at, type, position_id, order_id),
+    )
+    if updated.rowcount == 0:
+        raise KeyError(f"no order {order_id}")
+    if status != "filled":
+        title = _NOT_FILLED_TITLES.get(status) if step == 6 else None
+        _append(conn, "orders", order_id, [_entry(step, lines or [why], now, title)])
+
+
+def set_order_status(
+    conn: sqlite3.Connection, order_id: int, status: str, why: str, now: datetime, *, step: int = 6,
+    type: str | None = None,
+) -> None:
+    """Set an order's status with `why` as its reason, logged under `step` unless the order filled.
+
+    `type` changes the order type too, e.g. an armed close-above order becoming a market order.
+    """
+    with conn:
+        _set_status(conn, order_id, status, why, now, step=step, type=type)
+
+
+def append_log(conn: sqlite3.Connection, order_id: int, step: int, text: str, now: datetime) -> None:
+    """Add one line to an order's decision log under `step`."""
+    _require(step in STEP_TITLES, f"no decision-log step {step!r}")
+    with conn:
+        _append(conn, "orders", order_id, [_entry(step, [text], now)])
+
+
+def live_orders(conn: sqlite3.Connection, account: str | None = None) -> list[sqlite3.Row]:
+    """Orders that are open or armed, oldest first."""
+    return _orders(conn, account, LIVE_STATUSES)
+
+
+def _orders(
+    conn: sqlite3.Connection, account: str | None, statuses: tuple[str, ...], side: str | None = None
+) -> list[sqlite3.Row]:
+    sql = f"SELECT * FROM orders WHERE status IN ({', '.join('?' * len(statuses))})"
+    params: list = list(statuses)
+    if account is not None:
+        sql += " AND account = ?"
+        params.append(account)
+    if side is not None:
+        sql += " AND side = ?"
+        params.append(side)
+    return conn.execute(sql + " ORDER BY id", params).fetchall()
+
+
+def _order_line(order: sqlite3.Row) -> str:
+    """Step 2's first line: the order type and its level ("trigger order at $286.95", "market order")."""
+    if order["type"] == "market":
+        return "market order" if order["cap"] is None else f"market order, up to {money(order['cap'])}"
+    return f"{order['type']} order at {money(order['price'])}"
+
+
+# --- Positions --------------------------------------------------------------------
+
+
+def open_positions(conn: sqlite3.Connection, account: str | None = None) -> list[sqlite3.Row]:
+    """Open positions, oldest first."""
+    if account is None:
+        return conn.execute("SELECT * FROM positions WHERE status = 'open' ORDER BY id").fetchall()
+    return conn.execute(
+        "SELECT * FROM positions WHERE status = 'open' AND account = ? ORDER BY id", (account,)
+    ).fetchall()
+
+
+def open_symbols(conn: sqlite3.Connection) -> set[str]:
+    """Symbols with an open position in either account."""
+    return {row["symbol"] for row in open_positions(conn)}
+
+
+def _position(conn: sqlite3.Connection, position_id: int) -> sqlite3.Row | None:
+    return conn.execute("SELECT * FROM positions WHERE id = ?", (position_id,)).fetchone()
+
+
+def _on_entry_bar(position: sqlite3.Row, bar: Bar) -> bool:
+    """True on the bar that opened the position: one bar can't say whether the entry or the exit came first."""
+    return position["entry_bar_ts"] is not None and datetime.fromisoformat(position["entry_bar_ts"]) == bar.ts
+
+
+def _close(
+    conn: sqlite3.Connection, position: sqlite3.Row, fill: float, exit_reason: str, lines: list[str], now: datetime
+) -> None:
+    """Sell the position at `fill` and log step 5: the given lines, then the result."""
+    shares, entry = position["shares"], position["entry_price"]
+    pnl = round((fill - entry) * shares, 2)
+    change = (fill - entry) / entry
+    result = [f"P&L {_signed(pnl, money(abs(pnl)))} ({_signed(round(change, 3), f'{abs(change):.1%}')})"]
+    risk = entry - position["initial_stop"]
+    if risk > 0:
+        r_multiple = (fill - entry) / risk
+        result.append(f"{_signed(round(r_multiple, 1), f'{abs(r_multiple):.1f}R')} against the planned risk")
+    result.append(_held(now - datetime.fromisoformat(position["entry_at"])))
+    _add_cash(conn, position["account"], shares * fill)
+    conn.execute(
+        "UPDATE positions SET status = 'closed', exit_price = ?, exit_at = ?, exit_reason = ?, pnl = ? WHERE id = ?",
+        (fill, _iso(now), exit_reason, pnl, position["id"]),
+    )
+    _append(conn, "positions", position["id"], [_entry(5, [*lines, *result], now)])
+
+
+def close_position(
+    conn: sqlite3.Connection, position_id: int, fill: float, exit_reason: str, lines: list[str], now: datetime
+) -> None:
+    """Close an open position at `fill`: cash back, P&L, and step 5 of its log."""
+    _require(exit_reason in EXIT_REASONS, f"unknown exit reason {exit_reason!r}")
+    with conn:
+        position = _position(conn, position_id)
+        _require(position is not None and position["status"] == "open", f"position {position_id} is not open")
+        _close(conn, position, fill, exit_reason, lines, now)
+
+
+def raise_stop(conn: sqlite3.Connection, position_id: int, new_stop: float, why: str, now: datetime) -> bool:
+    """Move an open position's stop up, logging `why` as step 4. False, and nothing changes, unless it is higher."""
+    with conn:
+        position = _position(conn, position_id)
+        if position is None or position["status"] != "open" or not new_stop > position["stop"]:
+            return False
+        conn.execute("UPDATE positions SET stop = ? WHERE id = ?", (float(new_stop), position_id))
+        _append(conn, "positions", position_id, [_entry(4, [why], now)])
+    return True
+
+
+# --- Fills ------------------------------------------------------------------------
+
+
+def process_fills(
+    conn: sqlite3.Connection, now: datetime, bars: Mapping[str, Bar], prices: Mapping[str, float]
+) -> None:
+    """One pass over both accounts on the latest bars: exits, then sell orders, then buy orders (oldest first).
+
+    Only bars that started in a regular session count, so nothing fills before the open or after the close.
+    """
+    bars = {symbol: bar for symbol, bar in bars.items() if is_regular_time(bar.ts)}
+    with conn:
+        _exits(conn, now, bars)
+        _sell_orders(conn, now, bars)
+        for order in _orders(conn, None, ("open",), side="buy"):
+            bar = bars.get(order["symbol"])
+            if order["type"] == "close_above" or bar is None:
+                continue
+            filled = buy_fill(order["type"], order["price"], bar)
+            if filled is not None:
+                _buy(conn, order, bar, *filled, prices, now)
+
+
+def _exits(conn: sqlite3.Connection, now: datetime, bars: Mapping[str, Bar]) -> None:
+    """Each open position's stop and target, never on the bar that opened it."""
+    for position in open_positions(conn):
+        bar = bars.get(position["symbol"])
+        if bar is None or _on_entry_bar(position, bar):
+            continue
+        hit = exit_fill(position["stop"], position["target"], bar)
+        if hit is None:
+            continue
+        kind, fill, lines = hit
+        if kind == "target":
+            reason, level = "target", position["target"]
+        else:
+            reason, level = ("trend stop" if position["style"] == "trend" else "stop"), position["stop"]
+        _close(conn, position, fill, reason, [f"{reason} {money(level)}", _bar_line(bar), *lines], now)
+
+
+def _sell_orders(conn: sqlite3.Connection, now: datetime, bars: Mapping[str, Bar]) -> None:
+    """Open sell orders; one whose position has already closed (say, stopped out) is cancelled."""
+    for order in _orders(conn, None, ("open",), side="sell"):
+        held = [p for p in open_positions(conn, order["account"]) if p["symbol"] == order["symbol"]]
+        if not held:
+            _set_status(conn, order["id"], "cancelled", "no open position to sell", now)
+            continue
+        position, bar = held[0], bars.get(order["symbol"])
+        if bar is None or _on_entry_bar(position, bar):
+            continue
+        filled = sell_fill(order["type"], order["price"], bar)
+        if filled is None:
+            continue
+        fill, fill_lines = filled
+        why = [line for entry in json.loads(order["log"]) if entry["step"] == 1 for line in entry["lines"]]
+        lines = [*why, _order_line(order), *json.loads(order["where_lines"]), _bar_line(bar), *fill_lines]
+        _close(conn, position, fill, "sell order", lines, now)
+        _set_status(conn, order["id"], "filled", "", now, position_id=position["id"])
+
+
+def _equity(conn: sqlite3.Connection, account: str, prices: Mapping[str, float]) -> float:
+    value = _cash(conn, account)
+    for position in open_positions(conn, account):
+        price = _number(prices.get(position["symbol"])) or position["entry_price"]
+        value += position["shares"] * price
+    return value
+
+
+def _buy(
+    conn: sqlite3.Connection, order: sqlite3.Row, bar: Bar, fill: float, fill_lines: list[str],
+    prices: Mapping[str, float], now: datetime,
+) -> None:
+    """Open the position for a buy order that fills on this bar, or reject it with the reason."""
+    account, symbol, stop = order["account"], order["symbol"], order["stop"]
+    held = open_positions(conn, account)
+    sizing = None
+    if order["cap"] is not None and bar.close > order["cap"]:
+        problem, detail = "above the buy-now cap", [f"{_bar_line(bar)}, above the buy-now cap {money(order['cap'])}"]
+    else:
+        detail = [_bar_line(bar), *fill_lines]
+        if any(p["symbol"] == symbol for p in held):
+            problem = "already held"
+        elif len(held) >= MAX_OPEN_POSITIONS:
+            problem = f"{MAX_OPEN_POSITIONS} positions already open"
+        elif order["style"] == "day" and sum(p["style"] == "day" for p in held) >= MAX_DAY_POSITIONS:
+            problem = f"{MAX_DAY_POSITIONS} day positions already open"
+        elif not stop < fill:
+            problem = "stop is not below the fill price"
+        else:
+            sizing = size_position(_equity(conn, account, prices), _cash(conn, account), fill, stop)
+            problem = None
+            if sizing.shares == 0:
+                problem = "no cash" if sizing.cash_shares == 0 else "0-share size"
+                detail += sizing_lines(sizing, fill, stop)
+    if problem is not None:
+        _set_status(conn, order["id"], "rejected", problem, now, lines=[problem, *detail])
+        return
+    _add_cash(conn, account, -sizing.shares * fill)
+    target = order["target"]
+    log = json.loads(order["log"]) + [
+        _entry(2, [_order_line(order), *json.loads(order["where_lines"]), _bar_line(bar), *fill_lines], now),
+        _entry(3, sizing_lines(sizing, fill, stop), now),
+        _entry(4, [f"initial stop {money(stop)}", "no target" if target is None else f"target {money(target)}"], now),
+    ]
+    cursor = conn.execute(
+        "INSERT INTO positions (account, symbol, style, shares, entry_price, entry_at, entry_bar_ts, stop, "
+        "initial_stop, target, status, entry_reason, order_id, log) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)",
+        (
+            account, symbol, order["style"], sizing.shares, fill, _iso(now), _iso(bar.ts), stop, stop, target,
+            order["reason"], order["id"], json.dumps(log, ensure_ascii=False),
+        ),
+    )
+    _set_status(conn, order["id"], "filled", "", now, position_id=cursor.lastrowid)
+
+
+# --- Equity and the Accounts tab -------------------------------------------------
+
+
+def equity_of(conn: sqlite3.Connection, account: str, prices: Mapping[str, float]) -> float:
+    """Cash plus each open position at its latest price (its entry price when there is none)."""
+    return _equity(conn, account, prices)
+
+
+def record_equity(conn: sqlite3.Connection, now: datetime, prices: Mapping[str, float]) -> None:
+    """One equity row per started account, with QQQ's latest price beside it."""
+    qqq = _number(prices.get(MARKET_BENCHMARK))
+    with conn:
+        for account in ACCOUNTS:
+            if _account(conn, account) is not None:
+                conn.execute(
+                    "INSERT INTO equity (account, ts, equity, cash, qqq) VALUES (?, ?, ?, ?, ?)",
+                    (account, _iso(now), _equity(conn, account, prices), _cash(conn, account), qqq),
+                )
+
+
+def _stats(trades: list[dict]) -> dict:
+    pnls = [trade["pnl"] for trade in trades]
+    wins = [pnl for pnl in pnls if pnl > 0]
+    losses = [pnl for pnl in pnls if pnl < 0]
+    return {
+        "trades": len(pnls),
+        "win_rate": len(wins) / len(pnls) if pnls else None,
+        "avg_win": fmean(wins) if wins else None,
+        "avg_loss": fmean(losses) if losses else None,
+    }
+
+
+def _max_drawdown(values: Iterable[float]) -> float:
+    """The largest peak-to-trough fall as a negative fraction (0.0 when it never fell)."""
+    peak, worst = None, 0.0
+    for value in values:
+        peak = value if peak is None else max(peak, value)
+        if peak > 0:
+            worst = min(worst, value / peak - 1)
+    return worst
+
+
+def _vs_qqq(rows: list[sqlite3.Row], total_return: float, prices: Mapping[str, float]) -> float | None:
+    """The account's return minus QQQ's since the first equity row; QQQ's latest price, else the last row's."""
+    quotes = [row["qqq"] for row in rows if row["qqq"] is not None]
+    if len(rows) < 2 or not quotes:
+        return None
+    latest = _number(prices.get(MARKET_BENCHMARK)) or quotes[-1]
+    return total_return - (latest / quotes[0] - 1)
+
+
+def account_view(conn: sqlite3.Connection, account: str, prices: Mapping[str, float]) -> dict:
+    """Everything the Accounts tab shows for one account, with each decision log parsed."""
+    _require(account in ACCOUNTS, f"unknown account {account!r}")
+    row = _account(conn, account)
+    started = None if row is None else datetime.fromisoformat(row["started_at"]).astimezone(ET).date()
+    cash = ACCOUNT_START_CASH if row is None else row["cash"]
+    equity = ACCOUNT_START_CASH if row is None else _equity(conn, account, prices)
+    total_return = equity / ACCOUNT_START_CASH - 1
+    rows = conn.execute("SELECT * FROM equity WHERE account = ? ORDER BY ts, rowid", (account,)).fetchall()
+
+    positions = []
+    for position in open_positions(conn, account):
+        entry = position["entry_price"]
+        price = _number(prices.get(position["symbol"])) or entry
+        pnl = round((price - entry) * position["shares"], 2)
+        positions.append(_dict(position) | {"entry": entry, "price": price, "pnl": pnl, "pnl_pct": price / entry - 1})
+    trades = [
+        _dict(trade) | {"pnl_pct": trade["exit_price"] / trade["entry_price"] - 1 if trade["exit_price"] else None}
+        for trade in conn.execute(
+            "SELECT * FROM positions WHERE account = ? AND status = 'closed' ORDER BY exit_at DESC, id DESC", (account,)
+        )
+    ]
+    unfilled = conn.execute(
+        f"SELECT * FROM orders WHERE account = ? AND status IN ({', '.join('?' * len(NOT_FILLED_STATUSES))}) "
+        "ORDER BY closed_at DESC, id DESC LIMIT ?",
+        (account, *NOT_FILLED_STATUSES, ACCOUNT_REJECTED_SHOWN),
+    ).fetchall()
+    return {
+        "name": account,
+        "label": LABELS[account],
+        "started_on": started,
+        "cash": cash,
+        "equity": equity,
+        "total_return": total_return,
+        "vs_qqq": _vs_qqq(rows, total_return, prices),
+        "max_drawdown": _max_drawdown(r["equity"] for r in rows),
+        "stats": {
+            "all": _stats(trades),
+            "day": _stats([t for t in trades if t["style"] == "day"]),
+            "trend": _stats([t for t in trades if t["style"] == "trend"]),
+        },
+        "positions": positions,
+        "orders": [_dict(order) for order in live_orders(conn, account)],
+        "trades": trades,
+        "rejected": [_dict(order) for order in unfilled],
+    }
+
+
+def equity_series(conn: sqlite3.Connection) -> list[dict]:
+    """Both accounts' equity over time with QQQ rebased to ACCOUNT_START_CASH at the first row.
+
+    `gap_before` marks a point after more than EQUITY_GAP_MINUTES of regular-session time with no point, so the
+    chart breaks there; nights and weekends alone are not gaps.
+    """
+    points: dict[str, dict] = {}
+    for row in conn.execute("SELECT account, ts, equity, qqq FROM equity ORDER BY ts, rowid"):
+        point = points.setdefault(row["ts"], {"t": row["ts"], "rules": None, "claude": None, "qqq": None})
+        point[row["account"]] = row["equity"]
+        if row["qqq"] is not None:
+            point["qqq"] = row["qqq"]
+    series = list(points.values())
+    base = next((point["qqq"] for point in series if point["qqq"] is not None), None)
+    previous = None
+    for point in series:
+        if point["qqq"] is not None:
+            point["qqq"] = point["qqq"] / base * ACCOUNT_START_CASH
+        moment = datetime.fromisoformat(point["t"])
+        point["gap_before"] = previous is not None and regular_minutes_between(previous, moment) > EQUITY_GAP_MINUTES
+        previous = moment
+    return series
