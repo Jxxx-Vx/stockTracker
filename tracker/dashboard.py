@@ -20,7 +20,16 @@ from sqlite3 import Connection
 import numpy as np
 
 from tracker import research
-from tracker.accounts import ACCOUNTS, account_view, connect_readonly, equity_series, get_note, open_symbols, started_on
+from tracker.accounts import (
+    ACCOUNTS,
+    account_view,
+    connect_readonly,
+    day_change,
+    equity_series,
+    get_note,
+    open_symbols,
+    started_on,
+)
 from tracker.config import (
     ANALYSIS_STALE_HOURS,
     DAY_GATE_ATR_FRACTION,
@@ -64,7 +73,7 @@ OHLC = ["open", "high", "low", "close"]
 LEVELS = ("prev_close", "open", "high", "low", "last", "vwap")
 DAY_PARTS = {"move": "move", "volume": "rvol", "range": "range", "catalyst": "catalyst"}  # shown: day_points key
 FRACTION_WORDS = {0.5: "half"}
-ACCOUNT_SUMMARY = ("name", "label", "equity", "cash", "total_return", "vs_qqq")
+ACCOUNT_SUMMARY = ("name", "label", "equity", "cash", "total_return", "vs_qqq", "today")
 FROM_META = {  # dashboard keys passed straight through from the snapshot's meta, and their value without one
     "mood": None,
     "trend": [],
@@ -334,11 +343,14 @@ def _held(symbol: str) -> bool:
 
 
 def _account_views(conn: Connection | None, loaded: Loaded | None, now: datetime) -> list[dict]:
-    """Both accounts as account_view gives them, at the snapshot's latest prices; [] before they start."""
+    """Both accounts as account_view gives them, at the snapshot's latest prices, each with `today`: its change
+    over the latest session (see day_change); [] before they start."""
     if conn is None or started_on(conn) is None:
         return []
     prices = market_view(loaded, now).prices if loaded else {}
-    return [account_view(conn, name, prices) for name in ACCOUNTS]
+    series = equity_series(conn)
+    views = [account_view(conn, name, prices) for name in ACCOUNTS]
+    return [view | {"today": day_change(series, view["name"], view["equity"], now)} for view in views]
 
 
 # --- The header -------------------------------------------------------------------------

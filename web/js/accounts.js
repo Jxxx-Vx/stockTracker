@@ -55,6 +55,14 @@ function upDown(v, text) {
   if (v == null || !Number.isFinite(v)) return '<span class="muted">—</span>';
   return `<span class="${v >= 0 ? 'up' : 'down'}">${v >= 0 ? '▲' : '▼'} ${esc(text)}</span>`;
 }
+/** The server's change over the latest session: "▲ +$1,240.15 today (+1.2%)", "▼ Fri −$310.00 (−0.3%)", "—". */
+function dayChange(d) {
+  if (d?.change == null || !Number.isFinite(d.change)) return '<span class="muted">—</span>';
+  const amount = d.is_today ? `${signedMoney(d.change)} today` : `${d.label} ${signedMoney(d.change)}`;
+  const text = `${amount} (${pct(d.pct)})`;
+  if (d.change === 0) return `<span class="muted">${esc(text)}</span>`;
+  return upDown(d.change, text);
+}
 const styleTag = style => `<span class="stag ${STYLES[style] ? style : ''}">${esc(STYLES[style] ?? style)}</span>`;
 const typeWord = type => TYPES[type] ?? type ?? '';
 const exitWord = reason => EXITS[reason] ?? cap1(reason ?? '');
@@ -111,6 +119,7 @@ function card(payload, name) {
   return cardHead(name, a.started_on) + `<div class="acct">
     <div class="aval"><div class="big">${money(a.equity)}</div>
       <div class="ln">${upDown(a.total_return, pct(a.total_return))}<span class="k">total return</span></div>
+      <div class="ln today">${dayChange(a.today)}</div>
       <div class="ln">${upDown(a.vs_qqq, pct(a.vs_qqq))}<span class="k">vs QQQ</span></div>
       <div class="ln"><span class="k">Cash</span><b>${money(a.cash)}</b></div>
       <div class="ln"><span class="k">Max drawdown</span>${upDown(a.max_drawdown, pct(a.max_drawdown))}</div></div>

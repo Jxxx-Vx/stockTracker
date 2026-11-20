@@ -33,9 +33,11 @@ from tracker.config import (
 )
 from tracker.market import (
     ET,
+    REGULAR_OPEN,
     format_pt_time,
     is_regular_time,
     is_trading_day,
+    previous_trading_day,
     regular_close,
     regular_minutes_between,
 )
@@ -981,3 +983,44 @@ def equity_series(conn: sqlite3.Connection) -> list[dict]:
         point["gap_before"] = previous is not None and regular_minutes_between(previous, moment) > EQUITY_GAP_MINUTES
         previous = moment
     return series
+
+
+def day_change(series: list[dict], account: str, equity: float, now: datetime) -> dict:
+    """An account's change over its latest session, from `equity_series` points and its live `equity`.
+
+    Once today's regular session has an equity point, the session is today's and the change is `equity` minus
+    the last point at or before the previous trading day's regular close (early closes included). Before that,
+    and on days the market is shut, it is the last session's: its last point at or before its own close minus
+    the close before it. On the start day there is no earlier close, so the first point (the start) stands in.
+    `change` and `pct` are None when a session end has no point that day, which is a gap or no history yet.
+    `label` is "today" or the session's weekday ("Fri").
+    """
+    points = [
+        (datetime.fromisoformat(p["t"]).astimezone(ET), p[account])
+        for p in series
+        if p.get(account) is not None and datetime.fromisoformat(p["t"]) <= now
+    ]
+    today = now.astimezone(ET).date()
+    is_today = is_trading_day(today) and any(
+        t.date() == today and REGULAR_OPEN <= t.time() <= regular_close(today) for t, _ in points
+    )
+    session = today if is_today else previous_trading_day(today)
+    end = equity if is_today else _close_point(points, session)
+    base = _close_point(points, previous_trading_day(session))
+    if base is None and points and points[0][0].date() == session:
+        base = points[0][1]
+    change = None if end is None or base is None else end - base
+    return {
+        "change": change,
+        "pct": None if change is None or not base else change / base,
+        "session": session,
+        "is_today": is_today,
+        "label": "today" if is_today else f"{session:%a}",
+    }
+
+
+def _close_point(points: list[tuple[datetime, float]], day: date) -> float | None:
+    """The last equity at or before `day`'s regular close, when it falls on `day` itself; None otherwise."""
+    close = datetime.combine(day, regular_close(day), tzinfo=ET)
+    found = [(t, value) for t, value in points if t <= close]
+    return found[-1][1] if found and found[-1][0].date() == day else None

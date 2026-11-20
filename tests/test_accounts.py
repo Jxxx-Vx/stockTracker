@@ -16,6 +16,7 @@ from tracker.accounts import (
     close_position,
     connect,
     connect_readonly,
+    day_change,
     ensure_started,
     equity_of,
     equity_series,
@@ -733,6 +734,62 @@ def test_equity_series_marks_gaps(conn):
     assert series[0]["qqq"] == 100_000 and series[-1]["qqq"] == pytest.approx(104_000)
     assert series[0]["rules"] == series[0]["claude"] == 100_000.0
     assert set(series[0]) == {"t", "rules", "claude", "qqq", "gap_before"}
+
+
+def _points(*rows):
+    """An equity_series-shaped list: (ET datetime, rules equity) pairs, Claude's left out."""
+    return [{"t": t.isoformat(), "rules": value, "claude": None, "qqq": None, "gap_before": False} for t, value in rows]
+
+
+START = (datetime(2026, 11, 19, 16, 0, tzinfo=ET), 100_000.0)  # start_at_close's opening point
+
+
+def test_day_change_on_a_normal_day():
+    series = _points(START, (et(9, 35, day=20), 100_400.0), (et(10, 0, day=20), 100_900.0))
+    change = day_change(series, "rules", 101_240.15, et(10, 3, day=20))
+    assert change["change"] == pytest.approx(1_240.15) and change["pct"] == pytest.approx(0.0124015)
+    assert change["session"] == date(2026, 11, 20) and change["is_today"] and change["label"] == "today"
+    # The base is the last point at or before the previous close, not the first one that day.
+    series = _points((et(9, 35), 100_000.0), (et(15, 55), 99_000.0), (et(17, 0), 98_000.0), (et(9, 35, day=20), 99_500.0))
+    assert day_change(series, "rules", 99_300.0, et(9, 40, day=20))["change"] == pytest.approx(300.0)
+    assert day_change(series, "claude", 99_300.0, et(9, 40, day=20))["change"] is None  # no points of its own
+
+
+def test_day_change_on_the_start_day():
+    # The day after the start: measured from the start point at the 11-19 close.
+    series = _points(START, (et(9, 35, day=20), 99_690.0))
+    change = day_change(series, "rules", 99_690.0, et(9, 35, day=20))
+    assert change["change"] == pytest.approx(-310.0) and change["pct"] == pytest.approx(-0.0031)
+    # The start day itself has no previous close of its own: the start point stands in.
+    change = day_change(_points(START), "rules", 100_000.0, et(17, 30))
+    assert change["change"] == 0.0 and change["is_today"] and change["session"] == date(2026, 11, 19)
+
+
+def test_day_change_on_a_weekend_and_before_the_first_cycle():
+    series = _points(
+        START, (et(9, 35, day=20), 100_400.0), (et(15, 55, day=20), 101_500.0), (et(18, 0, day=20), 101_800.0)
+    )
+    for now in (et(12, 0, day=21), et(6, 0, day=23), et(9, 31, day=23)):  # Saturday; Monday pre-market and open
+        change = day_change(series, "rules", 101_800.0, now)
+        assert change["change"] == pytest.approx(1_500.0), now  # Friday's close, not the after-hours point
+        assert change["session"] == date(2026, 11, 20) and not change["is_today"] and change["label"] == "Fri"
+    # Early close (Fri 11-27 ends at 1:00 PM ET): the 12:55 point is the base, not the 1:30 one.
+    series = _points((datetime(2026, 11, 27, 12, 55, tzinfo=ET), 102_000.0),
+                     (datetime(2026, 11, 27, 13, 30, tzinfo=ET), 103_000.0),
+                     (datetime(2026, 11, 30, 9, 35, tzinfo=ET), 102_500.0))
+    assert day_change(series, "rules", 102_600.0, datetime(2026, 11, 30, 9, 40, tzinfo=ET))["change"] == pytest.approx(600.0)
+
+
+def test_day_change_without_enough_history_is_none():
+    empty = day_change([], "rules", 100_000.0, et(10, 0, day=20))
+    assert empty["change"] is None and empty["pct"] is None and empty["label"] == "Thu"  # no cycle today yet
+    # A gap: nothing between the 11-19 start and Tuesday 11-24, so there is no Monday close to measure from.
+    series = _points(START, (et(10, 0, day=24), 101_000.0))
+    change = day_change(series, "rules", 101_000.0, et(10, 5, day=24))
+    assert change["change"] is None and change["pct"] is None and change["is_today"]
+    # A weekend after a Friday with no data: no Friday close either.
+    change = day_change(_points(START), "rules", 100_000.0, et(12, 0, day=21))
+    assert change["change"] is None and change["label"] == "Fri"
 
 
 def test_connect_readonly_missing_file_is_none(tmp_path):

@@ -450,6 +450,7 @@ h2.sec-dip { --sc: var(--sec-dip); }
 .aval .ln { display: flex; gap: .45rem; align-items: baseline; font-size: .9rem; margin-top: .2rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .aval .ln .k { color: var(--ink-3); }
 .aval .ln b { font-weight: 600; }
+.aval .ln.today { margin-top: 0; font-size: .84rem; }
 table.astats { width: 100%; border-collapse: collapse; font-size: .87rem; font-variant-numeric: tabular-nums; }
 .astats th, .astats td { padding: .2rem .3rem; text-align: right; white-space: nowrap; }
 .astats thead th { color: var(--ink-3); font-weight: 500; font-size: .76rem; border-bottom: 1px solid var(--line); padding-top: 0; }
@@ -571,7 +572,7 @@ table.astats { width: 100%; border-collapse: collapse; font-size: .87rem; font-v
 .small { font-size: .86rem; }
 .pfoot { font-size: .78rem; color: var(--ink-3); border-top: 1px solid var(--line); padding-top: .6rem; }
 @media (max-width: 1600px) {
-  .acct { grid-template-columns: minmax(0, .7fr) minmax(0, 1.4fr); gap: .7rem; }
+  .acct { grid-template-columns: minmax(0, .9fr) minmax(0, 1.2fr); gap: .7rem; }  /* room for today's change */
   .aval .big { font-size: 1.5rem; }
   table.astats { font-size: .82rem; }
   .astats th, .astats td { padding: .16rem .22rem; }

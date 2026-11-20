@@ -3,13 +3,13 @@
 import json
 import math
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
 from tests import fakes
 from tests.fakes import FAKE_NOW, make_home_snapshot
-from tracker.accounts import connect, ensure_started, record_equity, set_note
+from tracker.accounts import connect, ensure_started, record_equity, set_note, start_at_close
 from tracker.config import paths
 from tracker.dashboard import accounts_payload, chart_time, dashboard, news, ticker_detail
 from tracker.market import ET, PT
@@ -454,8 +454,36 @@ def test_accounts_payload_before_and_after_start(snap):
     strict(after)
 
     summary = dashboard(FAKE_NOW)["accounts"]
-    assert [set(account) for account in summary] == [{"name", "label", "equity", "cash", "total_return", "vs_qqq"}] * 2
+    assert [set(account) for account in summary] == [{"name", "label", "equity", "cash", "total_return", "vs_qqq", "today"}] * 2
     assert summary[0]["equity"] == 100_000.0
+
+
+def test_accounts_carry_todays_change_worked_out_by_the_server(snap):
+    conn = connect()
+    try:
+        start_at_close(conn, date(2026, 11, 19), 500.0)
+        record_equity(conn, datetime(2026, 11, 20, 9, 35, tzinfo=ET), {"QQQ": 505.0})
+        conn.execute("UPDATE accounts SET cash = 101240.15 WHERE name = 'rules'")
+        conn.execute("UPDATE accounts SET cash = 99690 WHERE name = 'claude'")
+        conn.commit()
+    finally:
+        conn.close()
+
+    now = datetime(2026, 11, 20, 9, 40, tzinfo=ET)
+    accounts = {a["name"]: a for a in strict(accounts_payload(now))["accounts"]}
+    rules, claude = accounts["rules"]["today"], accounts["claude"]["today"]
+    assert rules == {"change": pytest.approx(1_240.15), "pct": pytest.approx(0.0124015), "session": "2026-11-20",
+                     "is_today": True, "label": "today"}
+    assert claude["change"] == pytest.approx(-310.0) and claude["pct"] == pytest.approx(-0.0031)
+    summary = {a["name"]: a for a in strict(dashboard(now))["accounts"]}
+    assert summary["rules"]["today"] == rules and summary["claude"]["today"] == claude
+
+    saturday = strict(accounts_payload(datetime(2026, 11, 21, 12, 0, tzinfo=ET)))["accounts"][0]["today"]
+    assert saturday["label"] == "Fri" and saturday["is_today"] is False
+    assert saturday["change"] == 0.0  # Friday's close point matches the start: the live cash change came later
+
+    before = strict(accounts_payload(datetime(2026, 11, 20, 6, 0, tzinfo=ET)))["accounts"][0]["today"]
+    assert before["label"] == "Thu" and before["change"] == 0.0  # the start day: the start point both ends
 
 
 def test_a_broken_accounts_database_never_breaks_the_page(snap):
