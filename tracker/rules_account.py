@@ -1,0 +1,316 @@
+"""What the Rules account orders (addendum A11), and its trailing stops.
+
+It follows the snapshot's plans mechanically: day orders for the Overview's day picks, trend orders for the top
+trend picks and the on-deck triggers, and once a day after the close it raises its trend stops. Only plans with
+status "ok" are traded, and never a stale day plan.
+"""
+
+import logging
+import math
+from collections.abc import Callable, Iterable
+from datetime import date, datetime, timedelta
+from sqlite3 import Connection
+
+from tracker.accounts import (
+    live_orders,
+    open_positions,
+    place_order,
+    raise_stop,
+    session_orders,
+    set_note,
+    set_order_status,
+)
+from tracker.config import (
+    ON_DECK_SHOWN,
+    ON_DECK_TRIGGER_FACTOR,
+    PLAN_BREAKOUT_FACTOR,
+    PLAN_MIN_REWARD_RISK,
+    PLAN_REACHABLE_ATR,
+    PLAN_WINDOW_MINUTES,
+    TREND_BUY_NOW_WITHIN,
+    TREND_STOP_BELOW_MA50_ATR,
+    TREND_STOP_MIN_ATR,
+)
+from tracker.market import BAR, ET
+from tracker.plans import Plan, money
+
+log = logging.getLogger(__name__)
+
+ACCOUNT = "rules"
+SOURCE = "rules"
+TREND_SKIPPED_NOTE = "trend_skipped"  # the only record of trend entries skipped while the market is Risk-off
+RISK_OFF = "Risk-off"
+RISK_OFF_CANCEL = "cancelled: market is Risk-off"
+# The step-2 line of an armed order turned into a market order; the fill's own step 2 names the bar and its close.
+ARMED_TO_MARKET = "closed above the trigger at the last close; fill = first regular bar seen"
+DAY_CASES = {"up": "Up", "down": "Down", "sideways": "Sideways"}
+_BAR_MINUTES = BAR // timedelta(minutes=1)
+_MINUS = "−"  # the minus sign shown to the user
+_EPS = 1e-9  # float tolerance when reward:risk sits exactly on its minimum
+
+
+# --- Small helpers ----------------------------------------------------------------
+
+
+def _finite(value) -> float | None:
+    """A finite number as a float, else None (None, NaN, infinities, bools and strings are not numbers here)."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
+def _positive(value) -> float | None:
+    number = _finite(value)
+    return number if number is not None and number > 0 else None
+
+
+def _plan(raw) -> Plan | None:
+    """A plan from the snapshot, without the "stale" flag day plans carry beside it; None when there is none."""
+    if not isinstance(raw, dict):
+        return None
+    return Plan(**{key: value for key, value in raw.items() if key != "stale"})
+
+
+def _row(rows: Iterable[dict] | None, symbol: str) -> dict:
+    """A symbol's row in one of the snapshot's lists ("trend" or "day"), or {} when it has none."""
+    return next((row for row in rows or () if row.get("symbol") == symbol), {})
+
+
+def _mood(meta: dict) -> dict:
+    return meta.get("mood") or {}
+
+
+Placer = Callable[[Connection, datetime, dict, str, date], bool]
+
+
+def _placed(place: Placer, conn: Connection, now: datetime, meta: dict, symbol: str, today: date) -> bool:
+    """Whether `place` ordered the symbol's plan. One that raises is logged and counts as not placed, so a
+    malformed plan never stops the rest of the cycle, its fill pass and exits included."""
+    try:
+        return place(conn, now, meta, symbol, today)
+    except Exception:
+        log.exception("%s: no Rules order placed", symbol)
+        return False
+
+
+def _ranges(multiple: float) -> str:
+    """A multiple of ATR14 in words."""
+    return {0.5: "half a typical day's range", 1.0: "one typical day's range"}.get(
+        multiple, f"{multiple:g}× a typical day's range"
+    )
+
+
+def _context_line(meta: dict, symbol: str, in_play_score: float | None = None) -> str:
+    """The setup, scores and mood, e.g. "Setup: Uptrend · trend score 81 · in-play score 76 · Market: Risk-on".
+
+    The setup and trend score are left out for a ticker with no trend rank, the in-play score for a trend order.
+    """
+    parts = []
+    trend = _row(meta.get("trend"), symbol)
+    if trend.get("status") == "ranked":
+        parts.append(f"Setup: {trend.get('setup')}")
+        if (total := _finite(trend.get("total"))) is not None:
+            parts.append(f"trend score {total:.0f}")
+    if in_play_score is not None:
+        parts.append(f"in-play score {in_play_score:.0f}")
+    parts.append(f"Market: {_mood(meta).get('mood', 'Unknown')}")
+    line = " · ".join(parts)
+    return line[0].upper() + line[1:]
+
+
+# --- Day orders -------------------------------------------------------------------
+
+
+def _window_minutes(plan: Plan) -> int:
+    """How much time the plan's window covered: two hours, or less while the session is younger than that."""
+    bars = plan.inputs.get("window_bars")
+    if isinstance(bars, int) and not isinstance(bars, bool) and bars > 0:
+        return min(bars * _BAR_MINUTES, PLAN_WINDOW_MINUTES)
+    return PLAN_WINDOW_MINUTES
+
+
+def _span(minutes: int, *, adjective: bool = False) -> str:
+    """A span of minutes as "2 h" or "30 min"; as an adjective, "2-hour" or "30-minute"."""
+    if minutes % 60 == 0:
+        return f"{minutes // 60}-hour" if adjective else f"{minutes // 60} h"
+    return f"{minutes}-minute" if adjective else f"{minutes} min"
+
+
+def _day_why(meta: dict, plan: Plan, day: dict) -> list[str]:
+    """Step 1 of a Rules day order: the plan and its case, the setup and scores, and the actionable checks."""
+    vwap, price, atr = plan.inputs["vwap"], _positive(day.get("price")), _positive(day.get("atr"))
+    side = {"up": "above", "down": "below"}.get(plan.kind)
+    if side is None and price is not None:
+        side = "above" if price > vwap else "below" if price < vwap else "at"
+    where_price = f"price {side} VWAP {money(vwap)}" if side else f"VWAP {money(vwap)}"
+    slope = f"{plan.inputs['slope']:+.1%}".replace("-", _MINUS)
+    case = DAY_CASES.get(plan.kind, plan.kind)
+    reward_risk = plan.reward_risk
+    checks = {
+        "In-play gate": day.get("passes_gate") is True,
+        "plan valid": plan.stop < plan.entry,
+        f"reward:risk {reward_risk:.1f}": reward_risk >= PLAN_MIN_REWARD_RISK - _EPS,
+        f"buy level within {PLAN_REACHABLE_ATR:g} × ATR of the price": (
+            price is not None and atr is not None and abs(plan.entry - price) <= PLAN_REACHABLE_ATR * atr
+        ),
+    }
+    return [
+        f"Day-trade plan, {case} case: last {_span(_window_minutes(plan))} slope {slope}/h, {where_price}",
+        _context_line(meta, plan.symbol, _finite(day.get("score"))),
+        " · ".join(f"{name} {'✓' if ok else '✗'}" for name, ok in checks.items()),
+    ]
+
+
+def _day_where(plan: Plan) -> str:
+    """Where a day order's level came from, for step 2 at the fill."""
+    inputs, window = plan.inputs, _span(_window_minutes(plan), adjective=True)
+    if plan.kind == "up":
+        return f"limit = the higher of VWAP {money(inputs['vwap'])} and the {window} low {money(inputs['window_low'])}"
+    if plan.kind == "down":
+        return f"trigger = VWAP {money(inputs['vwap'])}"
+    return f"trigger = {window} high {money(inputs['window_high'])} × {PLAN_BREAKOUT_FACTOR:g}"
+
+
+def place_day_orders(conn: Connection, now: datetime, meta: dict) -> None:
+    """Order each day pick's plan (A11), at most once per ticker per session.
+
+    A pick the account holds, or already has a day order for this session in any status, is skipped. The plan's
+    levels are copied onto the order and never updated, even if the ticker later leaves the picks.
+    """
+    today = now.astimezone(ET).date()
+    skip = {position["symbol"] for position in open_positions(conn, ACCOUNT)}
+    skip |= {order["symbol"] for order in session_orders(conn, ACCOUNT, today) if order["style"] == "day"}
+    for symbol in meta.get("day_picks") or []:
+        if symbol not in skip and _placed(_day_order, conn, now, meta, symbol, today):
+            skip.add(symbol)
+
+
+def _day_order(conn: Connection, now: datetime, meta: dict, symbol: str, today: date) -> bool:
+    """Place the symbol's day plan as an order; False when it has no plan the account may trade."""
+    raw = (meta.get("day_plans") or {}).get(symbol)
+    plan = _plan(raw)
+    if plan is None or plan.status != "ok" or raw.get("stale"):
+        return False
+    place_order(
+        conn,
+        ACCOUNT,
+        symbol=symbol,
+        side="buy",
+        style="day",
+        type=plan.order,
+        price=plan.entry,
+        stop=plan.stop,
+        target=plan.target,
+        expires="today",
+        session_date=today,
+        reason=plan.rule,
+        source=SOURCE,
+        why=_day_why(meta, plan, _row(meta.get("day"), symbol)),
+        where=[_day_where(plan)],
+        now=now,
+    )
+    return True
+
+
+# --- Trend orders -----------------------------------------------------------------
+
+
+def _trend_where(plan: Plan) -> str:
+    """Where a trend order's level came from, for step 2 at the fill."""
+    inputs = plan.inputs
+    if plan.kind == "buy_now":
+        cap_rule = f"{1 + TREND_BUY_NOW_WITHIN:g} × the 50-day {money(inputs['ma50'])}"
+        return f"buy now, up to {cap_rule} = {money(inputs['cap'])}"
+    if plan.kind == "buy_zone":
+        return f"limit = the 50-day {money(inputs['ma50'])}"
+    return (
+        f"trigger = {ON_DECK_TRIGGER_FACTOR:g} × the 200-day {money(inputs['ma200'])} = {money(plan.entry)}, "
+        "judged on the regular-session close"
+    )
+
+
+def place_trend_orders(conn: Connection, now: datetime, meta: dict) -> None:
+    """The trend orders of the day's first regular cycle (A11).
+
+    While the market is Risk-off nothing is placed, armed close-above orders are cancelled, and the skip is noted
+    in TREND_SKIPPED_NOTE (cleared on any other mood). Otherwise armed orders become market orders, filled by this
+    cycle's fill pass, and each trend pick and the first ON_DECK_SHOWN on-deck names the account neither holds
+    nor has a live order for get their plan's order: buy now at market (up to the plan's cap), a limit at the
+    50-day, or a close-above trigger. Every one expires today, so it is placed afresh each morning.
+    """
+    today = now.astimezone(ET).date()
+    mood = _mood(meta)
+    armed = [order for order in live_orders(conn, ACCOUNT) if order["status"] == "armed"]
+    if mood.get("mood") == RISK_OFF:
+        for order in armed:
+            set_order_status(conn, order["id"], "cancelled", RISK_OFF_CANCEL, now)
+        line = mood.get("line") or f"Market: {RISK_OFF}"
+        set_note(conn, TREND_SKIPPED_NOTE, f"{today.isoformat()}: no new trend entries, {line}")
+        return
+    set_note(conn, TREND_SKIPPED_NOTE, "")
+    for order in armed:
+        set_order_status(conn, order["id"], "open", ARMED_TO_MARKET, now, step=2, type="market")
+
+    skip = {position["symbol"] for position in open_positions(conn, ACCOUNT)}
+    skip |= {order["symbol"] for order in live_orders(conn, ACCOUNT)}
+    candidates = [*(meta.get("trend_picks") or []), *(meta.get("on_deck") or [])[:ON_DECK_SHOWN]]
+    for symbol in dict.fromkeys(candidates):
+        if symbol not in skip and _placed(_trend_order, conn, now, meta, symbol, today):
+            skip.add(symbol)
+
+
+def _trend_order(conn: Connection, now: datetime, meta: dict, symbol: str, today: date) -> bool:
+    """Place the symbol's trend plan as an order; False when it has no plan the account may trade."""
+    plan = _plan((meta.get("trend_plans") or {}).get(symbol))
+    if plan is None or plan.status != "ok":
+        return False
+    buy_now = plan.kind == "buy_now"
+    place_order(
+        conn,
+        ACCOUNT,
+        symbol=symbol,
+        side="buy",
+        style="trend",
+        type=plan.order,
+        price=None if buy_now else plan.entry,
+        stop=plan.stop,
+        target=None,
+        expires="today",
+        session_date=today,
+        reason=plan.rule,
+        source=SOURCE,
+        why=[f"Trend plan, {plan.headline}", _context_line(meta, symbol)],
+        where=[_trend_where(plan)],
+        now=now,
+        cap=plan.inputs["cap"] if buy_now else None,
+    )
+    return True
+
+
+# --- Trailing stops ---------------------------------------------------------------
+
+
+def trail_stops(
+    conn: Connection, now: datetime, meta: dict, session: date, close_on: Callable[[str, date], float | None]
+) -> None:
+    """Raise each Rules trend stop once the session has closed (A11); Claude's positions never trail.
+
+    A position trails only when its close, 50-day and ATR are all known and the close is above the 50-day; the
+    new stop is the lower of the 50-day less half an ATR and the close less one ATR, and a stop never moves down.
+    """
+    trend = meta.get("trend")
+    for position in open_positions(conn, ACCOUNT):
+        if position["style"] != "trend":
+            continue
+        row = _row(trend, position["symbol"])
+        close = _positive(close_on(position["symbol"], session))
+        ma50, atr = _positive(row.get("ma50")), _positive(row.get("atr"))
+        if close is None or ma50 is None or atr is None or not close > ma50:
+            continue
+        stop = min(ma50 - TREND_STOP_BELOW_MA50_ATR * atr, close - TREND_STOP_MIN_ATR * atr)
+        why = (
+            f"{session.isoformat()}: trailed to {money(stop)} = the lower of the 50-day {money(ma50)} {_MINUS} "
+            f"{_ranges(TREND_STOP_BELOW_MA50_ATR)} and the close {money(close)} {_MINUS} "
+            f"{_ranges(TREND_STOP_MIN_ATR)} {money(atr)}"
+        )
+        raise_stop(conn, position["id"], max(position["stop"], stop), why, now)

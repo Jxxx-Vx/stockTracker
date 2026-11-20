@@ -1,0 +1,571 @@
+"""The simulation cycle (A11): the Rules account's orders, day exits, close-above triggers, trailing stops and
+the order a cycle runs in."""
+
+import json
+from dataclasses import asdict, replace
+from datetime import date, datetime
+
+import pandas as pd
+import pytest
+
+from tests.fakes import FAKE_NOW, make_home_snapshot
+from tracker.accounts import (
+    Bar,
+    connect,
+    ensure_started,
+    get_note,
+    open_positions,
+    place_order,
+    process_fills,
+    started_on,
+)
+from tracker.config import paths
+from tracker.market import ET, PT
+from tracker.plans import Plan, trend_plan
+from tracker.rules_account import trail_stops
+from tracker.simulate import MarketView, market_view, run
+from tracker.snapshot import Loaded, load_snapshot
+
+TODAY = date(2026, 11, 19)  # a Thursday
+
+
+@pytest.fixture
+def conn(tmp_path):
+    connection = connect(tmp_path / "accounts.db")
+    yield connection
+    connection.close()
+
+
+# --- Helpers --------------------------------------------------------------------
+
+
+def pt(h, m, day=19):
+    """An aware time in PT on 2026-11-`day`."""
+    return datetime(2026, 11, day, h, m, tzinfo=PT)
+
+
+def et(h, m, day=19):
+    return datetime(2026, 11, day, h, m, tzinfo=ET)
+
+
+def bar(ts, o, h, low, c):
+    return Bar(ts, o, h, low, c)
+
+
+def flat(ts, price):
+    """A bar that never leaves one price."""
+    return Bar(ts, price, price, price, price)
+
+
+def view(bars, prices=None, closes=None):
+    """A MarketView by hand; `closes` maps (symbol, date) to that session's last regular close."""
+    closes = closes or {}
+    return MarketView(
+        bars=dict(bars),
+        prices=dict(prices) if prices is not None else {symbol: b.close for symbol, b in bars.items()},
+        close_on=lambda symbol, day: closes.get((symbol, day)),
+    )
+
+
+def day_plan(symbol, *, kind="up", entry=100.0, stop=99.0, target=102.0, **inputs):
+    """An "ok" day plan as the snapshot stores it, with the stale flag beside it."""
+    plan = Plan(
+        symbol,
+        "day",
+        kind,
+        "ok",
+        order="limit" if kind == "up" else "trigger",
+        entry=entry,
+        stop=stop,
+        target=target,
+        risk_pct=(entry - stop) / entry,
+        reward_risk=(target - entry) / (entry - stop),
+        headline=f"Pullback buy at ${entry:,.2f}",
+        rule=f"{symbol}: the day plan's rule",
+        inputs={
+            "vwap": entry,
+            "slope": 0.006,
+            "window_low": entry - 0.5,
+            "window_high": entry + 1.0,
+            "window_bars": 24,
+            "session": TODAY.isoformat(),
+        }
+        | inputs,
+    )
+    return asdict(plan) | {"stale": False}
+
+
+def meta(*, mood="Risk-on", trend=(), trend_picks=(), on_deck=(), trend_plans=None, day=None, day_picks=(),
+         day_plans=None):
+    """A snapshot's meta with only what the simulation reads; each day plan gets an in-play day row."""
+    day_plans = day_plans or {}
+    if day is None:
+        day = [
+            {"symbol": s, "status": "ranked", "price": p["entry"] + 0.2, "atr": 2.0, "score": 70.0, "passes_gate": True}
+            for s, p in day_plans.items()
+        ]
+    return {
+        "mood": {"mood": mood, "line": f"Market: {mood} · S&P below 50-day, above 200-day · Nasdaq below 50-day"},
+        "trend": list(trend),
+        "trend_picks": list(trend_picks),
+        "on_deck": list(on_deck),
+        "trend_plans": trend_plans or {},
+        "day": day,
+        "day_picks": list(day_picks),
+        "day_plans": day_plans,
+    }
+
+
+def day_meta(picks, plans, mood="Risk-on"):
+    return meta(mood=mood, day_picks=picks, day_plans=plans)
+
+
+TREND_SETUPS = {"AAA": "Uptrend", "BBB": "Uptrend", "CCC": "Near the 200-day", "DDD": "Near the 200-day"}
+TREND_PLANS = {
+    # price within 3% of the 50-day: buy now, up to $101.97, stop $98
+    "AAA": asdict(trend_plan("AAA", "Uptrend", price=100.0, ma50=99.0, ma200=80.0, atr=2.0, low_20d=95.0)),
+    # more than 3% above the 50-day: a limit at the 50-day $100, stop $98
+    "BBB": asdict(trend_plan("BBB", "Uptrend", price=110.0, ma50=100.0, ma200=80.0, atr=2.0, low_20d=105.0)),
+    # on deck: buy on a close above $101 (1.01 × the 200-day), stop $97, risk 4.0%
+    "CCC": asdict(trend_plan("CCC", "Near the 200-day", price=99.0, ma50=95.0, ma200=100.0, atr=2.0, low_20d=97.0)),
+    # on deck, but the 20-day low makes the risk 20.8%: wait
+    "DDD": asdict(trend_plan("DDD", "Near the 200-day", price=99.0, ma50=95.0, ma200=100.0, atr=2.0, low_20d=80.0)),
+}
+
+
+def trend_meta(*, trend_picks=("AAA", "BBB"), on_deck=("CCC", "DDD"), **more):
+    rows = [
+        {"symbol": s, "status": "ranked", "setup": setup, "total": 81.3, "ma50": TREND_PLANS[s]["inputs"]["ma50"],
+         "atr": 2.0}
+        for s, setup in TREND_SETUPS.items()
+    ]
+    return meta(trend=rows, trend_picks=trend_picks, on_deck=on_deck, trend_plans=TREND_PLANS, **more)
+
+
+def _orders(conn, symbol=None):
+    sql, params = "SELECT * FROM orders", ()
+    if symbol is not None:
+        sql, params = sql + " WHERE symbol = ?", (symbol,)
+    return conn.execute(sql + " ORDER BY id", params).fetchall()
+
+
+def _order(conn, order_id):
+    return conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+
+
+def _position(conn, position_id):
+    return conn.execute("SELECT * FROM positions WHERE id = ?", (position_id,)).fetchone()
+
+
+def _positions(conn, symbol):
+    return conn.execute("SELECT * FROM positions WHERE symbol = ? ORDER BY id", (symbol,)).fetchall()
+
+
+def _lines(row, step):
+    """Every line a row's decision log holds under one step, in order."""
+    return [line for entry in json.loads(row["log"]) if entry["step"] == step for line in entry["lines"]]
+
+
+def _insert_position(conn, account, symbol, style, *, stop, at, entry=100.0, target=None):
+    """An open position written straight to the table (the accounts are started first)."""
+    ensure_started(conn, at)
+    stamp = at.astimezone(ET).isoformat()
+    cursor = conn.execute(
+        "INSERT INTO positions (account, symbol, style, shares, entry_price, entry_at, entry_bar_ts, stop, "
+        "initial_stop, target, status) VALUES (?, ?, ?, 10, ?, ?, ?, ?, ?, ?, 'open')",
+        (account, symbol, style, entry, stamp, stamp, stop, stop, target),
+    )
+    conn.commit()
+    return cursor.lastrowid
+
+
+def _arm_ccc(conn, day):
+    """CCC's close-above order, placed at `day`'s first regular cycle and armed by its close of $102."""
+    deck = trend_meta(trend_picks=(), on_deck=("CCC",))
+    run(conn, pt(6, 35, day), deck, view({"CCC": flat(pt(6, 35, day), 99.0)}))
+    run(conn, pt(13, 5, day), deck, view({}, closes={("CCC", date(2026, 11, day)): 102.0}))
+    [order] = _orders(conn, "CCC")
+    assert order["status"] == "armed"
+    return order
+
+
+def _equity_rows(conn):
+    rows = conn.execute("SELECT account, COUNT(*) AS n FROM equity GROUP BY account").fetchall()
+    return {row["account"]: row["n"] for row in rows}
+
+
+def _loaded(rows):
+    """A snapshot by hand from (symbol, ts, open, high, low, close) rows."""
+    intraday = pd.DataFrame(rows, columns=["symbol", "ts", "open", "high", "low", "close"]).assign(volume=1000.0)
+    intraday["ts"] = pd.to_datetime(intraday["ts"], utc=True).dt.tz_convert(ET)
+    return Loaded({}, pd.DataFrame(), intraday)
+
+
+# --- Day orders -------------------------------------------------------------------
+
+
+def test_rules_places_day_orders_only_between_7_and_12_pt(conn):
+    plans = {"AAPL": day_plan("AAPL")}
+    run(conn, pt(6, 55), day_meta(["AAPL"], plans), view({"AAPL": flat(pt(6, 55), 101.0)}))
+    assert _orders(conn) == []
+
+    run(conn, pt(7, 0), day_meta(["AAPL"], plans), view({"AAPL": flat(pt(7, 0), 101.0)}))
+    [order] = _orders(conn)
+    assert (order["account"], order["symbol"], order["style"], order["status"]) == ("rules", "AAPL", "day", "open")
+    assert (order["type"], order["expires"], order["session_date"]) == ("limit", "today", "2026-11-19")
+
+    plans["MSFT"] = day_plan("MSFT")
+    run(conn, pt(12, 0), day_meta(["AAPL", "MSFT"], plans), view({"AAPL": flat(pt(12, 0), 101.0)}))
+    assert [o["symbol"] for o in _orders(conn)] == ["AAPL"]
+
+
+def test_day_order_keeps_its_levels_and_is_one_per_ticker_per_session(conn):
+    first = day_meta(["AAPL"], {"AAPL": day_plan("AAPL", entry=100.0, stop=99.0, target=102.0)})
+    run(conn, pt(7, 0), first, view({"AAPL": bar(pt(7, 0), 101.0, 101.5, 100.8, 101.2)}))
+
+    moved = day_meta([], {"AAPL": day_plan("AAPL", entry=105.0, stop=104.0, target=107.0)})
+    run(conn, pt(7, 5), moved, view({"AAPL": bar(pt(7, 5), 101.0, 101.5, 100.8, 101.2)}))
+    [order] = _orders(conn, "AAPL")
+    assert (order["price"], order["stop"], order["target"], order["status"]) == (100.0, 99.0, 102.0, "open")
+
+    run(conn, pt(7, 10), first, view({"AAPL": bar(pt(7, 10), 100.6, 100.7, 99.8, 100.3)}))  # the limit fills
+    run(conn, pt(7, 15), first, view({"AAPL": bar(pt(7, 15), 101.0, 102.5, 100.9, 102.2)}))  # the target sells
+    [position] = _positions(conn, "AAPL")
+    assert position["status"] == "closed" and position["exit_reason"] == "target"
+
+    run(conn, pt(7, 20), first, view({"AAPL": flat(pt(7, 20), 101.0)}))
+    [order] = _orders(conn, "AAPL")
+    assert order["status"] == "filled"
+
+
+def test_rules_day_entry_log_names_the_plan_and_the_checks(conn):
+    plan = day_plan("AAPL", entry=286.10, stop=285.40, target=287.99, vwap=286.10, window_low=285.50)
+    plan["reward_risk"] = 2.7
+    rows = dict(
+        trend=[{"symbol": "AAPL", "status": "ranked", "setup": "Uptrend", "total": 81.312, "ma50": 280.0, "atr": 5.0}],
+        day=[{"symbol": "AAPL", "status": "ranked", "price": 287.0, "atr": 3.0, "score": 76.0, "passes_gate": True}],
+    )
+    run(conn, pt(7, 0), meta(day_picks=["AAPL"], day_plans={"AAPL": plan}, **rows), view({"AAPL": flat(pt(7, 0), 287)}))
+    [order] = _orders(conn)
+    assert _lines(order, 1) == [
+        "Day-trade plan, Up case: last 2 h slope +0.6%/h, price above VWAP $286.10",
+        "Setup: Uptrend · trend score 81 · in-play score 76 · Market: Risk-on",
+        "In-play gate ✓ · plan valid ✓ · reward:risk 2.7 ✓ · buy level within 0.5 × ATR of the price ✓",
+    ]
+    assert json.loads(order["where_lines"]) == ["limit = the higher of VWAP $286.10 and the 2-hour low $285.50"]
+    assert order["reason"] == "AAPL: the day plan's rule"
+
+
+def test_day_entry_log_for_a_sideways_plan_on_a_short_window_without_a_trend_rank(conn):
+    plan = day_plan("LEVX", kind="sideways", entry=51.05, stop=49.50, target=53.50, vwap=50.0, slope=-0.001,
+                    window_high=51.0, window_bars=6)
+    day = [{"symbol": "LEVX", "status": "ranked", "price": 50.6, "atr": 2.0, "score": 70.0, "passes_gate": True}]
+    run(conn, pt(7, 0), meta(mood="Mixed", day=day, day_picks=["LEVX"], day_plans={"LEVX": plan}),
+        view({"LEVX": flat(pt(7, 0), 50.6)}))
+    [order] = _orders(conn)
+    assert _lines(order, 1)[:2] == [
+        "Day-trade plan, Sideways case: last 30 min slope −0.1%/h, price above VWAP $50.00",
+        "In-play score 70 · Market: Mixed",
+    ]
+    assert json.loads(order["where_lines"]) == ["trigger = 30-minute high $51.00 × 1.001"]
+
+
+def test_stale_or_unusable_day_plans_are_never_traded(conn):
+    stale = day_plan("AAPL") | {"stale": True}
+    skip = day_plan("MSFT") | {"status": "skip"}
+    run(conn, pt(7, 0), day_meta(["AAPL", "MSFT"], {"AAPL": stale, "MSFT": skip}), view({"AAPL": flat(pt(7, 0), 101)}))
+    assert _orders(conn) == []
+
+
+def test_a_malformed_plan_never_blocks_the_cycle(conn):
+    position_id = _insert_position(conn, "rules", "STOPME", "trend", stop=95.0, at=pt(6, 35))
+    broken_day = day_plan("BAD") | {"field_from_another_version": 1}
+    broken_trend = dict(TREND_PLANS["BBB"], symbol="BADT", inputs={})  # a buy-zone plan missing its 50-day
+    plans = {"BAD": broken_day, "AAPL": day_plan("AAPL")}
+    broken = trend_meta(trend_picks=("BADT", "BBB"), on_deck=(), day_picks=["BAD", "AAPL"], day_plans=plans)
+    broken["trend_plans"] = dict(TREND_PLANS, BADT=broken_trend)
+    bars = {"STOPME": bar(pt(7, 0), 96.0, 96.0, 94.0, 94.5), "BBB": flat(pt(7, 0), 109.0)}
+    run(conn, pt(7, 0), broken, view(bars))
+    assert _position(conn, position_id)["exit_reason"] == "trend stop"
+    assert [o["symbol"] for o in _orders(conn)] == ["BBB", "AAPL"]
+
+
+def test_day_positions_are_sold_on_the_1255_bar(conn):
+    rules = _insert_position(conn, "rules", "AAPL", "day", stop=90.0, target=120.0, at=pt(9, 0))
+    claude = _insert_position(conn, "claude", "MSFT", "day", stop=90.0, target=120.0, at=pt(9, 0))
+    bars = {"AAPL": bar(et(15, 55), 101.0, 101.5, 100.5, 101.3), "MSFT": bar(et(15, 55), 99.9, 100.2, 99.5, 99.7)}
+    run(conn, pt(12, 56), meta(), view(bars))
+    for position_id, close in ((rules, 101.3), (claude, 99.7)):
+        position = _position(conn, position_id)
+        assert (position["status"], position["exit_reason"]) == ("closed", "end of day")
+        assert position["exit_price"] == round(close * 0.9995, 2)
+    assert _lines(_position(conn, rules), 5)[0] == "end of day: sold on the 12:55 PM PT bar, close $101.30"
+
+
+def test_early_close_day_exits_on_the_last_regular_bar(conn):
+    position_id = _insert_position(conn, "rules", "AAPL", "day", stop=90.0, at=pt(7, 30, 27))
+    plans = {"MSFT": day_plan("MSFT")}
+    bars = {"AAPL": bar(et(12, 55, 27), 101.0, 101.5, 100.5, 101.3), "MSFT": flat(et(12, 55, 27), 101.0)}
+    run(conn, pt(9, 56, 27), day_meta(["MSFT"], plans), view(bars))  # Nov 27 closes at 1:00 PM ET
+    position = _position(conn, position_id)
+    assert (position["exit_reason"], position["exit_price"]) == ("end of day", round(101.3 * 0.9995, 2))
+    assert _lines(position, 5)[0] == "end of day: sold on the 9:55 AM PT bar, close $101.30"
+    assert _orders(conn, "MSFT") == []  # no new day order once the exit bar has come
+
+
+def test_day_orders_expire_at_the_close(conn):
+    run(conn, pt(7, 0), day_meta(["AAPL"], {"AAPL": day_plan("AAPL")}), view({"AAPL": flat(pt(7, 0), 101.0)}))
+    run(conn, pt(13, 5), day_meta([], {}), view({}))
+    [order] = _orders(conn)
+    assert (order["status"], order["status_reason"]) == ("expired", "expired at the close")
+    assert _lines(order, 6) == ["expired at the close"]
+
+
+def test_day_position_left_open_by_a_gap_is_closed_late(conn):
+    position_id = _insert_position(conn, "rules", "AAPL", "day", stop=290.0, entry=295.0, at=pt(9, 0))
+    stop_it = bar(et(9, 40, 20), 295.0, 296.0, 280.0, 285.0)  # would hit the stop if the fill pass came first
+    run(conn, et(9, 40, 20), meta(), view({"AAPL": stop_it}, closes={("AAPL", TODAY): 300.00}))
+    position = _position(conn, position_id)
+    assert (position["exit_price"], position["exit_reason"]) == (299.85, "end of day (late)")
+    assert _lines(position, 5)[:2] == [
+        "the 12:55 PM PT exit was missed; closed at that session's last regular close $300.00",
+        "slippage −0.05% = $0.15 → $299.85",
+    ]
+
+
+def test_day_position_entered_today_is_closed_late_after_the_close(conn):
+    position_id = _insert_position(conn, "claude", "AAPL", "day", stop=90.0, at=pt(9, 0))
+    run(conn, pt(13, 5), meta(), view({}, closes={("AAPL", TODAY): 110.0}))
+    assert _position(conn, position_id)["exit_reason"] == "end of day (late)"
+
+
+def test_late_exit_without_a_usable_price_is_skipped_not_raised(conn):
+    position_id = _insert_position(conn, "rules", "AAPL", "day", stop=90.0, at=pt(9, 0))
+    run(conn, pt(6, 0, 20), meta(), view({}, prices={"AAPL": float("nan")}))
+    assert _position(conn, position_id)["status"] == "open"
+    run(conn, pt(6, 5, 20), meta(), view({}, prices={"AAPL": 104.0}))  # no close for Nov 19: the latest price
+    position = _position(conn, position_id)
+    assert (position["exit_reason"], position["exit_price"]) == ("end of day (late)", round(104.0 * 0.9995, 2))
+    assert _lines(position, 5)[0].endswith("closed at the latest price $104.00")
+
+
+def test_no_backfill_after_a_gap(conn):
+    ensure_started(conn, pt(7, 0, 18))
+    stale_id = place_order(
+        conn, "rules", symbol="MSFT", side="buy", style="day", type="limit", price=50.0, stop=45.0, target=60.0,
+        expires="today", session_date=date(2026, 11, 18), reason="rule", source="rules", why=[], where=[],
+        now=pt(7, 0, 18),
+    )
+    place_order(
+        conn, "rules", symbol="AAPL", side="buy", style="trend", type="market", price=None, stop=95.0, target=None,
+        expires="today", session_date=TODAY, reason="rule", source="rules", why=[], where=[], now=pt(9, 0),
+    )
+    process_fills(conn, pt(9, 0), {"AAPL": flat(pt(9, 0), 100.0)}, {"AAPL": 100.0})
+
+    bars = {"AAPL": bar(pt(11, 0), 98.5, 99.0, 97.0, 98.0), "MSFT": bar(pt(11, 0), 45.0, 46.0, 40.0, 45.0)}
+    run(conn, pt(11, 0), meta(), view(bars))  # no run from 9:00 to 11:00 PT
+    [position] = open_positions(conn)
+    assert (position["symbol"], position["stop"]) == ("AAPL", 95.0)
+    stale = _order(conn, stale_id)
+    assert (stale["status"], stale["status_reason"]) == ("expired", "expired at the close")
+    assert _positions(conn, "MSFT") == []
+
+
+# --- The market view -------------------------------------------------------------
+
+
+def test_stale_bar_fills_nothing(conn):
+    loaded = _loaded([
+        ("AAPL", pt(7, 0), 100.0, 101.0, 99.0, 100.5),    # 20 minutes old at 7:20
+        ("MSFT", pt(7, 10), 50.0, 51.0, 49.0, 50.5),
+        ("MSFT", pt(7, 15), 50.5, 50.8, 50.1, 50.2),      # 5 minutes old
+        ("MSFT", pt(7, 25), 60.0, 60.0, 60.0, 60.0),      # after now: not seen yet
+    ])
+    market = market_view(loaded, pt(7, 20))
+    assert market.bars == {"MSFT": Bar(pt(7, 15), 50.5, 50.8, 50.1, 50.2)}
+    assert market.prices == {"AAPL": 100.5, "MSFT": 50.2}
+
+    ensure_started(conn, pt(7, 20))
+    place_order(
+        conn, "rules", symbol="AAPL", side="buy", style="day", type="limit", price=101.0, stop=95.0, target=None,
+        expires="today", session_date=TODAY, reason="rule", source="rules", why=[], where=[], now=pt(6, 50),
+    )
+    run(conn, pt(7, 20), meta(), market)
+    assert open_positions(conn) == [] and _orders(conn, "AAPL")[0]["status"] == "open"
+
+
+def test_market_view_has_no_bars_outside_the_regular_session(home):
+    assert make_home_snapshot(home, FAKE_NOW)  # 5:45 AM PT: pre-market
+    loaded = load_snapshot(paths().data)
+    market = market_view(loaded, FAKE_NOW)
+    assert market.bars == {}
+    assert set(market.prices) == {"UPCO", "DOWNCO", "NEWCO", "LEVX", "SPY", "QQQ", "^VIX"}
+    yesterday = date(2026, 11, 18)
+    assert market.close_on("UPCO", yesterday) == pytest.approx(loaded.daily_for("UPCO")["close"].iloc[-1])
+    assert market.close_on("UPCO", TODAY) is None  # no regular-session bars yet
+
+
+# --- Trend orders -----------------------------------------------------------------
+
+
+def test_rules_trend_orders_at_the_first_regular_cycle_only(conn):
+    bars = {
+        "AAA": bar(pt(6, 35), 100.0, 100.5, 99.8, 100.2),
+        "BBB": bar(pt(6, 35), 109.0, 110.0, 108.5, 109.5),
+        "CCC": flat(pt(6, 35), 99.0),
+    }
+    run(conn, pt(6, 35), trend_meta(), view(bars))
+
+    [aaa] = open_positions(conn)
+    assert (aaa["symbol"], aaa["account"], aaa["style"]) == ("AAA", "rules", "trend")
+    assert aaa["entry_price"] == round(100.2 * 1.0005, 2) and aaa["stop"] == 98.0
+    [buy_now] = _orders(conn, "AAA")
+    assert (buy_now["type"], buy_now["cap"], buy_now["target"]) == ("market", pytest.approx(101.97), None)
+    [bbb] = _orders(conn, "BBB")
+    assert (bbb["status"], bbb["type"], bbb["price"], bbb["style"]) == ("open", "limit", 100.0, "trend")
+    [ccc] = _orders(conn, "CCC")
+    assert (ccc["status"], ccc["type"], ccc["price"]) == ("open", "close_above", pytest.approx(101.0))
+    assert _orders(conn, "DDD") == []
+    assert _lines(ccc, 1) == [
+        "Trend plan, Buy only on a close above $101.00",
+        "Setup: Near the 200-day · trend score 81 · Market: Risk-on",
+    ]
+
+    run(conn, pt(6, 40), trend_meta(), view({s: replace(b, ts=pt(6, 40)) for s, b in bars.items()}))
+    assert len(_orders(conn)) == 3
+
+
+def test_risk_off_blocks_new_trend_entries_but_not_day_trades(conn):
+    armed = _arm_ccc(conn, 18)
+    risk_off = trend_meta(mood="Risk-off", day_picks=["XYZ"], day_plans={"XYZ": day_plan("XYZ")})
+    bars = {"AAA": flat(pt(6, 35), 100.2), "CCC": flat(pt(6, 35), 103.0), "XYZ": flat(pt(6, 35), 100.5)}
+    run(conn, pt(6, 35), risk_off, view(bars))
+
+    order = _order(conn, armed["id"])
+    assert (order["status"], order["status_reason"]) == ("cancelled", "cancelled: market is Risk-off")
+    assert open_positions(conn) == []
+    assert [o["id"] for o in _orders(conn)] == [armed["id"]]  # nothing new
+    assert get_note(conn, "trend_skipped").startswith("2026-11-19: no new trend entries")
+    assert get_note(conn, "trend_skipped").endswith(risk_off["mood"]["line"])
+
+    run(conn, pt(7, 0), risk_off, view({"XYZ": flat(pt(7, 0), 100.5)}))
+    [day_order] = _orders(conn, "XYZ")
+    assert (day_order["style"], day_order["status"]) == ("day", "open")
+
+    run(conn, pt(6, 35, 20), trend_meta(trend_picks=(), on_deck=()), view({"XYZ": flat(pt(6, 35, 20), 100.5)}))
+    assert get_note(conn, "trend_skipped") == ""
+
+
+def test_mood_unknown_does_not_block_trend_entries(conn):
+    unknown = trend_meta(mood="Unknown", trend_picks=("BBB",), on_deck=())
+    run(conn, pt(6, 35), unknown, view({"BBB": flat(pt(6, 35), 109.0)}))
+    [order] = _orders(conn, "BBB")
+    assert order["status"] == "open"
+
+
+def test_close_above_trigger_fills_at_the_next_open(conn):
+    order = _arm_ccc(conn, 19)
+    assert order["session_date"] == "2026-11-20"
+    assert _lines(order, 2) == [
+        "closed at $102.00 above the trigger $101.00; buys at the next session's first regular bar"
+    ]
+
+    deck = trend_meta(trend_picks=(), on_deck=("CCC",))
+    run(conn, pt(6, 0, 20), deck, view({}))  # pre-market: the armed order waits
+    assert _order(conn, order["id"])["status"] == "armed"
+
+    run(conn, pt(6, 35, 20), deck, view({"CCC": bar(pt(6, 35, 20), 102.5, 103.4, 102.2, 103.0)}))
+    [position] = open_positions(conn)
+    assert (position["symbol"], position["style"], position["entry_price"]) == ("CCC", "trend", 103.05)
+    assert any("closed above the trigger at the last close" in line for line in _lines(position, 2))
+    assert len(_orders(conn, "CCC")) == 1
+
+
+def test_close_above_not_met_expires(conn):
+    deck = trend_meta(trend_picks=(), on_deck=("CCC",))
+    run(conn, pt(6, 35), deck, view({"CCC": flat(pt(6, 35), 99.0)}))
+    run(conn, pt(13, 5), deck, view({}, closes={("CCC", TODAY): 100.5}))
+    [order] = _orders(conn, "CCC")
+    assert (order["status"], order["status_reason"]) == ("expired", "did not close above $101.00")
+
+
+def test_armed_order_expires_if_the_next_session_is_missed(conn):
+    armed = _arm_ccc(conn, 19)
+    deck = trend_meta(trend_picks=(), on_deck=("CCC",))
+    run(conn, pt(6, 35, 23), deck, view({"CCC": flat(pt(6, 35, 23), 103.0)}))
+    order = _order(conn, armed["id"])
+    assert (order["status"], order["status_reason"]) == ("expired", "the next session was missed")
+    assert open_positions(conn) == []
+
+
+def test_armed_order_expires_after_its_session_passes_with_no_regular_cycle(conn):
+    armed = _arm_ccc(conn, 19)
+    closes = {("CCC", date(2026, 11, 20)): 104.0}
+    run(conn, pt(13, 5, 20), trend_meta(trend_picks=(), on_deck=("CCC",)), view({}, closes=closes))
+    order = _order(conn, armed["id"])
+    assert (order["status"], order["status_reason"]) == ("expired", "the next session was missed")
+
+
+# --- Trailing stops ---------------------------------------------------------------
+
+
+def _trend_row(symbol, ma50, atr=4.0):
+    return {"symbol": symbol, "status": "ranked", "setup": "Uptrend", "total": 70.0, "ma50": ma50, "atr": atr}
+
+
+def test_trailing_stop_waits_for_a_close_above_the_50_day_and_only_rises(conn):
+    position_id = _insert_position(conn, "rules", "XYZ", "trend", stop=90.0, at=pt(7, 0, 18))
+
+    trail_stops(conn, pt(13, 5, 18), meta(trend=[_trend_row("XYZ", 120.0)]), date(2026, 11, 18), lambda s, d: 100.0)
+    assert _position(conn, position_id)["stop"] == 90.0
+
+    trail_stops(conn, pt(13, 5), meta(trend=[_trend_row("XYZ", 120.0)]), TODAY, lambda s, d: 125.0)
+    position = _position(conn, position_id)
+    assert position["stop"] == pytest.approx(118.0)
+    assert _lines(position, 4) == [
+        "2026-11-19: trailed to $118.00 = the lower of the 50-day $120.00 − half a typical day's range and the "
+        "close $125.00 − one typical day's range $4.00"
+    ]
+
+    trail_stops(conn, pt(13, 5, 20), meta(trend=[_trend_row("XYZ", 115.0)]), date(2026, 11, 20), lambda s, d: 116.0)
+    assert _position(conn, position_id)["stop"] == pytest.approx(118.0)
+
+
+def test_claude_positions_do_not_trail(conn):
+    rules_id = _insert_position(conn, "rules", "XYZ", "trend", stop=90.0, at=pt(7, 0))
+    claude_id = _insert_position(conn, "claude", "QRS", "trend", stop=90.0, at=pt(7, 0))
+    closes = {("XYZ", TODAY): 125.0, ("QRS", TODAY): 125.0}
+    run(conn, pt(13, 5), meta(trend=[_trend_row("XYZ", 120.0), _trend_row("QRS", 120.0)]), view({}, closes=closes))
+    assert _position(conn, rules_id)["stop"] == pytest.approx(118.0)
+    assert _position(conn, claude_id)["stop"] == 90.0
+
+
+def test_position_in_a_removed_ticker_is_still_managed(conn):
+    gone = _insert_position(conn, "rules", "GONE", "trend", stop=95.0, at=pt(6, 35))
+    kept = _insert_position(conn, "rules", "OLD", "trend", stop=80.0, at=pt(6, 35))
+    run(conn, pt(7, 0), meta(), view({"GONE": bar(pt(7, 0), 96.0, 96.5, 94.0, 94.5), "OLD": flat(pt(7, 0), 100.0)}))
+    assert _position(conn, gone)["exit_reason"] == "trend stop"
+
+    run(conn, pt(13, 5), meta(), view({}, closes={("OLD", TODAY): 150.0}))
+    assert _position(conn, kept)["stop"] == 80.0
+
+
+# --- The cycle --------------------------------------------------------------------
+
+
+def test_accounts_wait_for_a_trading_day(conn):
+    saturday = pt(7, 0, 21)
+    run(conn, saturday, day_meta(["AAPL"], {"AAPL": day_plan("AAPL")}), view({"AAPL": flat(saturday, 101.0)}))
+    assert started_on(conn) is None
+    assert _equity_rows(conn) == {}
+    assert _orders(conn) == []
+
+
+def test_cycle_records_one_equity_point_per_regular_cycle(conn):
+    run(conn, pt(6, 35), meta(), view({"QQQ": flat(pt(6, 35), 500.0)}))
+    run(conn, pt(6, 40), meta(), view({"QQQ": flat(pt(6, 40), 501.0)}))
+    run(conn, pt(6, 50), meta(), view({}, prices={"QQQ": 501.0}))  # no fresh bar: no fills, no point
+    run(conn, pt(13, 5), meta(), view({}, prices={"QQQ": 502.0}))
+    assert _equity_rows(conn) == {"rules": 3, "claude": 3}
+    run(conn, pt(13, 10), meta(), view({}, prices={"QQQ": 502.0}))
+    assert _equity_rows(conn) == {"rules": 3, "claude": 3}

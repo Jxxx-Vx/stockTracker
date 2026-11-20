@@ -497,17 +497,18 @@ def record_rejected(
 
 def _set_status(
     conn: sqlite3.Connection, order_id: int, status: str, why: str, now: datetime, *, lines: list[str] | None = None,
-    step: int = 6, type: str | None = None, position_id: int | None = None,
+    step: int = 6, type: str | None = None, position_id: int | None = None, session_date: date | None = None,
 ) -> None:
     """Change an order's status; log `lines` (default: `why`) under `step` unless it filled."""
     _require(status in ORDER_STATUSES, f"unknown order status {status!r}")
     _require(type is None or type in ORDER_TYPES, f"unknown order type {type!r}")
     _require(step in STEP_TITLES, f"no decision-log step {step!r}")
     closed_at = None if status in LIVE_STATUSES else _iso(now)
+    session = None if session_date is None else session_date.isoformat()
     updated = conn.execute(
         "UPDATE orders SET status = ?, status_reason = ?, closed_at = ?, type = COALESCE(?, type), "
-        "position_id = COALESCE(?, position_id) WHERE id = ?",
-        (status, why, closed_at, type, position_id, order_id),
+        "position_id = COALESCE(?, position_id), session_date = COALESCE(?, session_date) WHERE id = ?",
+        (status, why, closed_at, type, position_id, session, order_id),
     )
     if updated.rowcount == 0:
         raise KeyError(f"no order {order_id}")
@@ -518,14 +519,15 @@ def _set_status(
 
 def set_order_status(
     conn: sqlite3.Connection, order_id: int, status: str, why: str, now: datetime, *, step: int = 6,
-    type: str | None = None,
+    type: str | None = None, session_date: date | None = None,
 ) -> None:
     """Set an order's status with `why` as its reason, logged under `step` unless the order filled.
 
-    `type` changes the order type too, e.g. an armed close-above order becoming a market order.
+    `type` changes the order type too, e.g. an armed close-above order becoming a market order, and
+    `session_date` moves it to another session, e.g. a close-above order armed for the next one.
     """
     with conn:
-        _set_status(conn, order_id, status, why, now, step=step, type=type)
+        _set_status(conn, order_id, status, why, now, step=step, type=type, session_date=session_date)
 
 
 def append_log(conn: sqlite3.Connection, order_id: int, step: int, text: str, now: datetime) -> None:
@@ -538,6 +540,13 @@ def append_log(conn: sqlite3.Connection, order_id: int, step: int, text: str, no
 def live_orders(conn: sqlite3.Connection, account: str | None = None) -> list[sqlite3.Row]:
     """Orders that are open or armed, oldest first."""
     return _orders(conn, account, LIVE_STATUSES)
+
+
+def session_orders(conn: sqlite3.Connection, account: str, session: date) -> list[sqlite3.Row]:
+    """Every order of one account for one session, in any status, oldest first."""
+    return conn.execute(
+        "SELECT * FROM orders WHERE account = ? AND session_date = ? ORDER BY id", (account, session.isoformat())
+    ).fetchall()
 
 
 def _orders(

@@ -1,0 +1,261 @@
+"""One simulation cycle for both accounts (addendum A11), in a fixed order, on the latest snapshot.
+
+The simulation never backfills: a cycle looks only at each symbol's latest fresh bar, so whatever happened while
+the PC was off or asleep is never traded. The one exception is a day position whose end-of-day exit was missed,
+which is closed at that session's last regular close, because a day trade is never held overnight.
+"""
+
+import logging
+import math
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
+from sqlite3 import Connection, Row
+
+import pandas as pd
+
+from tracker import rules_account
+from tracker.accounts import (
+    Bar,
+    close_position,
+    ensure_started,
+    get_note,
+    live_orders,
+    open_positions,
+    process_fills,
+    record_equity,
+    set_note,
+    set_order_status,
+)
+from tracker.config import BAR_FRESH_MINUTES, RULES_DAY_ORDERS_FROM_ET, RULES_DAY_ORDERS_UNTIL_ET, SLIPPAGE
+from tracker.market import (
+    ET,
+    REGULAR_OPEN,
+    format_pt_time,
+    is_regular_time,
+    is_trading_day,
+    last_regular_bar_start,
+    next_trading_day,
+    regular_close,
+)
+from tracker.plans import money, regular_bars
+from tracker.snapshot import Loaded
+
+log = logging.getLogger(__name__)
+
+TREND_DONE_NOTE = "trend_done"  # the ET date whose first regular cycle placed the trend orders
+CLOSE_DONE_NOTE = "close_done"  # the ET date whose after-the-close step has run
+EXPIRED_AT_CLOSE = "expired at the close"
+SESSION_MISSED = "the next session was missed"
+OHLC = ["open", "high", "low", "close"]
+_MINUS = "−"  # the minus sign shown to the user
+
+
+@dataclass
+class MarketView:
+    bars: dict[str, Bar]  # each symbol's latest regular-session bar, when fills are allowed now; else empty
+    prices: dict[str, float]  # each symbol's latest price, any session
+    close_on: Callable[[str, date], float | None]  # a symbol's last regular-session close on a date
+
+
+# --- The market view ----------------------------------------------------------------
+
+
+def _usable(value) -> float | None:
+    """A price that may be traded at: a finite number above 0, as a float; else None."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return float(value) if math.isfinite(value) and value > 0 else None
+
+
+def _priced(column: pd.Series) -> pd.Series:
+    """Which rows of a price column hold a finite price above 0."""
+    return (column > 0) & (column < math.inf)
+
+
+def market_view(loaded: Loaded, now: datetime) -> MarketView:
+    """What a cycle at `now` may see of the snapshot's 5-minute bars, never a bar from after `now`.
+
+    `bars` is filled only during the regular session: each symbol's latest regular-session bar of today, left
+    out when it started more than BAR_FRESH_MINUTES before `now`.
+    """
+    intraday = loaded.intraday[loaded.intraday["ts"] <= now].sort_values("ts", kind="stable")
+    latest = intraday[_priced(intraday["close"])].groupby("symbol")["close"].last()
+    prices = {symbol: float(close) for symbol, close in latest.items()}
+    bars = {}
+    if is_regular_time(now):
+        today = now.astimezone(ET).date()
+        stamps = intraday["ts"].dt.tz_convert(ET)
+        fresh = (
+            (stamps.dt.date == today)
+            & (stamps.dt.time >= REGULAR_OPEN)
+            & (stamps.dt.time < regular_close(today))
+            & (intraday["ts"] >= now - timedelta(minutes=BAR_FRESH_MINUTES))
+        )
+        for column in OHLC:
+            fresh &= _priced(intraday[column])
+        for row in intraday[fresh].groupby("symbol").tail(1).itertuples(index=False):
+            bars[row.symbol] = Bar(row.ts.to_pydatetime(), *(float(getattr(row, column)) for column in OHLC))
+    return MarketView(bars, prices, _close_on(loaded))
+
+
+def _close_on(loaded: Loaded) -> Callable[[str, date], float | None]:
+    def close_on(symbol: str, day: date) -> float | None:
+        """The close of `symbol`'s last regular-session bar on `day`, or None when it has none."""
+        closes = regular_bars(loaded.intraday_for(symbol).sort_index(), day)["close"]
+        closes = closes[_priced(closes)]
+        return float(closes.iloc[-1]) if len(closes) else None
+
+    return close_on
+
+
+# --- The cycle ----------------------------------------------------------------------
+
+
+def run(conn: Connection, now: datetime, meta: dict, market: MarketView) -> None:
+    """One cycle for both accounts, in this order:
+
+    - start the accounts on a trading day, and do nothing until they exist
+    - close day positions whose end-of-day exit was missed ("end of day (late)")
+    - expire live orders left over from an earlier session
+    - with fresh regular-session bars: the Rules trend orders (the day's first such cycle only), the fill pass,
+      the Rules day orders from 7:00 AM to 12:00 PM PT, and the end-of-day exit on the day's last regular bar
+    - once after the close on a trading day: expire today's orders, judge close-above triggers, trail the stops
+    - an equity point whenever the fill pass or the after-the-close step ran
+    """
+    if not ensure_started(conn, now):
+        return
+    et = now.astimezone(ET)
+    today, clock = et.date(), et.time()
+    _close_missed_day_exits(conn, now, market)
+    _expire_earlier_orders(conn, now, today)
+
+    fills_ran = bool(market.bars)
+    if fills_ran:
+        if get_note(conn, TREND_DONE_NOTE) != today.isoformat():
+            rules_account.place_trend_orders(conn, now, meta)
+            set_note(conn, TREND_DONE_NOTE, today.isoformat())
+        process_fills(conn, now, market.bars, market.prices)
+        exit_bar = last_regular_bar_start(today)
+        if RULES_DAY_ORDERS_FROM_ET <= clock < min(RULES_DAY_ORDERS_UNTIL_ET, exit_bar):
+            rules_account.place_day_orders(conn, now, meta)
+        if clock >= exit_bar:
+            _day_exits(conn, now, market.bars)
+
+    settled = _after_the_close(conn, now, today, clock, meta, market)
+    if fills_ran or settled:
+        record_equity(conn, now, market.prices)
+
+
+def run_from_snapshot(conn: Connection, now: datetime, loaded: Loaded) -> None:
+    """One cycle on a loaded snapshot."""
+    run(conn, now, loaded.meta, market_view(loaded, now))
+
+
+def _sold(price: float) -> tuple[float, str]:
+    """A sale at `price` after slippage against us, rounded to cents, with its slippage line."""
+    fill = round(price * (1 - SLIPPAGE), 2)
+    return fill, f"slippage {_MINUS}{SLIPPAGE:.2%} = {money(price - fill)} → {money(fill)}"
+
+
+def _close_missed_day_exits(conn: Connection, now: datetime, market: MarketView) -> None:
+    """Close each day position the end-of-day exit missed, at its session's last regular close.
+
+    That is one entered before today, or today once the session has closed. The latest price stands in for an
+    unknown close; a position with no usable price at all waits for the next cycle.
+    """
+    et = now.astimezone(ET)
+    today, after_close = et.date(), et.time() >= regular_close(et.date())
+    for position in open_positions(conn):
+        if position["style"] != "day":
+            continue
+        symbol = position["symbol"]
+        entered = datetime.fromisoformat(position["entry_at"]).astimezone(ET).date()
+        if not (entered < today or (entered == today and after_close)):
+            continue
+        exit_bar = datetime.combine(entered, last_regular_bar_start(entered), tzinfo=ET)
+        missed = f"the {format_pt_time(exit_bar)} PT exit was missed"
+        if (price := _usable(market.close_on(symbol, entered))) is not None:
+            line = f"{missed}; closed at that session's last regular close {money(price)}"
+        elif (price := _usable(market.prices.get(symbol))) is not None:
+            line = (
+                f"{missed}, and that session's last regular close is unknown; closed at the latest price {money(price)}"
+            )
+        else:
+            log.warning("%s: day position %s missed its exit and has no usable price yet", symbol, position["id"])
+            continue
+        fill, slippage = _sold(price)
+        close_position(conn, position["id"], fill, "end of day (late)", [line, slippage], now)
+
+
+def _expire_earlier_orders(conn: Connection, now: datetime, today: date) -> None:
+    """Expire live orders from an earlier session: today-only orders, and armed orders whose session passed."""
+    for order in live_orders(conn):
+        if order["session_date"] is None or date.fromisoformat(order["session_date"]) >= today:
+            continue
+        if order["status"] == "armed":
+            set_order_status(conn, order["id"], "expired", SESSION_MISSED, now)
+        elif order["expires"] == "today":
+            set_order_status(conn, order["id"], "expired", EXPIRED_AT_CLOSE, now)
+
+
+def _day_exits(conn: Connection, now: datetime, bars: dict[str, Bar]) -> None:
+    """Sell every open day position, in both accounts, at its bar's close: the day's last regular bar.
+
+    One with no usable bar now is left for the late exit after the close.
+    """
+    for position in open_positions(conn):
+        if position["style"] != "day":
+            continue
+        bar = bars.get(position["symbol"])
+        close = None if bar is None else _usable(bar.close)
+        if close is None:
+            log.warning("%s: no usable bar for the end-of-day exit; left for the late exit", position["symbol"])
+            continue
+        fill, slippage = _sold(close)
+        line = f"end of day: sold on the {format_pt_time(bar.ts)} PT bar, close {money(close)}"
+        close_position(conn, position["id"], fill, "end of day", [line, slippage], now)
+
+
+def _after_the_close(
+    conn: Connection, now: datetime, today: date, clock: time, meta: dict, market: MarketView
+) -> bool:
+    """Once per trading day after the regular close: settle today's orders, then trail the Rules stops.
+
+    Today-only orders expire, except close-above triggers, which are judged on the close: met, the order is armed
+    to buy at the next session's first regular bar; not met, it expires. An armed order whose session this was
+    never got a regular cycle, so it expires. True when this step ran.
+    """
+    if not is_trading_day(today) or clock < regular_close(today):
+        return False
+    if get_note(conn, CLOSE_DONE_NOTE) == today.isoformat():
+        return False
+    for order in live_orders(conn):
+        if order["expires"] != "today" or order["session_date"] != today.isoformat():
+            continue
+        if order["status"] == "armed":
+            set_order_status(conn, order["id"], "expired", SESSION_MISSED, now)
+        elif order["type"] == "close_above":
+            _judge_close_above(conn, order, now, today, market.close_on(order["symbol"], today))
+        else:
+            set_order_status(conn, order["id"], "expired", EXPIRED_AT_CLOSE, now)
+    rules_account.trail_stops(conn, now, meta, today, market.close_on)
+    set_note(conn, CLOSE_DONE_NOTE, today.isoformat())
+    return True
+
+
+def _judge_close_above(conn: Connection, order: Row, now: datetime, today: date, close: float | None) -> None:
+    """Arm a close-above order for the next session when today's close beat its trigger; else expire it."""
+    trigger, close = order["price"], _usable(close)
+    if close is not None and close > trigger:
+        why = (
+            f"closed at {money(close)} above the trigger {money(trigger)}; "
+            "buys at the next session's first regular bar"
+        )
+        set_order_status(conn, order["id"], "armed", why, now, step=2, session_date=next_trading_day(today))
+        return
+    if close is None:
+        why = f"no regular-session close to judge the trigger {money(trigger)} against"
+    else:
+        why = f"did not close above {money(trigger)}"
+    set_order_status(conn, order["id"], "expired", why, now)
