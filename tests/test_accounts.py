@@ -363,6 +363,21 @@ def test_bad_stop_and_zero_share_size_are_rejected(conn):
     assert open_positions(conn) == [] and _cash(conn, "claude") == 100_000.0
 
 
+def test_a_buy_filling_at_or_above_its_target_is_rejected(conn):
+    t = et(9, 50)
+    above = _place(conn, "claude", symbol="HHH", type="market", price=None, stop=95.0, target=100.0, now=t)
+    at = _place(conn, "claude", symbol="III", type="market", price=None, stop=95.0, target=100.05, now=t)
+    below = _place(conn, "claude", symbol="JJJ", type="market", price=None, stop=95.0, target=100.06, now=t)
+    bar = Bar(t, 100, 101, 99, 100)  # a market buy fills at $100.05 after slippage
+    process_fills(conn, t, {"HHH": bar, "III": bar, "JJJ": bar}, {})
+    for order_id in (above, at):
+        row = _row(conn, "orders", order_id)
+        assert (row["status"], row["status_reason"]) == ("rejected", "fill is at or above the target")
+        assert _log(row)[-1]["step"] == 6 and _lines(_log(row), 6)[0] == "fill is at or above the target"
+    assert _row(conn, "orders", below)["status"] == "filled"
+    assert [p["symbol"] for p in open_positions(conn)] == ["JJJ"]
+
+
 def test_ten_open_positions_block_a_new_one(conn):
     ensure_started(conn, NOW)
     for i in range(10):

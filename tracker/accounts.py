@@ -763,7 +763,7 @@ def _buy(
 
     `note` says when the bar was judged on its close only.
     """
-    account, symbol, stop = order["account"], order["symbol"], order["stop"]
+    account, symbol, stop, target = order["account"], order["symbol"], order["stop"], order["target"]
     held = open_positions(conn, account)
     sizing = None
     if order["cap"] is not None and bar.close > order["cap"]:
@@ -778,6 +778,8 @@ def _buy(
             problem = f"{MAX_DAY_POSITIONS} day positions already open"
         elif not stop < fill:
             problem = "stop is not below the fill price"
+        elif target is not None and not fill < target:
+            problem = "fill is at or above the target"
         else:
             fraction = order["risk_fraction"] if order["risk_fraction"] is not None else ACCOUNT_RISK_FRACTION
             sizing = size_position(_equity(conn, account, prices), _cash(conn, account), fill, stop, fraction)
@@ -789,7 +791,6 @@ def _buy(
         _set_status(conn, order["id"], "rejected", problem, now, lines=[problem, *detail])
         return
     _add_cash(conn, account, -sizing.shares * fill)
-    target = order["target"]
     log = json.loads(order["log"]) + [
         _entry(2, [_order_line(order), *json.loads(order["where_lines"]), _bar_line(bar), *note, *fill_lines], now),
         _entry(3, sizing_lines(sizing, fill, stop), now),
