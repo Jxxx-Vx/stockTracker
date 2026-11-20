@@ -446,15 +446,21 @@ def _fresh_snapshot(p: Paths, started: datetime, refresh: Callable[..., bool], l
     return load_snapshot(p.data) if saved else snapshot
 
 
-def _claude_account(p: Paths, prices: dict[str, float]) -> dict | None:
-    """The Claude account as the Accounts tab shows it, read-only; None before the database exists."""
-    conn = connect_readonly(p.data / DB_FILE)
-    if conn is None:
-        return None
+def _claude_account(p: Paths, prices: dict[str, float], log: Path) -> dict | None:
+    """The Claude account as the Accounts tab shows it, read-only; None before the database exists, or when it
+    can't be read (logged), so the run goes on without it."""
     try:
-        return account_view(conn, ACCOUNT, prices)
-    finally:
-        conn.close()
+        conn = connect_readonly(p.data / DB_FILE)
+        if conn is None:
+            return None
+        try:
+            return account_view(conn, ACCOUNT, prices)
+        finally:
+            conn.close()
+    except Exception:
+        _append_log(log, "error", f"the Claude account could not be read; the run goes on without it\n"
+                    f"{traceback.format_exc()}")
+        return None
 
 
 # --- Running Claude ----------------------------------------------------------
@@ -647,7 +653,7 @@ def _research(
     snapshot = _fresh_snapshot(p, started, refresh, log)
     meta = snapshot.meta if snapshot else None
     prices = market_view(snapshot, started).prices if snapshot else {}
-    account = _claude_account(p, prices)
+    account = _claude_account(p, prices, log)
     prompt = build_prompt(
         p.prompt.read_text(encoding="utf-8"),
         meta,
@@ -694,7 +700,11 @@ def _research(
         return {"state": "failed", "message": f"claude failed (exit code {code}): {detail}{blocked_note}"}
 
     # The run finished, so its orders count whatever the analysis checks say.
-    status["orders"] = _hand_over_orders(p, settings, meta, account, prices, started, status["model"])
+    try:
+        status["orders"] = _hand_over_orders(p, settings, meta, account, prices, started, status["model"])
+    except Exception as exc:
+        _append_log(log, "error", traceback.format_exc())
+        status["orders"] = _orders_status("kept", f"orders could not be handed over: {exc}; previous orders kept")
     problems, events_problems = _check_and_swap(p)
     if problems:
         return {"state": "failed", "message": "; ".join(problems) + blocked_note}

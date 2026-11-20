@@ -1,5 +1,6 @@
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -499,6 +500,41 @@ def test_no_orders_file_keeps_previous_orders(home):
 
     assert st["state"] == "done" and st["orders"] == NO_ORDERS_FILE
     assert earlier.read_text(encoding="utf-8") == '{"from": "an earlier run"}'
+
+
+def test_a_hand_over_failure_keeps_previous_orders_and_still_swaps_the_analysis(home, monkeypatch):
+    def broken(*args, **kwargs):
+        raise OSError("orders.pending.json is open in another program")
+
+    monkeypatch.setattr(research, "write_pending", broken)
+
+    st = run_research(runner=writing_runner(GOOD, orders=GOOD_ORDERS), claude_path="claude", now=now)
+
+    assert st["state"] == "done" and analysis_text(home) == GOOD
+    assert st["orders"] == {
+        "state": "kept",
+        "message": "orders could not be handed over: orders.pending.json is open in another program; "
+                   "previous orders kept",
+        "accepted": 0,
+        "dropped": [],
+    }
+    assert "orders.pending.json is open in another program" in log_text(st)
+
+
+def test_an_unreadable_claude_account_does_not_stop_the_run(home, monkeypatch):
+    def broken(*args, **kwargs):
+        raise sqlite3.DatabaseError("file is not a database")
+
+    monkeypatch.setattr(research, "account_view", broken)
+    (home / "data").mkdir(exist_ok=True)
+    (home / "data" / "accounts.db").write_bytes(b"")
+    runner = writing_runner(GOOD, orders="[]")
+
+    st = run_research(runner=runner, claude_path="claude", now=now)
+
+    assert st["state"] == "done" and st["orders"]["state"] == "applied"
+    assert NOT_STARTED in runner.calls[0]["prompt"]
+    assert "the Claude account could not be read" in log_text(st)
 
 
 def raises_timeout(cmd, prompt, cwd, timeout_s):
