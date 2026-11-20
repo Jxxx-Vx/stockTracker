@@ -1,6 +1,7 @@
 """Claude's orders (A11): validating the research run's file, handing it over, and applying it in the loop."""
 
 import json
+import time
 from dataclasses import asdict
 from datetime import date, datetime
 
@@ -424,6 +425,23 @@ def test_a_plan_that_is_not_ok_counts_as_no_plan(conn, tmp_path):
     apply(conn, tmp_path)
     [order] = _claude_orders(conn)
     assert _lines(order, 1)[1:3] == [f"Rule plan at the time: {wait['line']}", "Claude acted without a rule plan"]
+
+
+def test_a_huge_orders_file_applies_quickly_with_one_row_for_the_overflow(conn, tmp_path):
+    ensure_started(conn, pt(6, 0))
+    valid, dropped = validate([dict(GOOD[0])] * 5000, held={})
+    pending(tmp_path, valid, dropped)
+    started = time.perf_counter()
+    assert apply(conn, tmp_path) is True
+    assert time.perf_counter() - started < 5  # one rejected row per dropped entry took about 11 s
+    rejected = [row for row in _claude_orders(conn) if row["status"] == "rejected"]
+    assert len(rejected) <= 50 + 1
+    assert [row["status_reason"] for row in rejected[:-1]] == ["invalid in Claude's orders file: duplicate buy"] * 49
+    summary = rejected[-1]
+    assert summary["symbol"] == "?"
+    assert summary["status_reason"] == "4,950 more entries dropped: too many entries (limit 50)"
+    assert _lines(summary, 6) == [summary["status_reason"]]
+    assert len(live_orders(conn, "claude")) == 1
 
 
 def test_hostile_entries_go_all_the_way_through(conn, tmp_path):

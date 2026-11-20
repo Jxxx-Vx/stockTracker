@@ -48,6 +48,7 @@ SELL_ORDERS = ("market", "limit")
 NUMBER_FIELDS = ("price", "stop", "target")
 ENTRY_KEYS = ("symbol", "action", "style", "order", "price", "stop", "target", "expires", "reason")
 PRICE_REQUIRED = "price is required for a limit or trigger order"
+TOO_MANY = f"too many entries (limit {MAX_ORDER_ENTRIES})"
 STALE = "expired before the server saw it"
 _MINUS = "−"  # the minus sign shown to the user
 _EPS = 1e-9  # float tolerance when a level sits exactly on the "followed" limit
@@ -146,7 +147,7 @@ def validate_orders(
     for index, entry in enumerate(raw):
         try:
             if index >= MAX_ORDER_ENTRIES:
-                raise _Dropped(f"too many entries (limit {MAX_ORDER_ENTRIES})")
+                raise _Dropped(TOO_MANY)
             order = _normalised(entry, tickers, held, prices, bought)
         except _Dropped as drop:
             dropped.append({"entry": _shortened(entry), "reason": str(drop)})
@@ -333,8 +334,9 @@ def apply_pending(conn: Connection, data_dir: Path, now: datetime, prices: Mappi
     """Apply a research run's hand-over file, if there is one, then delete it; True when a file was applied.
 
     Every live Claude order is cancelled, replaced by the file's valid entries, each re-checked against the
-    account as it is now; every rejection, and every entry the run dropped, is recorded as a rejected order. A
-    file that can't be read as a hand-over file is set aside as BAD_FILE; one that can't be opened yet waits.
+    account as it is now. Every rejection, and every entry the run dropped, is recorded as a rejected order,
+    except the entries past MAX_ORDER_ENTRIES: those are one rejected order however many there were. A file that
+    can't be read as a hand-over file is set aside as BAD_FILE; one that can't be opened yet waits.
     """
     path = Path(data_dir) / PENDING_FILE
     if not path.exists():
@@ -357,8 +359,17 @@ def apply_pending(conn: Connection, data_dir: Path, now: datetime, prices: Mappi
     stale = handover.session_date < orders_session_date(now)
     for entry in handover.valid:
         _guarded(_apply_entry, conn, handover, entry, now, stale, prices)
+    too_many = 0
     for drop in handover.dropped:
-        _guarded(_record_dropped, conn, handover, drop, now)
+        if drop.get("reason") == TOO_MANY:
+            too_many += 1
+        else:
+            _guarded(_record_dropped, conn, handover, drop, now)
+    if too_many:
+        record_rejected(
+            conn, ACCOUNT, symbol="?", reason="", source=handover.source,
+            why_not=f"{too_many:,} more entries dropped: {TOO_MANY}", now=now,
+        )
     path.unlink(missing_ok=True)
     return True
 
