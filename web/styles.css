@@ -29,6 +29,7 @@
   --style-day: #cbb898;              /* day trades: sand */
   --style-trend: #9ea35a;            /* trend trades: olive */
   --style-dip: #d7966a;              /* dip buys, against the trend: apricot */
+  --style-discount: #c9a54a;         /* discount ladders, quality names off their high: gold */
   --setup-uptrend: #9ea35a;          /* setup tags: olive = trend intact, sand/wheat = on deck, clay/taupe = broken */
   --setup-pullback: #b7b77c;
   --setup-near200: #d2bf8e;
@@ -185,7 +186,7 @@ h2.sec-accounts::before { background: linear-gradient(90deg, var(--acct-rules) 5
 .tag.s-weak, .tag.s-none { color: var(--ink-2); border-color: var(--line); }
 .tag.warn { color: var(--yellow); border-color: rgba(var(--ylc), .45); background: rgba(var(--ylc), .07); }
 /* tinted tags: one recipe, the colour comes from --tc */
-.stag, .xtag[class*="st-"], .tag[class*="su-"], .tag[class*="st-"], .tag.tpick, .tag.inplay, .tag[class*="pl-"] {
+.stag, .xtag[class*="st-"], .tag[class*="su-"], .tag[class*="st-"], .tag.tpick, .tag.inplay, .tag[class*="pl-"], .tag[class*="pk-"] {
   color: var(--tc); border: 1px solid color-mix(in srgb, var(--tc) 50%, transparent); background: color-mix(in srgb, var(--tc) 11%, transparent); }
 .stag { font-size: .7rem; font-weight: 700; border-radius: 5px; padding: 0 .3rem; flex: none; }
 .xtag { font-size: .72rem; font-weight: 600; border-radius: 5px; padding: 0 .32rem; border: 1px solid var(--line); color: var(--ink-2); white-space: nowrap; flex: none; }
@@ -196,7 +197,7 @@ h2.sec-accounts::before { background: linear-gradient(90deg, var(--acct-rules) 5
 .st-expired { --tc: var(--ord-expired); } .st-cancelled { --tc: var(--ord-cancelled); }
 .tag.tpick { --tc: var(--plan-ok); font-weight: 700; } .tag.inplay { --tc: var(--style-day); }
 .tag.pl-ok { --tc: var(--plan-ok); } .tag.pl-wait { --tc: var(--plan-wait); } .tag.pl-skip { --tc: var(--plan-skip); }
-.tag.pl-none { --tc: var(--plan-none); } .tag.pl-error { --tc: var(--warn); }
+.tag.pl-none { --tc: var(--plan-none); } .tag.pk-dip { --tc: var(--style-dip); } .tag.pk-discount { --tc: var(--style-discount); } .tag.pl-error { --tc: var(--warn); }
 .score { display: inline-flex; align-items: center; gap: .4rem; white-space: nowrap; }
 .score .bar { width: 3.2rem; height: 5px; border-radius: 99px; background: var(--line); overflow: hidden; }
 .score .bar span { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, #9b9c9e, #e4e5e7); }
