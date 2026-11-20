@@ -21,13 +21,16 @@ from tracker.accounts import (
     set_order_status,
     started_on,
 )
+from tracker.accounts import account_view, equity_series
+from tracker.accounts import start_at_close as accounts_start_at_close
 from tracker.config import paths
 from tracker.dips import DIP_TAG, dip_result
 from tracker.market import ET, PT
 from tracker.orders import PENDING_FILE, write_pending
 from tracker.plans import Plan, dip_plan, trend_plan
 from tracker.rules_account import trail_stops
-from tracker.simulate import MarketView, market_view, run
+from tracker.simulate import MarketView, market_view, run, start_at_close
+from tracker.simulate import main as simulate_main
 from tracker.snapshot import Loaded, load_snapshot
 
 TODAY = date(2026, 11, 19)  # a Thursday
@@ -864,3 +867,103 @@ def test_cycle_records_one_equity_point_per_regular_cycle(conn):
     assert _equity_rows(conn) == {"rules": 3, "claude": 3}
     run(conn, pt(13, 10), meta(), view({}, prices={"QQQ": 502.0}))
     assert _equity_rows(conn) == {"rules": 3, "claude": 3}
+
+
+# --- Starting at a past session's close ------------------------------------------------
+
+
+def test_start_at_close_starts_both_accounts_at_that_close_with_qqq_as_the_baseline(conn):
+    at = accounts_start_at_close(conn, date(2026, 11, 19), 612.34)
+
+    assert at == datetime(2026, 11, 19, 16, 0, tzinfo=ET)
+    assert started_on(conn) == date(2026, 11, 19)
+    for name in ("rules", "claude"):
+        view_ = account_view(conn, name, {})
+        assert (view_["cash"], view_["equity"], view_["started_on"]) == (100_000.0, 100_000.0, date(2026, 11, 19))
+    assert equity_series(conn) == [
+        {"t": "2026-11-19T16:00:00-05:00", "rules": 100_000.0, "claude": 100_000.0, "qqq": 100_000.0,
+         "gap_before": False},
+    ]
+    assert conn.execute("SELECT DISTINCT qqq FROM equity").fetchall()[0][0] == 612.34
+
+
+def test_start_at_close_uses_an_early_close():
+    assert accounts_start_at_close(connect(":memory:"), date(2026, 11, 27), 600.0) == datetime(
+        2026, 11, 27, 13, 0, tzinfo=ET)
+
+
+@pytest.mark.parametrize(
+    ("day", "qqq", "message"),
+    [
+        (date(2026, 11, 21), 600.0, "2026-11-21 is not a trading day"),
+        (date(2026, 11, 19), float("nan"), "QQQ's close must be a price"),
+        (date(2026, 11, 19), 0.0, "QQQ's close must be a price"),
+    ],
+)
+def test_start_at_close_refuses_bad_input(conn, day, qqq, message):
+    with pytest.raises(ValueError, match=message):
+        accounts_start_at_close(conn, day, qqq)
+    assert started_on(conn) is None and _equity_rows(conn) == {}
+
+
+def test_start_at_close_refuses_accounts_that_already_started(conn):
+    assert ensure_started(conn, pt(7, 0, 18))
+    with pytest.raises(ValueError, match="the accounts have already started"):
+        accounts_start_at_close(conn, date(2026, 11, 19), 600.0)
+    assert started_on(conn) == date(2026, 11, 18)
+
+
+def test_the_loop_leaves_the_start_session_alone_and_trades_the_next_one(conn, home):
+    # Started at Thursday's close from the snapshot, the loop's late-evening cycle adds nothing; Friday trades.
+    loaded = _evening_snapshot(home)
+    at, qqq = start_at_close(conn, date(2026, 11, 19), loaded, now=pt(23, 30))
+    assert at == datetime(2026, 11, 19, 16, 0, tzinfo=ET)
+    assert qqq == market_view(loaded, pt(23, 30)).close_on("QQQ", date(2026, 11, 19))
+
+    run(conn, pt(23, 35), meta(), view({}, prices={"QQQ": qqq * 1.01}))
+    assert _equity_rows(conn) == {"rules": 1, "claude": 1}
+    assert get_note(conn, "close_done") == "2026-11-19"
+
+    run(conn, pt(6, 35, 20), meta(), view({"QQQ": flat(pt(6, 35, 20), qqq * 1.02)}))
+    assert _equity_rows(conn) == {"rules": 2, "claude": 2}
+    assert equity_series(conn)[-1]["qqq"] == pytest.approx(102_000.0)
+
+
+def test_start_at_close_waits_for_the_close(conn, home):
+    with pytest.raises(ValueError, match="2026-11-19's close has not happened yet"):
+        start_at_close(conn, date(2026, 11, 19), _evening_snapshot(home), now=pt(12, 59))
+    assert started_on(conn) is None
+
+
+def test_start_at_close_needs_qqq_on_that_day(conn, home):
+    with pytest.raises(ValueError, match="the snapshot has no regular-session QQQ close on 2026-11-20"):
+        start_at_close(conn, date(2026, 11, 20), _evening_snapshot(home), now=pt(23, 0, 20))
+    assert started_on(conn) is None
+
+
+def test_start_command(home, capsys):
+    _evening_snapshot(home)
+    assert simulate_main(["--start", "2026-11-19"], now=pt(23, 30)) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("Started both accounts with $100,000.00 at Thu 2026-11-19 4:00 PM ET; QQQ baseline $")
+    check = connect()
+    try:
+        assert started_on(check) == date(2026, 11, 19)
+    finally:
+        check.close()
+
+    assert simulate_main(["--start", "2026-11-19"], now=pt(23, 31)) == 1
+    assert "Not started: the accounts have already started" in capsys.readouterr().out
+
+
+def test_start_command_without_a_snapshot(home, capsys):
+    assert simulate_main(["--start", "2026-11-19"], now=pt(23, 30)) == 1
+    assert "Not started: there is no saved snapshot" in capsys.readouterr().out
+    assert not (home / "data" / "accounts.db").exists()
+
+
+def _evening_snapshot(home):
+    """A fake snapshot holding all of Thursday's regular session (the fakes' "today" ends before the open, so it
+    is saved early on Friday) and none of Friday's."""
+    assert make_home_snapshot(home, pt(5, 0, 20))
+    return load_snapshot(paths().data)

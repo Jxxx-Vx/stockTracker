@@ -87,6 +87,12 @@ There's no reset button. To start both accounts over:
    The `-wal` and `-shm` files belong to the database: a leftover `-wal` next to a fresh database can corrupt it. The `orders.*` files hold Claude's orders waiting to be placed.
 3. Start the server again. Both accounts start over with $100,000 on the next trading day it runs, which is today if today is one.
 
+   To start them at a session's close instead (say, after the close, so the first trades are the next morning), run this with the server still stopped, after a price refresh (`python -m tracker.fetch --force`) so the snapshot holds that session; QQQ's close that day becomes the benchmark's baseline:
+
+   ```powershell
+   python -m tracker.simulate --start 2026-11-19
+   ```
+
 ## Morning research
 
 - Runs at **6:10 AM, Monday to Friday**, and skips market holidays. It can wake the PC if Windows allows wake timers, and if the PC was off at 6:10 it runs as soon as it's back on.

@@ -5,8 +5,10 @@ the PC was off or asleep is never traded. The one exception is a day position wh
 which is closed at that session's last regular close, because a day trade is never held overnight.
 """
 
+import argparse
 import logging
 import math
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -14,10 +16,11 @@ from sqlite3 import Connection, Row
 
 import pandas as pd
 
-from tracker import orders, rules_account
+from tracker import accounts, orders, rules_account
 from tracker.accounts import (
     Bar,
     close_position,
+    connect,
     ensure_started,
     get_note,
     live_orders,
@@ -28,8 +31,10 @@ from tracker.accounts import (
     set_order_status,
 )
 from tracker.config import (
+    ACCOUNT_START_CASH,
     BAR_FRESH_MINUTES,
     DIP_TIME_STOP_DAYS,
+    MARKET_BENCHMARK,
     RULES_DAY_ORDERS_FROM_ET,
     RULES_DAY_ORDERS_STOP_BEFORE_CLOSE_MINUTES,
     RULES_DAY_ORDERS_UNTIL_ET,
@@ -48,7 +53,7 @@ from tracker.market import (
     regular_close,
 )
 from tracker.plans import money, regular_bars
-from tracker.snapshot import Loaded
+from tracker.snapshot import Loaded, load_snapshot
 
 log = logging.getLogger(__name__)
 
@@ -327,3 +332,55 @@ def _judge_close_above(conn: Connection, order: Row, now: datetime, today: date,
     else:
         why = f"did not close above {money(trigger)}"
     set_order_status(conn, order["id"], "expired", why, now)
+
+
+# --- Starting at a past session's close ---------------------------------------------
+
+
+def start_at_close(conn: Connection, day: date, loaded: Loaded, now: datetime) -> tuple[datetime, float]:
+    """Start both accounts at `day`'s regular close, with QQQ's close that day from the snapshot as the benchmark's
+    baseline, and mark that day's after-the-close step done so the loop leaves the session alone. Returns the start
+    time and QQQ's close.
+
+    Raises ValueError, and changes nothing, before that close, when the snapshot has no QQQ close that day, or
+    whenever accounts.start_at_close refuses.
+    """
+    close_at = datetime.combine(day, regular_close(day), tzinfo=ET)
+    if now < close_at:
+        raise ValueError(f"{day}'s close has not happened yet")
+    qqq = _close_on(loaded)(MARKET_BENCHMARK, day)
+    if qqq is None:
+        raise ValueError(f"the snapshot has no regular-session {MARKET_BENCHMARK} close on {day}")
+    at = accounts.start_at_close(conn, day, qqq)
+    set_note(conn, CLOSE_DONE_NOTE, day.isoformat())
+    return at, qqq
+
+
+def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
+    """`python -m tracker.simulate --start YYYY-MM-DD`: start the accounts at that session's close. Run it with the
+    server stopped, before the loop has started the accounts on its own."""
+    parser = argparse.ArgumentParser(prog="python -m tracker.simulate")
+    parser.add_argument("--start", required=True, type=date.fromisoformat, metavar="YYYY-MM-DD",
+                        help="the trading day whose regular close the accounts start at")
+    args = parser.parse_args(argv)
+    now = now or datetime.now(ET)
+    loaded = load_snapshot(paths().data)
+    if loaded is None:
+        print("Not started: there is no saved snapshot; run python -m tracker.fetch first.")
+        return 1
+    conn = connect()
+    try:
+        at, qqq = start_at_close(conn, args.start, loaded, now)
+    except ValueError as exc:
+        print(f"Not started: {exc}.")
+        return 1
+    finally:
+        conn.close()
+    clock = at.strftime("%I:%M %p").lstrip("0")
+    print(f"Started both accounts with {money(ACCOUNT_START_CASH)} at {at:%a %Y-%m-%d} {clock} ET; "
+          f"{MARKET_BENCHMARK} baseline {money(qqq)}.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

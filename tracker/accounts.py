@@ -31,7 +31,14 @@ from tracker.config import (
     SLIPPAGE,
     paths,
 )
-from tracker.market import ET, format_pt_time, is_regular_time, is_trading_day, regular_minutes_between
+from tracker.market import (
+    ET,
+    format_pt_time,
+    is_regular_time,
+    is_trading_day,
+    regular_close,
+    regular_minutes_between,
+)
 from tracker.plans import money
 
 ACCOUNTS = ("rules", "claude")
@@ -285,6 +292,30 @@ def ensure_started(conn: sqlite3.Connection, now: datetime) -> bool:
             [(name, ACCOUNT_START_CASH, _iso(now)) for name in ACCOUNTS],
         )
     return True
+
+
+def start_at_close(conn: sqlite3.Connection, day: date, qqq_close: float) -> datetime:
+    """Start both accounts with ACCOUNT_START_CASH at `day`'s regular close, with an opening equity point there
+    whose QQQ price, `qqq_close`, is the benchmark's baseline. Returns the start time.
+
+    Raises ValueError, and changes nothing, when `day` isn't a trading day, the close isn't a price or the
+    accounts have already started.
+    """
+    _require(is_trading_day(day), f"{day} is not a trading day")
+    qqq = _number(qqq_close)
+    _require(qqq is not None, "QQQ's close must be a price")
+    _require(conn.execute("SELECT COUNT(*) FROM accounts").fetchone()[0] == 0, "the accounts have already started")
+    at = datetime.combine(day, regular_close(day), tzinfo=ET)
+    with conn:
+        conn.executemany(
+            "INSERT INTO accounts (name, cash, started_at) VALUES (?, ?, ?)",
+            [(name, ACCOUNT_START_CASH, _iso(at)) for name in ACCOUNTS],
+        )
+        conn.executemany(
+            "INSERT INTO equity (account, ts, equity, cash, qqq) VALUES (?, ?, ?, ?, ?)",
+            [(name, _iso(at), ACCOUNT_START_CASH, ACCOUNT_START_CASH, qqq) for name in ACCOUNTS],
+        )
+    return at
 
 
 def started_on(conn: sqlite3.Connection) -> date | None:
