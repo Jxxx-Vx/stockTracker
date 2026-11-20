@@ -350,7 +350,7 @@ def test_ticker_detail_for_a_held_symbol_off_the_watchlist(snap):
 
 # --- Dip buys (A21) ---------------------------------------------------------------
 
-DIPCO_LINE = "Dip buy above $81.52 · stop $77.44 · target $99.19"
+DIPCO_LINE = "Dip buy above $81.52 · stop $77.44 · target $90.15"
 
 
 def test_dashboard_dip_panel(home):
@@ -360,7 +360,7 @@ def test_dashboard_dip_panel(home):
     assert d["dip_picks"] == ["DIPCO"] and set(d["dip_plans"]) == {"DIPCO"} and len(d["dip"]) == 3
     assert d["dip_panel"] == [{
         "symbol": "DIPCO", "name": "Dipco Devices", "price": pytest.approx(80.6352, abs=1e-3), "move": 0.0,
-        "score": pytest.approx(71.155, abs=1e-3), "reason": "RSI 10 · -24% vs 50-day · -11% vs 200-day · bounced",
+        "score": pytest.approx(71.155, abs=1e-3), "reason": "-12% in 5 days · RSI 10 · -24% vs 50-day · -11% vs 200-day · bounced",
         "tag": "against the trend", "line": DIPCO_LINE, "status": "ok", "for_next_session": True,
     }]
     strict(d)

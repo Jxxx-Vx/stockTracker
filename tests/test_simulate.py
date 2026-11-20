@@ -475,7 +475,7 @@ def test_rules_places_a_dip_order_in_the_window_even_when_risk_off(conn):
     assert order["risk_fraction"] == pytest.approx(0.03) and order["reason"] == DIP_PLAN["rule"]
     assert _lines(order, 1) == [
         "Dip-buy rule, against the trend: dip score 54 (oversold 20 + long-term 10 + news 9 + bounce 15)",
-        "Oversold ✓ · long-term intact ✓ · news not negative ✓ · bounce ✓",
+        "Sharp drop or oversold ✓ · long-term intact ✓ · news not negative ✓ · bounce ✓",
         "Market: Risk-off",
         "Half size: 7.5% risk per trade before the market's scaling; dip buys are allowed on Risk-off days",
         "Risk-off market: risk 0.4× · volatility unknown: risk 1.0× → 7.5% × 0.4 = 3% risk per trade",

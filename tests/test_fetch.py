@@ -369,8 +369,9 @@ def test_dip_pick_in_the_snapshot(home):
     assert (plan["style"], plan["status"], plan["for_next_session"], plan["stale"]) == ("dip", "ok", True, False)
     assert plan["inputs"]["session"] == "2026-11-18"
     assert plan["entry"] == pytest.approx(81.5230, abs=0.001) and plan["stop"] == pytest.approx(77.4361, abs=0.001)
-    assert plan["target"] == pytest.approx(99.1869, abs=0.001)
-    assert plan["line"] == "Dip buy above $81.52 · stop $77.44 · target $99.19"
+    # the rebound target: half the fall back up from the 10-day low to where the fall started (was the 20-day)
+    assert plan["target"] == pytest.approx(90.1545, abs=0.001) and plan["inputs"]["drop_high"] > plan["target"]
+    assert plan["line"] == "Dip buy above $81.52 · stop $77.44 · target $90.15"
     json.dumps(meta, allow_nan=False)
 
 
@@ -632,3 +633,39 @@ def test_split_intraday_converts_to_et():
 def test_split_intraday_leaves_out_a_symbol_without_full_ohlc():
     raw = fake_download(["UPCO", "DOWNCO"], "1mo", "5m", True, today=NOW.date()).drop(columns=[("UPCO", "Open")])
     assert set(split_intraday(raw, ["UPCO", "DOWNCO"])) == {"DOWNCO"}
+
+
+# --- Discount ladders and the plan that fits best ------------------------------------------------------------
+
+
+def test_discount_plans_and_the_plan_choice(home):
+    meta, _, _ = build()
+    downco = meta["discount_plans"]["DOWNCO"]
+    assert (downco["style"], downco["status"]) == ("discount", "no_buy")  # 26% off its high, but no quality data
+    assert meta["discount_picks"] == []
+    assert meta["plan_choice"]["UPCO"] == {"style": "trend", "alternates": [], "note": ""}
+    choice = meta["plan_choice"]["DOWNCO"]
+    assert choice["style"] == "trend" and choice["note"].startswith("26% under its 52-week high ($101.00), but")
+    assert "LEVX" not in meta["plan_choice"]
+    json.dumps(meta, allow_nan=False)
+
+
+def test_a_quality_name_well_off_its_high_gets_a_discount_ladder(home):
+    good = {"profit_margin": 0.3, "free_cashflow": 1e9, "debt_to_equity": 20.0}
+    meta, _, _ = build(fundamentals_for=lambda symbol: good)
+    plan = meta["discount_plans"]["DOWNCO"]
+    assert plan["status"] == "ok" and plan["headline"] == "Discount buy: 1st tranche now, more at $70.70 and $60.60"
+    assert [t["now"] for t in plan["ladder"]] == [True, False, False]
+    assert meta["plan_choice"]["DOWNCO"] == {"style": "discount", "alternates": [], "note": ""}
+    assert meta["discount_picks"] == ["DOWNCO"]
+
+
+def test_the_daily_download_is_five_years(home):
+    periods = []
+
+    def recording(symbols, period, interval, prepost):
+        periods.append((period, interval))
+        return DOWNLOAD(symbols, period, interval, prepost)
+
+    build(download=recording)
+    assert ("5y", "1d") in periods

@@ -1138,7 +1138,7 @@ def test_prompt_lists_dip_buys(home):
         "Dip buys (oversold, with a first bounce; against the trend): DIPCO" in prompt
     assert (
         "Dip-buy plans (a buy trigger above today's high; sold at the close after 10 trading days if neither the "
-        "stop nor the target hits):\n- DIPCO: Dip buy above $81.52 · stop $77.44 · target $99.19"
+        "stop nor the target hits):\n- DIPCO: Dip buy above $81.52 · stop $77.44 · target $90.15"
     ) in prompt
 
 

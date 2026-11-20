@@ -20,6 +20,8 @@ import yfinance as yf
 from tracker.config import (
     BENCHMARKS,
     BREADTH_SYMBOLS,
+    DAILY_HISTORY,
+    DISCOUNT_PICKS,
     MARKET_BENCHMARK,
     SENTIMENT_WINDOW_HOURS,
     SLOW_REFRESH_SECONDS,
@@ -43,7 +45,18 @@ from tracker.market import (
 )
 from tracker.mood import benchmark_avg_return, market_mood
 from tracker.news import Headline, fetch_headlines, names_ticker
-from tracker.plans import Plan, actionable_picks, day_badge, day_plan, dip_plan, regular_bars, trend_plan
+from tracker.plans import (
+    Plan,
+    actionable_picks,
+    choose_plan,
+    day_badge,
+    day_plan,
+    dip_plan,
+    discount_plan,
+    discount_quality,
+    regular_bars,
+    trend_plan,
+)
 from tracker.regime import volatility_map
 from tracker.scoring import TrendResult, day_move, day_picks, score_day, score_trend, trend_picks
 from tracker.setups import on_deck
@@ -250,10 +263,22 @@ def _dip_plan(r: TrendResult, daily: pd.DataFrame, intraday: pd.DataFrame, now: 
     else:
         highs = daily["high"].dropna()
         day_high, session = float(highs.iloc[-1]), highs.index[-1].date()
-    plan = dip_plan(r.symbol, day_high=day_high, low_10d=low_10d, atr=r.atr, ma20=r.ma20)
+    plan = dip_plan(r.symbol, day_high=day_high, low_10d=low_10d, atr=r.atr, ma20=r.ma20, drop_high=r.drop_high)
     plan.inputs["session"] = session.isoformat()
     plan.for_next_session = not (session_at(now) == "regular" and session == now.astimezone(ET).date())
     return plan
+
+
+def _choice(symbol: str, trend: dict, dip: dict, discount: dict) -> dict:
+    """The plan that fits the name best (plans.choose_plan) and, when that is a trend "No buy" or "Wait", the
+    discount ladder's reason as a note saying what else was weighed."""
+    plans = {"trend": trend.get(symbol), "dip": dip.get(symbol), "discount": discount.get(symbol)}
+    choice = choose_plan(plans)
+    other = plans["discount"]
+    note = ""
+    if choice["style"] == "trend" and plans["trend"].status != "ok" and other is not None:
+        note = other.rule
+    return choice | {"note": note}
 
 
 def _need(r: TrendResult) -> dict:
@@ -296,7 +321,7 @@ def build_snapshot(
     # missing one is n/a on the page, never an error line or a failed refresh.
     daily_symbols = symbols + [s for s in BREADTH_SYMBOLS if s not in roles]
     try:
-        daily = split_daily(download(daily_symbols, "2y", "1d", False), daily_symbols)
+        daily = split_daily(download(daily_symbols, DAILY_HISTORY, "1d", False), daily_symbols)
         intraday = split_intraday(download(symbols, "1mo", "5m", True), symbols)
     except Exception as exc:
         raise FetchError(f"Yahoo didn't respond: {exc}") from exc
@@ -375,6 +400,23 @@ def build_snapshot(
         errors,
     )
 
+    planned = [r for r in trend if r.status == "ranked" and kinds[r.symbol] != "leveraged"]
+    discount_plans = _plans(
+        planned,
+        lambda r: discount_plan(
+            r.symbol, price=r.price, high_52w=r.high_52w, atr=r.atr, high_all=r.high_all,
+            quality=discount_quality(kinds[r.symbol], best.get(r.symbol), fundamentals.get(r.symbol)),
+        ),
+        errors,
+    )
+    plan_choice = {
+        r.symbol: _choice(r.symbol, trend_plans, dip_plans, discount_plans) for r in planned
+    }
+    totals = {s: (best.get(s) or {}).get("total") for s in plan_choice}
+    discount_picks = sorted(
+        (s for s, c in plan_choice.items() if c["style"] == "discount"), key=lambda s: -(totals[s] or 0.0)
+    )[:DISCOUNT_PICKS]
+
     meta = {
         "fetched_at": now_utc,
         "daily_fetched_at": now_utc,
@@ -403,6 +445,9 @@ def build_snapshot(
         "dip_plans": {
             s: asdict(p) | {"stale": p.inputs["session"] != fresh_session} for s, p in dip_plans.items()
         },
+        "discount_plans": {s: asdict(p) for s, p in discount_plans.items()},
+        "discount_picks": discount_picks,
+        "plan_choice": plan_choice,  # each ranked name's best-fitting plan: {"style", "alternates", "note"}
         "headlines": {s: [_headline_to_json(h) for h in found] for s, found in headlines.items()},
         "earnings": {s: [d.isoformat() for d in dates] for s, dates in earnings.items()},
         "fundamentals": fundamentals,
