@@ -433,21 +433,23 @@ h2.sec-dip { --sc: var(--sec-dip); }
 .ncard:hover { border-color: var(--ink-3); border-left-color: var(--tone); }
 .ncard.t-pos { --tone: var(--up); } .ncard.t-neg { --tone: var(--down); } .ncard.t-mix { --tone: var(--ink-3); }
 .ntks { display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; }
-.ntks:empty { display: none; }
+.ntks { min-height: 1.25rem; }
 .ntks span { font-family: var(--display); font-weight: 600; font-size: .76rem; border: 1px solid var(--line); border-radius: 6px; padding: 0 .3rem; color: var(--ink-2); }
 .ntks span.named { color: var(--chrome); border-color: rgba(var(--acc), .45); }
 .ntks .badge.key { font-size: .72rem; }
-.ntitle { color: var(--ink); line-height: 1.3; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+.ntitle { color: var(--ink); line-height: 1.3; min-height: 2.6em; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 .ntitle a { text-decoration: none; }
 .ntitle a:hover { text-decoration: underline; text-decoration-color: var(--ink-3); }
-.nmeta { color: var(--ink-3); font-size: .8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nmeta { margin-top: auto; color: var(--ink-3); font-size: .8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #n-top .ncard { padding: .55rem .8rem .6rem; }
-#n-top .ntitle { font-size: 1.02rem; font-weight: 600; }
+#n-top .ntitle { font-size: .98rem; font-weight: 600; }
+#n-top .ncard { height: 6.9rem; flex: none; }
 .ngroup + .ngroup { margin-top: .4rem; }
 .ngroup h3 { position: sticky; top: 0; z-index: 1; padding: .5rem 0 .35rem; font-family: var(--display); font-size: .8rem; font-weight: 700;
   letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); background: var(--bg); }
 .ngroup h3 small { font-weight: 400; color: var(--ink-3); margin-left: .3rem; letter-spacing: 0; }
-.ngrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .45rem; }
+.ngrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 6.5rem; gap: .45rem; }
+.ngrid .ncard { height: 100%; }
 @container (max-width: 40rem) { .ngrid { grid-template-columns: minmax(0, 1fr); } }
 .noise { margin-top: .45rem; border: 1px dashed var(--line); border-radius: 10px; }
 .noise summary { list-style: none; cursor: pointer; padding: .35rem .7rem; font-size: .85rem; color: var(--ink-3); }
@@ -698,3 +700,6 @@ body.compact .dstep.open .dhead h3::after { content: " ▾"; }
 body.compact .dstep.pending .dhead h3::after { content: none; }
 body.compact #d-pane .split.cs > :last-child { order: -1; }  /* Claude's note right under the plan */
 @media (max-width: 1600px) { .cline .cwhy { max-width: 8.5rem; } }
+body.compact .ngrid { grid-auto-rows: 3.3rem; }
+body.compact #n-top .ncard { height: 3.5rem; }
+body.compact .ntitle { min-height: 1.3em; }

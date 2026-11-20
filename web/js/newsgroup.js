@@ -12,6 +12,7 @@ export const NOISE_PATTERNS = [
   /\bStake (Lowered|Raised|Increased|Decreased|Boosted|Cut)\b/i,
   /\bShares (Bought|Sold|Acquired) by\b/i,
   /\b(Buys|Sells|Acquires) [\d,]+ Shares\b/i,
+  /\b(Lowers|Boosts|Raises|Cuts|Trims|Increases|Decreases|Reduces|Grows|Lifts) (Its |Their )?(Position|Stake|Holdings)\b/i,
 ];
 
 /** The time groups of the Latest list, in order. */
