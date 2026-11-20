@@ -98,6 +98,11 @@ KILL_WAIT_SECONDS = 10
 ORDERS_NOT_FINISHED = "run did not finish; previous orders kept"
 ORDERS_NOT_WRITTEN = "no orders file was written; previous orders kept"
 ORDERS_NOT_A_LIST = f"{ORDERS_NEXT_FILE} is not a JSON list; previous orders kept"
+ORDERS_ACCOUNT_UNREADABLE = "the Claude account could not be read; previous orders kept"
+ACCOUNT_UNAVAILABLE = (
+    "The Claude account could not be read for this run, so its cash, positions and live orders are unknown. "
+    "Any orders file you write will be ignored and the previous orders kept."
+)
 BAD_HANDOVER_NOTE = f"; an earlier hand-over could not be read and was set aside as data/{BAD_FILE}"
 STALE_PLAN_NOTE = " (stale: from an earlier session)"
 
@@ -449,21 +454,22 @@ def _fresh_snapshot(p: Paths, started: datetime, refresh: Callable[..., bool], l
     return load_snapshot(p.data) if saved else snapshot
 
 
-def _claude_account(p: Paths, prices: dict[str, float], log: Path) -> dict | None:
-    """The Claude account as the Accounts tab shows it, read-only; None before the database exists, or when it
-    can't be read (logged), so the run goes on without it."""
+def _claude_account(p: Paths, prices: dict[str, float], log: Path) -> tuple[dict | None, bool]:
+    """The Claude account as the Accounts tab shows it, read-only, and whether it could be read. The view is None
+    before the database exists (readable: not started) and when it can't be read (logged; the run goes on without
+    it, but its orders are not handed over, since "no positions" would drop sells and cancel live orders)."""
     try:
         conn = connect_readonly(p.data / DB_FILE)
         if conn is None:
-            return None
+            return None, True
         try:
-            return account_view(conn, ACCOUNT, prices)
+            return account_view(conn, ACCOUNT, prices), True
         finally:
             conn.close()
     except Exception:
         _append_log(log, "error", f"the Claude account could not be read; the run goes on without it\n"
                     f"{traceback.format_exc()}")
-        return None
+        return None, False
 
 
 # --- Running Claude ----------------------------------------------------------
@@ -656,7 +662,7 @@ def _research(
     snapshot = _fresh_snapshot(p, started, refresh, log)
     meta = snapshot.meta if snapshot else None
     prices = market_view(snapshot, started).prices if snapshot else {}
-    account = _claude_account(p, prices, log)
+    account, account_readable = _claude_account(p, prices, log)
     prompt = build_prompt(
         p.prompt.read_text(encoding="utf-8"),
         meta,
@@ -664,7 +670,7 @@ def _research(
         _read_text_or_empty(p.analysis),
         _read_text_or_empty(p.data / EVENTS_FILE),
         started,
-        summarize_account(account),
+        summarize_account(account) if account_readable else ACCOUNT_UNAVAILABLE,
         summarize_plans(meta),
     )
     _append_log(log, "prompt", prompt)
@@ -704,7 +710,10 @@ def _research(
 
     # The run finished, so its orders count whatever the analysis checks say.
     try:
-        status["orders"] = _hand_over_orders(p, settings, meta, account, prices, started, status["model"])
+        if account_readable:
+            status["orders"] = _hand_over_orders(p, settings, meta, account, prices, started, status["model"])
+        else:
+            status["orders"] = _orders_status("kept", ORDERS_ACCOUNT_UNREADABLE)
     except Exception as exc:
         _append_log(log, "error", traceback.format_exc())
         status["orders"] = _orders_status("kept", f"orders could not be handed over: {exc}; previous orders kept")

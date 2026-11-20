@@ -325,9 +325,12 @@ def _accounts_error(exc: sqlite3.Error) -> str:
 
 
 def _held(symbol: str) -> bool:
-    """Whether either account has an open position in the symbol."""
-    with _accounts_db() as conn:
-        return conn is not None and symbol in open_symbols(conn)
+    """Whether either account has an open position in the symbol; False when the accounts can't be read."""
+    try:
+        with _accounts_db() as conn:
+            return conn is not None and symbol in open_symbols(conn)
+    except sqlite3.Error:
+        return False
 
 
 def _account_views(conn: Connection | None, loaded: Loaded | None, now: datetime) -> list[dict]:

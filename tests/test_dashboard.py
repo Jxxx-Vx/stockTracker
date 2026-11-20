@@ -474,6 +474,15 @@ def test_a_broken_accounts_database_never_breaks_the_page(snap):
     strict(accounts)
 
 
+def test_a_broken_accounts_database_never_breaks_a_ticker_detail(snap):
+    (snap / "data" / "accounts.db").write_bytes(b"this is not a database" * 100)
+
+    detail = ticker_detail("UPCO", FAKE_NOW)
+    assert detail is not None and detail["symbol"] == "UPCO"
+    strict(detail)
+    assert ticker_detail("SPY", FAKE_NOW) is None  # held symbols can't be read, so only listed ones open
+
+
 def test_accounts_error_is_none_when_the_database_is_fine(snap):
     assert dashboard(FAKE_NOW)["accounts_error"] is None
     assert accounts_payload(FAKE_NOW)["error"] is None

@@ -41,6 +41,10 @@ OLD = "## Big picture\n\nThe old analysis.\n"
 OK_STDOUT = '{"total_cost_usd": 1.23, "is_error": false, "result": "ok"}'
 OTHER_MODEL = "claude-other-model"
 NOT_STARTED = "The Claude account has not started yet: $100,000.00 cash, no positions."
+ACCOUNT_UNAVAILABLE = (
+    "The Claude account could not be read for this run, so its cash, positions and live orders are unknown. "
+    "Any orders file you write will be ignored and the previous orders kept."
+)
 GOOD_ORDERS = json.dumps([
     {"symbol": "UPCO", "action": "buy", "style": "trend", "order": "market", "stop": 1, "expires": "gtc",
      "reason": "r"},
@@ -566,13 +570,37 @@ def test_an_unreadable_claude_account_does_not_stop_the_run(home, monkeypatch):
     monkeypatch.setattr(research, "account_view", broken)
     (home / "data").mkdir(exist_ok=True)
     (home / "data" / "accounts.db").write_bytes(b"")
-    runner = writing_runner(GOOD, orders="[]")
+    runner = writing_runner(GOOD, orders=GOOD_ORDERS)
 
     st = run_research(runner=runner, claude_path="claude", now=now)
 
-    assert st["state"] == "done" and st["orders"]["state"] == "applied"
-    assert NOT_STARTED in runner.calls[0]["prompt"]
+    assert st["state"] == "done" and analysis_text(home) == GOOD
     assert "the Claude account could not be read" in log_text(st)
+
+
+def test_an_unreadable_claude_account_keeps_the_previous_orders(home, monkeypatch):
+    """Unreadable is not "not started": handing over with no positions would drop Claude's sells and stop
+    raises and cancel its live orders, so the hand-over is skipped."""
+    def broken(*args, **kwargs):
+        raise sqlite3.DatabaseError("file is not a database")
+
+    monkeypatch.setattr(research, "account_view", broken)
+    (home / "data").mkdir(exist_ok=True)
+    (home / "data" / "accounts.db").write_bytes(b"")
+    runner = writing_runner(GOOD, orders=GOOD_ORDERS)
+
+    st = run_research(runner=runner, claude_path="claude", now=now)
+
+    assert st["orders"] == {
+        "state": "kept",
+        "message": "the Claude account could not be read; previous orders kept",
+        "accepted": 0,
+        "dropped": [],
+    }
+    assert pending(home) is None
+    prompt = runner.calls[0]["prompt"]
+    assert NOT_STARTED not in prompt
+    assert ACCOUNT_UNAVAILABLE in prompt
 
 
 def raises_timeout(cmd, prompt, cwd, timeout_s):
