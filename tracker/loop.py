@@ -3,14 +3,16 @@ simulation, every PRICE_REFRESH_SECONDS while a session (pre-market, regular or 
 
 A cycle holds one lock for its whole run, so cycles never overlap, whether the loop or "Refresh now" started them.
 The simulation runs only on a snapshot the same cycle saved, never on an older one a failed refresh left behind.
+A broken accounts database skips the simulation but never stops the prices refreshing.
 Nothing a cycle does crashes the server: errors go to logs/server.log, and the next cycle tries again.
 The loop is the only writer of data/accounts.db; Claude's pending orders are applied inside the simulation.
 """
 
 import logging
+import sqlite3
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timezone
 
 from tracker import accounts, fetch
@@ -25,6 +27,7 @@ LOG_FILE = "server.log"
 LOGGED_PACKAGE = "tracker"  # every tracker module's records, the simulation's warnings included
 ALREADY_RUNNING = "a refresh is already running"
 REFRESH_FAILED = f"refresh failed, so the accounts were not updated; see logs/{fetch.LOG_FILE}"
+SIMULATION_SKIPPED = "prices refreshed, simulation skipped"
 
 _cycle_lock = threading.Lock()
 
@@ -106,7 +109,8 @@ def cycle(
 ) -> dict:
     """One cycle: refresh the data, fetching the held symbols too, then update both accounts. Never raises.
 
-    The cycle lock is held throughout. When another cycle holds it, `wait` says whether to wait for that one to
+    When the accounts database can't be opened or read, the prices are still refreshed (without the held symbols)
+    and only the simulation is skipped. The cycle lock is held throughout. When another cycle holds it, `wait` says whether to wait for that one to
     finish and then run, or to return at once without running. `now` defaults to when the cycle starts; `force`
     skips the headline cache; `deps` go to `refresh`.
     Returns {"ran", "saved", "message"}, the message being "ok", why the accounts were left alone, or the error.
@@ -120,22 +124,45 @@ def cycle(
         _cycle_lock.release()
 
 
+def _open_accounts() -> tuple[sqlite3.Connection | None, list[str], str | None]:
+    """The writer connection and the symbols held in either account, with None for why not.
+
+    When the database can't be opened or read, the error is logged and this is (None, [], why): the dashboard is
+    still useful without the accounts, so a broken database never stops the prices refreshing.
+    """
+    conn = None
+    try:
+        conn = accounts.connect()
+        return conn, sorted(accounts.open_symbols(conn)), None
+    except Exception as exc:
+        if conn is not None:
+            conn.close()
+        log.exception("cycle: the accounts database is unavailable; refreshing prices without it")
+        return None, [], f"accounts database unavailable: {type(exc).__name__}: {exc}"
+
+
 def _run_cycle(now: datetime, force: bool, refresh: Callable, simulate: Callable, deps: dict) -> dict:
     """The cycle's steps, under the lock; an error is logged with its traceback and returned."""
     saved = False
     try:
-        with closing(accounts.connect()) as conn:
-            held = sorted(accounts.open_symbols(conn))  # positions in removed tickers still need prices
+        conn, held, unavailable = _open_accounts()  # held: positions in removed tickers still need prices
+        with closing(conn) if conn is not None else nullcontext():
             saved = bool(refresh(now=now, force=force, extra_symbols=held, **deps))
-            if not saved:  # the snapshot on disk is an older one: its bars would judge fills and closes wrongly
-                log.warning("cycle: %s", REFRESH_FAILED)
-                return {"ran": True, "saved": False, "message": REFRESH_FAILED}
-            simulate(conn, now, load_snapshot(paths().data))
+            if unavailable is not None:
+                message = f"{unavailable}; {SIMULATION_SKIPPED if saved else REFRESH_FAILED}"
+            elif not saved:  # the snapshot on disk is an older one: its bars would judge fills and closes wrongly
+                message = REFRESH_FAILED
+            else:
+                simulate(conn, now, load_snapshot(paths().data))
+                message = "ok"
     except Exception as exc:
         log.exception("cycle failed; the next one tries again")
         return {"ran": True, "saved": saved, "message": f"{type(exc).__name__}: {exc}"}
-    log.info("cycle: snapshot saved and the accounts updated")
-    return {"ran": True, "saved": True, "message": "ok"}
+    if message == "ok":
+        log.info("cycle: snapshot saved and the accounts updated")
+    else:
+        log.warning("cycle: %s", message)
+    return {"ran": True, "saved": saved, "message": message}
 
 
 # --- The schedule -------------------------------------------------------------------

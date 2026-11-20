@@ -135,6 +135,51 @@ def test_cycle_never_raises(home, opened):
     assert logging.getLogger("tracker").handlers == []
 
 
+def test_a_corrupt_accounts_database_still_refreshes_prices(home):
+    (paths().data / "accounts.db").write_bytes(b"this is not a database\n" * 100)
+    seen, simulated = [], []
+
+    def refresh(**kwargs):
+        seen.append(kwargs)
+        return True
+
+    result = cycle(NOW, refresh=refresh, simulate=lambda *args: simulated.append(args))
+
+    assert [call["extra_symbols"] for call in seen] == [[]]
+    assert simulated == []
+    assert result == {
+        "ran": True,
+        "saved": True,
+        "message": "accounts database unavailable: DatabaseError: file is not a database; "
+        "prices refreshed, simulation skipped",
+    }
+    logged = server_log(home)
+    assert "Traceback" in logged and "file is not a database" in logged
+
+
+def test_held_symbols_that_cannot_be_read_still_refresh_prices(home, opened, monkeypatch):
+    def locked(conn):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(accounts, "open_symbols", locked)
+    seen = []
+
+    def refresh(**kwargs):
+        seen.append(kwargs)
+        return False
+
+    result = cycle(NOW, refresh=refresh)
+
+    assert [call["extra_symbols"] for call in seen] == [[]]
+    assert result == {
+        "ran": True,
+        "saved": False,
+        "message": f"accounts database unavailable: OperationalError: database is locked; {REFRESH_FAILED}",
+    }
+    assert_all_closed(opened)
+    assert "database is locked" in server_log(home)
+
+
 def test_overlapping_cycles_are_prevented(home):
     calls, entered, release = [], threading.Event(), threading.Event()
 
