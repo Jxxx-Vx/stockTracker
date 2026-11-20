@@ -382,6 +382,14 @@ export function planLines(plan, buyTitle = 'Buy') {
   if (entry != null) lines.push({ price: entry, title: buyTitle, color: tint('--plan-ok') });
   else if (plan.inputs?.trigger != null) lines.push({ price: plan.inputs.trigger, title: 'Candidate above', color: css('--ink-3'), style: LINE_DASHED });
   if (plan.stop != null) lines.push({ price: plan.stop, title: 'Stop', color: tint('--step-stops'), style: LINE_DASHED });
+  if (plan.style === 'discount') {
+    // a ladder: each tranche's level instead of one buy line; the part sale instead of a target
+    lines.length = 0;
+    for (const t of plan.ladder ?? []) lines.push({ price: t.level, title: `Tranche ${t.n}`, color: tint('--plan-ok') });
+    if (plan.stop != null) lines.push({ price: plan.stop, title: 'Stop', color: tint('--step-stops'), style: LINE_DASHED });
+    if (plan.target != null) lines.push({ price: plan.target, title: 'Sell half', color: tint('--plan-wait'), style: LINE_DASHED });
+    return lines;
+  }
   if (plan.target != null) lines.push({ price: plan.target, title: 'Target', color: tint('--plan-wait'), style: LINE_DASHED });
   return lines;
 }

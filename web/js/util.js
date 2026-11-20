@@ -204,13 +204,36 @@ export function planLine(plan) {
   return `${html}</div>`;
 }
 
-/** The plan that applies to a ranked name, as the server made it: its trend plan (trend or on deck), or its dip
-    plan when it is a dip buy and the trend plan has no buy. `kind` says which. */
+const PLAN_SOURCES = { trend: 'trend_plans', dip: 'dip_plans', discount: 'discount_plans' };
+/** Each plan style's card title. */
+export const PLAN_TITLES = { trend: 'Trade plan', dip: 'Dip plan', discount: 'Discount plan' };
+
+/** The plan that fits a ranked name best, as the server chose it (plan_choice: trend, dip or discount), with
+    `kind` saying which, the other plans worth listing (`alternates`, each { kind, plan }) and the server's `note`
+    when the chosen plan is a "No buy". Without a choice, the trend plan, or the dip plan of a dip buy whose trend
+    plan has no buy. */
 export function bestPlan(data, symbol) {
-  const trend = data.trend_plans?.[symbol] ?? null;
-  const dip = (data.dip_picks ?? []).includes(symbol) ? data.dip_plans?.[symbol] ?? null : null;
-  if (dip && (!trend || trend.status === 'no_buy' || trend.status === 'no_plan')) return { plan: dip, kind: 'dip' };
-  return { plan: trend, kind: 'trend' };
+  const choice = data.plan_choice?.[symbol];
+  const of = kind => data[PLAN_SOURCES[kind]]?.[symbol] ?? null;
+  if (choice?.style && of(choice.style)) {
+    const alternates = (choice.alternates ?? []).filter(of).map(kind => ({ kind, plan: of(kind) }));
+    return { plan: of(choice.style), kind: choice.style, alternates, note: choice.note ?? '' };
+  }
+  const trend = of('trend');
+  const dip = (data.dip_picks ?? []).includes(symbol) ? of('dip') : null;
+  if (dip && (!trend || trend.status === 'no_buy' || trend.status === 'no_plan')) {
+    return { plan: dip, kind: 'dip', alternates: [], note: '' };
+  }
+  return { plan: trend, kind: 'trend', alternates: [], note: '' };
+}
+
+/** A discount plan's ladder as a small table: each tranche's level, how far under the high, and whether it is
+    buyable now. '' for any other plan. */
+export function ladderTable(plan) {
+  if (!plan?.ladder?.length) return '';
+  const rows = plan.ladder.map(t => `<tr${t.now ? ' class="now"' : ''}><td>${esc(t.n)}</td><td class="num">${money(t.level)}</td>`
+    + `<td class="num">${esc(`${Math.round(t.below * 100)}%`)} under</td><td>${t.now ? 'buy now' : 'limit, waits'}</td></tr>`).join('');
+  return `<table class="ladder"><thead><tr><th>Tranche</th><th class="num">Level</th><th class="num">Off the high</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
 const FOOTNOTE = 'Rule-based levels from price data, not a guarantee.';
@@ -241,14 +264,20 @@ export function planCard(plan, title = 'Trade plan', more = '', vol = null) {
   const when = [plan.for_next_session ? 'for the next session' : '', plan.inputs?.session ? `from the ${dayLabel(plan.inputs.session)} session` : '']
     .filter(Boolean).join(', ');
   const cells = [];
-  if (plan.entry != null) {
+  const discount = plan.style === 'discount';
+  if (discount && plan.entry != null) {
+    cells.push(cell('Average cost', money(plan.inputs?.average ?? plan.entry), 'planned, all 3 tranches'));
+  } else if (plan.entry != null) {
     const entry = plan.order === 'market' && plan.inputs?.cap != null ? plan.inputs.cap : plan.entry;
     cells.push(cell(ENTRY_LABELS[plan.order] ?? 'Buy at', money(entry)));
   }
   else if (plan.inputs?.trigger != null) cells.push(cell('Candidate above', money(plan.inputs.trigger)));
+  if (discount && plan.inputs?.high_52w != null) cells.push(cell('52-week high', money(plan.inputs.high_52w)));
   if (plan.stop != null) cells.push(cell('Stop', money(plan.stop)));
-  if (plan.target != null) cells.push(cell('Target', money(plan.target)));
-  if (plan.reward_risk != null && Number.isFinite(plan.reward_risk)) {
+  if (plan.target != null) cells.push(cell(discount ? 'Sell half at' : 'Target', money(plan.target)));
+  if (discount && plan.risk_pct != null && Number.isFinite(plan.risk_pct)) {
+    cells.push(cell('Risk', esc(`${(plan.risk_pct * 100).toFixed(1)}%`), 'average to stop'));
+  } else if (plan.reward_risk != null && Number.isFinite(plan.reward_risk)) {
     cells.push(cell('Reward : risk', `${esc(plan.reward_risk.toFixed(2))} : 1`));
   } else if (plan.risk_pct != null && Number.isFinite(plan.risk_pct)) {
     cells.push(cell('Risk', esc(`${(plan.risk_pct * 100).toFixed(1)}%`), 'entry to stop'));
@@ -256,7 +285,7 @@ export function planCard(plan, title = 'Trade plan', more = '', vol = null) {
   return `<div class="plan ${PLAN_CARD_CLASSES[plan.status] ?? 'none'}">
     <div class="sechead"><h3>${esc(title)}</h3>${volChip(vol)}${when ? `<span class="sub">${esc(when)}</span>` : ''}${plan.stale ? '<span class="stale-tag">stale: from an older session</span>' : ''}</div>
     <div class="plan-main"><div class="plan-call">${esc(plan.headline)}</div><div class="levels">${cells.join('')}</div></div>
-    <p class="plan-rule">${esc(plan.rule)}</p>${more}<p class="foot">${FOOTNOTE}</p></div>`;
+    ${plan.status === 'ok' ? ladderTable(plan) : ''}<p class="plan-rule">${esc(plan.rule)}</p>${more}<p class="foot">${FOOTNOTE}</p></div>`;
 }
 
 /** Headlines naming a ticker (A14): research's key ones first with a "Key" badge, then the rest as the server

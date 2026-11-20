@@ -18,7 +18,7 @@ import { clearCharts, dailyChart, planLines } from './charts.js';
 import { removeHtml, removeState, wireRemove } from './remove.js';
 import { hasText, paintSort, sorter, sortRows } from './tables.js';
 import {
-  api, bestPlan, changeTag, esc, headlineList, md, money, pct, planCard, planLine, scoreBar, setupTag,
+  api, bestPlan, changeTag, esc, headlineList, md, money, pct, planCard, planLine, PLAN_TITLES, scoreBar, setupTag,
 } from './util.js';
 
 const $ = id => document.getElementById(id);
@@ -267,6 +267,21 @@ function notRanked(data, symbol) {
   return `<p class="why">Not ranked for trend: ${esc(row.reason || 'no data')}.</p>`;
 }
 
+/** The plan that fits the name best, from its detail's plans and the server's choice. */
+function detailPlan(data, symbol, d) {
+  return bestPlan({
+    trend_plans: { [symbol]: d.trend_plan }, dip_plans: { [symbol]: d.dip_plan },
+    discount_plans: { [symbol]: d.discount_plan }, dip_picks: data.dip_picks,
+    plan_choice: d.plan_choice ? { [symbol]: d.plan_choice } : data.plan_choice,
+  }, symbol);
+}
+
+/** The other plans that would also work, each on its own line. */
+function alternatesList(alternates) {
+  if (!alternates?.length) return '';
+  return `<div class="alts"><span class="muted">Also possible:</span>${alternates.map(a => planLine(a.plan)).join('')}</div>`;
+}
+
 function paneBody(data, symbol, d) {
   const chart = `<div class="c-hide"><div class="sechead"><h3>6 months</h3><div class="legend" id="t-leg"></div></div><div class="chart" id="t-chart"></div></div>`;
   let body = '';
@@ -278,9 +293,12 @@ function paneBody(data, symbol, d) {
     body += dipBreakdown(d.dip_breakdown);
   } else {
     body += bestBreakdown(data, symbol, d);
-    const applies = bestPlan({ trend_plans: { [symbol]: d.trend_plan }, dip_plans: { [symbol]: d.dip_plan }, dip_picks: data.dip_picks }, symbol);
-    if (applies.kind === 'dip') body += planCard(applies.plan, 'Dip plan', '', d.volatility);
-    else body += d.trend_plan ? planCard(d.trend_plan, 'Trade plan', '', d.volatility) : notRanked(data, symbol);
+    const applies = detailPlan(data, symbol, d);
+    if (!applies.plan) body += notRanked(data, symbol);
+    else {
+      const note = applies.note ? `<p class="plan-rule plan-note">${esc(applies.note)}</p>` : '';
+      body += planCard(applies.plan, PLAN_TITLES[applies.kind] ?? 'Trade plan', note + alternatesList(applies.alternates), d.volatility);
+    }
   }
   body += `<div class="split cs">${chart}${claudesCase(d.notes?.trend)}</div>`;
   body += headlines(data, symbol, d.headlines);
@@ -310,7 +328,7 @@ function drawPane() {
   else body = paneBody(data, symbol, detail);
   pane.innerHTML = `${paneHead(data, symbol, detail)}<div class="pbody scroll" id="t-body">${body}</div>`;
   if (detail && !(local.error?.symbol === symbol)) {
-    const plan = local.group === DIP ? detail.dip_plan : detail.trend_plan;
+    const plan = local.group === DIP ? detail.dip_plan : detailPlan(data, symbol, detail).plan;
     dailyChart($('t-chart'), $('t-leg'), detail.daily, planLines(plan));
   }
   $('t-body').scrollTop = top;

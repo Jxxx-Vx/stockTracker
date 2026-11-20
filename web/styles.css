@@ -344,6 +344,15 @@ h2.sec-accounts::before { background: linear-gradient(90deg, var(--acct-rules) 5
 .plan-call small { display: block; font-family: var(--sans); font-size: .86rem; font-weight: 400; color: var(--ink-2); margin-top: .15rem; }
 .plan .levels { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
 .plan-rule { font-size: .86rem; color: var(--ink-2); margin-top: .45rem; }
+/* a discount plan's ladder of tranches, and the other plans that would also work */
+.ladder { width: 100%; margin-top: .5rem; border-collapse: collapse; font-size: .84rem; color: var(--ink-2); }
+.ladder th { text-align: left; font-weight: 500; font-size: .76rem; color: var(--ink-3); padding: .15rem .4rem; }
+.ladder td { padding: .2rem .4rem; border-top: 1px solid var(--line); }
+.ladder .num { text-align: right; font-family: var(--mono); }
+.ladder tr.now td { color: var(--plan-ok); }
+.plan-note { color: var(--ink-3); }
+.alts { margin-top: .45rem; display: grid; gap: .15rem; font-size: .84rem; }
+body.compact .ladder th { display: none; }
 .foot { font-size: .74rem; color: var(--ink-3); margin-top: .15rem; }
 .plan.skip { border-color: color-mix(in srgb, var(--plan-skip) 45%, transparent); background: transparent; }
 .plan.skip .plan-call { color: var(--plan-skip); }

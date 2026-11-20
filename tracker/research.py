@@ -377,6 +377,10 @@ def summarize_plans(meta: dict | None) -> str:
         f"Dip-buy plans (a buy trigger above today's high; sold at the close after {DIP_TIME_STOP_DAYS} trading days "
         "if neither the stop nor the target hits):",
         *_plan_lines(meta.get("dip_plans")),
+        "",
+        "Discount ladders (quality names 20%+ under their 52-week high, bought in three tranches with one stop; the "
+        "Rules account trades these, your orders can't add tranches):",
+        *_plan_lines({s: p for s, p in (meta.get("discount_plans") or {}).items() if p.get("status") == "ok"}),
     ])
 
 

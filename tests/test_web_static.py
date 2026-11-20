@@ -546,7 +546,7 @@ def test_plan_cards_show_the_tickers_volatility_chip():
     assert "esc(`${vol.label} volatility · ATR ${atr}`)" in body, "the label is escaped"
     for word in ("Low", "Normal", "High", "Extreme"):
         assert f"{word}: 'vol-{word.lower()}'" in util, word
-    assert "d.volatility" in _read(WEB / "js" / "day.js") and _read(WEB / "js" / "trend.js").count("d.volatility") == 4
+    assert "d.volatility" in _read(WEB / "js" / "day.js") and _read(WEB / "js" / "trend.js").count("d.volatility") == 3
 
 
 def test_the_rules_card_shows_its_heat_and_the_sizing_table_its_heat_row():

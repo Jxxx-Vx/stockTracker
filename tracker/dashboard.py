@@ -89,11 +89,14 @@ FROM_META = {  # dashboard keys passed straight through from the snapshot's meta
     "dip": [],
     "dip_picks": [],
     "dip_plans": {},
+    "discount_plans": {},  # each ranked name's discount ladder, "ok" or the reason it has none
+    "discount_picks": [],
+    "plan_choice": {},  # each ranked name's best-fitting plan: {"style", "alternates", "note"} (plans.choose_plan)
     "volatility": {},  # each ticker's ATR(14) % of price, its label and risk factor (tracker.regime)
     "errors": [],
 }
 DIP_PARTS = {  # the dip score's parts as shown, by their DIP_POINTS key
-    "oversold": "Oversold depth",
+    "oversold": "Drop or oversold depth",
     "long_term": "Long-term strength",
     "news": "News tone",
     "bounce": "Bounce",
@@ -221,6 +224,8 @@ def ticker_detail(symbol: str, now: datetime) -> dict | None:
         "notes": {"trend": notes.get("trend"), "day": notes.get("day")},
         "dip": dip,
         "dip_plan": meta.get("dip_plans", {}).get(symbol),
+        "discount_plan": meta.get("discount_plans", {}).get(symbol),
+        "plan_choice": meta.get("plan_choice", {}).get(symbol),
         "dip_breakdown": _dip_breakdown(dip),
         "volatility": (meta.get("volatility") or {}).get(symbol),
     }

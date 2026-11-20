@@ -75,7 +75,7 @@ function bestPick(data, symbol, i) {
   const { plan, kind } = bestPlan(data, symbol);
   const why = (best.top ?? []).join(' · ');
   const flags = (row.flags ?? []).map(f => `<span class="flag">⚠ ${esc(f)}</span>`).join(' ');
-  const dipTag = kind === 'dip' ? ' <span class="tag dip">dip plan</span>' : '';
+  const dipTag = { dip: ' <span class="tag dip">dip plan</span>', discount: ' <span class="tag dip">discount plan</span>' }[kind] ?? '';
   return compactLine(go('trend', symbol), symbol, plan, why)
     + `<div class="pick c-hide" ${go('trend', symbol)}>
     <div class="rank">${i + 1}</div>

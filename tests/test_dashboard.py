@@ -28,7 +28,7 @@ DASHBOARD_KEYS = {
 DETAIL_KEYS = {
     "symbol", "name", "kind", "tracks", "trend", "day", "trend_plan", "day_plan", "badge",
     "daily", "intraday", "levels", "best_breakdown", "trend_breakdown", "day_breakdown", "headlines", "catalysts", "notes",
-    "dip", "dip_plan", "dip_breakdown", "volatility",
+    "dip", "dip_plan", "dip_breakdown", "volatility", "discount_plan", "plan_choice",
 }
 UPCO_NOTES = """## Big picture
 
@@ -387,7 +387,7 @@ def test_ticker_detail_dip_breakdown(home):
     dipco = ticker_detail("DIPCO", FAKE_NOW)
     breakdown = dipco["dip_breakdown"]
     assert breakdown["formula"] == "40 + 8.7 + 7.5 + 15 = 71"
-    assert [p["label"] for p in breakdown["points"]] == ["Oversold depth", "Long-term strength", "News tone", "Bounce"]
+    assert [p["label"] for p in breakdown["points"]] == ["Drop or oversold depth", "Long-term strength", "News tone", "Bounce"]
     assert [p["of"] for p in breakdown["points"]] == [40, 30, 15, 15]
     assert sum(p["got"] for p in breakdown["points"]) == pytest.approx(dipco["dip"]["score"])
     assert [c["ok"] for c in breakdown["checks"]] == [True] * 4
