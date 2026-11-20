@@ -80,9 +80,9 @@ Six tabs. Everything fits on one screen; long panels scroll inside themselves.
 ### Overview
 - **Best buys:** the top 5 by the combined score, each with its trade-plan line.
 - **Day-trade picks:** the top 3 actionable day trades. When none qualify it shows "No clean setups right now" and the names that are most in play.
-- **Dip buys:** quality stocks bouncing after a hard drop.
 - **Coming up:** the next 14 days of Fed meetings, jobs and CPI reports, earnings and IPOs, with times in PT.
-- **Claude's take:** the latest analysis, with "Updated …" and a **Refresh analysis** button.
+- **Claude's take:** the latest analysis, with "Updated …" and a **Refresh analysis** button. It has the whole middle column.
+- **Accounts today:** each account's value and today's change. Click it to open the Accounts tab.
 - **Watchlist:** every ticker with its score, setup label, price, today's % and a 6-month sparkline. **Add ticker** sits in the panel header; hover over a row and click **×** to remove it.
 
 ### Trend
@@ -139,9 +139,8 @@ Six tabs. Everything fits on one screen; long panels scroll inside themselves.
 ### Compact mode
 - Click **Compact** (top right) for the 5–10 second view:
   - picks as one line each (ticker, buy, stop, target, short reason)
-  - today's change for both accounts
   - the next two big events
-  - the "Big picture" paragraph
+  - Claude's take, the accounts and the watchlist stay as in the full view
   - news titles only
   - decision logs as step titles that expand on click
 - Click **Full view** to switch back.
