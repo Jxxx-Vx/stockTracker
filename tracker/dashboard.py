@@ -9,10 +9,11 @@ Headlines, analysis and ticker notes stay raw text: the page escapes them.
 """
 
 import math
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from sqlite3 import Connection
 
 import numpy as np
@@ -44,7 +45,7 @@ from tracker.plans import regular_bars, vwap
 from tracker.rules_account import TREND_SKIPPED_NOTE
 from tracker.scoring import day_gate_checks, day_points, momentum_ranks, trend_checks
 from tracker.simulate import market_view
-from tracker.snapshot import Loaded, load_snapshot, read_fetch_status
+from tracker.snapshot import DAILY_FILE, INTRADAY_FILE, SNAPSHOT_FILE, Loaded, load_snapshot, read_fetch_status
 
 SESSION_WORDS = {"pre": "Pre-market", "regular": "Regular session", "after": "After hours", "closed": "Closed"}
 YAHOO_FAILED = "Yahoo didn't respond"  # how fetch's FetchError messages start
@@ -74,6 +75,11 @@ FROM_META = {  # dashboard keys passed straight through from the snapshot's meta
     "day_plans": {},
     "errors": [],
 }
+SNAPSHOT_FILES = (SNAPSHOT_FILE, DAILY_FILE, INTRADAY_FILE)
+
+# The latest snapshot's sparklines and their key (see _sparks). They are most of what a dashboard costs to build,
+# and the page asks for one every PAGE_POLL_SECONDS while the snapshot changes every few minutes at most.
+_spark_memo: tuple[tuple, dict] = ((), {})
 
 
 def chart_time(ts: datetime) -> int:
@@ -94,6 +100,7 @@ def dashboard(now: datetime) -> dict:
     """
     p = paths()
     settings, config_error = _settings()
+    snapshot = (p.data, file_stamps(p.data / name for name in SNAPSHOT_FILES))  # stamped before it is read
     loaded = load_snapshot(p.data)
     meta = loaded.meta if loaded else {}
     fetched_at = _fetched_at(meta)
@@ -112,7 +119,7 @@ def dashboard(now: datetime) -> dict:
         **{key: meta.get(key, empty) for key, empty in FROM_META.items()},
         "day_badges": _day_badges(meta),  # the snapshot's, with plan errors told apart from skips
         "tickers": {t.symbol: {"name": t.name, "kind": t.kind, "tracks": t.tracks} for t in _tickers(settings)},
-        "sparks": {symbol: _spark(loaded, symbol) for symbol in _watchlist(settings, meta)} if loaded else {},
+        "sparks": _sparks(snapshot, loaded, _watchlist(settings, meta)) if loaded else {},
         "events": events,
         "event_errors": event_errors,
         "analysis": _analysis(p, status, now),
@@ -210,6 +217,20 @@ def accounts_payload(now: datetime) -> dict:
 
 
 # --- Reading the files ----------------------------------------------------------------
+
+
+def file_stamps(files: Iterable[Path]) -> tuple:
+    """Each file's modification time and size, None for one that is missing: a file written again gets a new
+    stamp, so a cache keyed on the stamps (taken before the files are read) is never older than the files."""
+    stamps = []
+    for path in files:
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            stamps.append(None)
+        else:
+            stamps.append((info.st_mtime_ns, info.st_size))
+    return tuple(stamps)
 
 
 def _settings() -> tuple[Settings | None, str | None]:
@@ -400,6 +421,20 @@ def _prev_close(loaded: Loaded, symbol: str, session: date) -> float | None:
     daily = loaded.daily_for(symbol)
     closes = daily["close"][daily.index.date < session].dropna()
     return float(closes.iloc[-1]) if len(closes) else None
+
+
+def _sparks(snapshot: tuple, loaded: Loaded, symbols: list[str]) -> dict:
+    """Each symbol's sparklines, worked out once per snapshot and list of symbols.
+
+    `snapshot` is the data folder and its snapshot files' stamps, taken before `loaded` was read. A snapshot
+    written in between is then kept under the older stamps, so the next call works it out again rather than
+    ever serving older sparklines for a newer snapshot.
+    """
+    global _spark_memo
+    key = (*snapshot, tuple(symbols))
+    if _spark_memo[0] != key:
+        _spark_memo = (key, {symbol: _spark(loaded, symbol) for symbol in symbols})
+    return _spark_memo[1]
 
 
 def _spark(loaded: Loaded, symbol: str) -> dict:
