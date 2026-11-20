@@ -41,3 +41,12 @@ def intraday_frame(
         prices = dict.fromkeys(["open", "high", "low", "close"], float(close))
         frames.append(pd.DataFrame(prices | {"volume": float(volume)}, index=bars))
     return pd.concat(frames)
+
+
+def session_frame(day: date, closes: list[float], *, start=time(9, 30), volume=1000.0, spread=0.10) -> pd.DataFrame:
+    """5-minute OHLC bars from `start` ET, one per close, with high and low `spread / 2` either side of the close."""
+    bars = pd.date_range(datetime.combine(day, start), periods=len(closes), freq="5min", tz=ET)
+    close = pd.Series(closes, index=bars, dtype=float)
+    return pd.DataFrame(
+        {"open": close, "high": close + spread / 2, "low": close - spread / 2, "close": close, "volume": float(volume)}
+    )
