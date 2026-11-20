@@ -3,6 +3,8 @@ from pathlib import Path
 
 import pytest
 
+from tracker import startup
+
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
@@ -12,3 +14,21 @@ def home(tmp_path, monkeypatch):
     shutil.copy(FIXTURES / "watchlist_test.toml", tmp_path / "watchlist.toml")
     monkeypatch.setenv("STOCKTRACKER_HOME", str(tmp_path))
     return tmp_path
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "launches: the test may call tracker.startup.launch_research or open_url (replaced by recorders)"
+    )
+
+
+@pytest.fixture(autouse=True)
+def no_launches(request, monkeypatch):
+    """No test starts a research run or opens a browser: both are replaced by recorders, and a test that isn't
+    marked `launches` must not call them at all."""
+    calls = []
+    monkeypatch.setattr(startup, "launch_research", lambda *args, **kwargs: calls.append(("research", args, kwargs)))
+    monkeypatch.setattr(startup, "open_url", lambda *args, **kwargs: calls.append(("browser", args, kwargs)))
+    yield calls
+    if request.node.get_closest_marker("launches") is None:
+        assert calls == [], f"the test started research or opened a browser: {calls}"

@@ -3,7 +3,9 @@
 Registers the stock tracker's two scheduled tasks for the current user.
 
 .DESCRIPTION
-"StockTracker - App" starts the server with no window when you log on, and restarts it if it fails.
+"StockTracker - App" runs the stock tracker server (http://127.0.0.1:8501) with no window when you
+log on, opens the page once it answers, and catches up the morning research if it was missed; restarts it
+if it fails.
 "StockTracker - Morning research" runs the research at 6:10 AM on weekdays; it skips market holidays.
 
 Both run as you, only while you are logged on (so no password is stored), from the project folder,
@@ -69,7 +71,7 @@ try {
     }
 
     Register-TrackerTask -Name $AppTask `
-        -Description 'Runs the stock tracker server (http://127.0.0.1:8501) with no window; restarts it if it fails.' `
+        -Description 'Runs the stock tracker server (http://127.0.0.1:8501) with no window, opens the page once it answers, and catches up the morning research if it was missed; restarts it if it fails.' `
         -Arguments ('"{0}" server-console server.py' -f $Launcher) `
         -Trigger (New-ScheduledTaskTrigger -AtLogOn -User $User) `
         -Settings @{

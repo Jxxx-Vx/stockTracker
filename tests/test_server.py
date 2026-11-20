@@ -12,7 +12,7 @@ import server
 import tracker.dashboard as payloads
 from tests import demo_home
 from tests.fakes import FAKE_NOW, make_home_snapshot
-from tracker import loop
+from tracker import loop, startup
 from tracker.accounts import DB_FILE, connect, ensure_started
 from tracker.config import load_settings
 from tracker.dashboard import accounts_payload, dashboard, news, ticker_detail
@@ -367,17 +367,22 @@ def test_errors_are_json_not_tracebacks(home, monkeypatch):
 
 
 def test_main_binds_the_local_port_and_starts_the_loop(home, monkeypatch):
-    started, served = [], []
+    started, served, startups = [], [], []
     monkeypatch.setattr(loop, "start", lambda: started.append(True))
+    monkeypatch.setattr(startup, "start", lambda **kwargs: startups.append(kwargs))
     monkeypatch.setattr(Flask, "run", lambda self, **kwargs: served.append(kwargs))
     monkeypatch.setattr(server, "port_is_free", lambda host, port: True)
     Served()
-    assert started == []  # making the app never starts the loop: only main does
+    assert started == [] and startups == []  # making the app never starts the loop or startup: only main does
     assert server.main([]) == 0
     assert started == [True]
+    assert startups == [{"browser": True, "catch_up_research": True}]
     assert served == [{"host": "127.0.0.1", "port": 8501, "threaded": True, "debug": False, "use_reloader": False}]
+    assert server.main(["--no-loop", "--no-browser"]) == 0
+    assert started == [True] and len(served) == 2 and served[1] == served[0]
+    assert startups[1] == {"browser": False, "catch_up_research": False}
     assert server.main(["--no-loop"]) == 0
-    assert started == [True] and len(served) == 2
+    assert startups[2] == {"browser": True, "catch_up_research": False}
     logged = (home / "logs" / "server.log").read_text(encoding="utf-8")
     assert "http://127.0.0.1:8501, market loop on" in logged and "market loop off" in logged
 
@@ -385,6 +390,7 @@ def test_main_binds_the_local_port_and_starts_the_loop(home, monkeypatch):
 def test_main_exits_when_the_port_is_taken(home, monkeypatch, capsys):
     started = []
     monkeypatch.setattr(loop, "start", lambda: started.append(True))
+    monkeypatch.setattr(startup, "start", lambda **kwargs: started.append(kwargs))
     monkeypatch.setattr(Flask, "run", lambda self, **kwargs: pytest.fail("the server must not start"))
     monkeypatch.setattr(server, "port_is_free", lambda host, port: False)
     assert server.main([]) == 1

@@ -15,6 +15,7 @@ powershell -ExecutionPolicy Bypass -File scripts\setup_tasks.ps1 -Enable
 ```
 
 - **StockTracker - App** starts the server with no window when you log on, and restarts it if it fails.
+  At logon the page opens by itself in your default browser as soon as the server answers, and if no research run has finished since the most recent scheduled 6:10 AM run (say the PC was off at 6:10), it starts one, at most once a day.
 - **StockTracker - Morning research** runs at 6:10 AM on weekdays (see [Morning research](#morning-research)).
 
 Without `-Enable` the script registers both tasks switched off. Running it again replaces them, so it's safe to repeat.
@@ -27,8 +28,8 @@ Start-ScheduledTask -TaskName "StockTracker - App"
 
 Other ways to run the server:
 
-- `scripts\start_app.bat` starts it now, hidden, without the task.
-- `python server.py` runs it in a console, so you can watch it; Ctrl+C stops it. `python server.py --no-loop` serves the page without the market loop, so nothing refreshes or trades on its own.
+- `scripts\start_app.bat` starts it now, hidden, without the task, and opens the page too.
+- `python server.py` runs it in a console, so you can watch it; Ctrl+C stops it. `python server.py --no-browser` starts it without opening the browser. `python server.py --no-loop` serves the page without the market loop, so nothing refreshes, trades or starts a research run on its own.
 
 Only one server runs at a time: a second one exits with "Port 8501 is already in use".
 
@@ -89,6 +90,8 @@ There's no reset button. To start both accounts over:
 ## Morning research
 
 - Runs at **6:10 AM, Monday to Friday**, and skips market holidays. It can wake the PC if Windows allows wake timers, and if the PC was off at 6:10 it runs as soon as it's back on.
+- The server catches up too: when it starts with the market loop and no run has finished (or failed) since the most recent scheduled 6:10 AM run (weekdays, market holidays skipped), it starts one, at most once a day. A run that's already going is never started twice. Each start logs a `catch-up research:` line in `logs\server.log` saying what it decided.
+- Running `setup_tasks.ps1 -Enable` after 6:10 AM on a weekday can start a catch-up run right away, or at the next logon.
 - It rewrites `analysis.md` and hands the Claude account its orders for the day.
 - Each run is one deep research run on your Claude plan: one per weekday, plus any "Refresh analysis" presses.
 - To switch it off: `Disable-ScheduledTask -TaskName "StockTracker - Morning research"`. `Enable-ScheduledTask` with the same name switches it back on.

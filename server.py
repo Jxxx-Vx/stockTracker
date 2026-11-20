@@ -1,6 +1,9 @@
 """The stock tracker's local web server (addendum A4): the page, its JSON API and the market loop.
 
-    python server.py [--no-loop]
+    python server.py [--no-loop] [--no-browser]
+
+At start it opens the page in the default browser once it answers, and with the market loop on it catches up a
+missed morning research run (tracker.startup).
 
 It listens on 127.0.0.1:8501 only. It changes state (refreshes, research runs, the watchlist), so a website
 open in the same browser must not be able to drive it:
@@ -27,7 +30,7 @@ from flask import Flask, Response, request
 from werkzeug.exceptions import HTTPException
 
 import tracker.dashboard as payloads
-from tracker import accounts, loop, research, watchlist_edit
+from tracker import accounts, loop, research, startup, watchlist_edit
 from tracker.config import REQUEST_HEADER, SERVER_HOST, SERVER_PORT, Paths, paths
 from tracker.snapshot import FETCH_STATUS_FILE, SNAPSHOT_FILE
 
@@ -257,7 +260,10 @@ def port_is_free(host: str, port: int) -> bool:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Serve the stock tracker's page and run its market loop.")
-    parser.add_argument("--no-loop", action="store_true", help="serve the page without the market loop")
+    parser.add_argument(
+        "--no-loop", action="store_true", help="serve the page without the market loop or the research catch-up"
+    )
+    parser.add_argument("--no-browser", action="store_true", help="don't open the page in the browser")
     args = parser.parse_args(argv)
     if not port_is_free(SERVER_HOST, SERVER_PORT):
         print(PORT_IN_USE, file=sys.stderr)
@@ -267,6 +273,7 @@ def main(argv: list[str] | None = None) -> int:
         loop.start()
     with loop.server_logging():
         log.info("server: http://%s, market loop %s", ALLOWED_HOSTS[0], "off" if args.no_loop else "on")
+    startup.start(browser=not args.no_browser, catch_up_research=not args.no_loop)
     app.run(host=SERVER_HOST, port=SERVER_PORT, threaded=True, debug=False, use_reloader=False)
     return 0
 
