@@ -20,7 +20,43 @@ USER_AGENT = "Mozilla/5.0 (compatible; stock-tracker/1.0)"
 MAX_SOURCE_SUFFIX_CHARS = 40
 LINK_SCHEMES = ("http", "https")
 
+# Market words VADER's general lexicon misses or misreads, as single tokens with valences in its -4..+4 range.
+# "record" is left out: "record high" and "drop from record" carry their tone in the other word.
+# Words ambiguous in finance ("short", "call", "put", "bear") stay neutral.
+FINANCE_LEXICON = {
+    # Negative
+    "drop": -1.8, "drops": -1.8, "dropped": -1.8, "dropping": -1.8,
+    "fall": -1.8, "falls": -1.8, "fell": -1.8, "falling": -1.8,
+    "plunge": -2.8, "plunges": -2.8, "plunged": -2.8, "plunging": -2.8,
+    "plummet": -3.0, "plummets": -3.0, "plummeted": -3.0, "plummeting": -3.0,
+    "crash": -3.0, "crashes": -3.0, "crashed": -3.0,
+    "tumble": -2.4, "tumbles": -2.4, "tumbled": -2.4,
+    "slump": -2.2, "slumps": -2.2, "slumped": -2.2,
+    "sink": -1.8, "sinks": -1.8, "sank": -1.8,
+    "slide": -1.5, "slides": -1.5, "slid": -1.5,
+    "selloff": -2.5, "sell-off": -2.5,
+    "downgrade": -2.0, "downgrades": -2.0, "downgraded": -2.0,
+    "misses": -1.8, "missed": -1.8,
+    "lowest": -1.8, "losses": -1.8, "bearish": -2.0,
+    "cuts": -1.2, "layoffs": -2.0, "probe": -1.5, "lawsuit": -1.8, "recall": -1.5,
+    "warning": -1.5, "warns": -1.5, "weak": -1.8, "weakness": -1.8,
+    "decline": -1.6, "declines": -1.6, "declined": -1.6,
+    "underperform": -1.8, "underperforms": -1.8,
+    # Positive
+    "surge": 2.4, "surges": 2.4, "surged": 2.4, "surging": 2.4,
+    "soar": 2.6, "soars": 2.6, "soared": 2.6, "soaring": 2.6,
+    "jump": 1.8, "jumps": 1.8, "jumped": 1.8,
+    "rally": 2.0, "rallies": 2.0, "rallied": 2.0,
+    "climb": 1.6, "climbs": 1.6, "climbed": 1.6,
+    "gain": 1.6, "gains": 1.6, "gained": 1.6,
+    "beat": 1.8, "beats": 1.8,
+    "upgrade": 2.0, "upgrades": 2.0, "upgraded": 2.0,
+    "bullish": 2.0, "outperform": 1.8, "outperforms": 1.8,
+    "raises": 1.2, "raised": 1.2, "buyback": 1.5,
+}
+
 _analyzer = SentimentIntensityAnalyzer()
+_analyzer.lexicon.update(FINANCE_LEXICON)
 
 
 @dataclass
