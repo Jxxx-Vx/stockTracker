@@ -99,8 +99,8 @@ Seven tabs. Everything fits on one screen; long panels scroll inside themselves.
 
 ### Day trade
 - Every ticker, ranked by how "in play" it is today, with badges:
-  - **Pick:** actionable, in the Overview top 3.
-  - **In play:** passes the in-play test.
+  - **Pick:** actionable, in the Overview top 3. **Only Picks are traded** (by the Rules account and the day-pick Traders).
+  - **In play:** passes the in-play test. A "worth watching" flag, not a buy signal: nothing trades it. On a broad sell-off or rally most of the list is in play, because the test is a move of half a normal day **or** 1.5× normal volume.
   - **Skip:** in play, but the plan's reward is less than 1.5× the risk.
   - **Quiet:** not in play.
   - **No plan (error):** the plan couldn't be computed.
@@ -317,7 +317,7 @@ The menu shows the last run's model, duration and cost.
 **Fills:**
 - 0.05% slippage against you on every fill.
 - Only during the regular session, 6:30 AM–1:00 PM PT.
-- Approximated from 5-minute bars:
+- Approximated from 5-minute bars, fetched every 5 minutes. An order fills if the bar's high or low touched its price, even if the price had moved away again by the next refresh:
   - In the bar an order was placed in, it fills only at that bar's close.
   - A position never exits on the bar it was opened in.
   - When one bar hits both the stop and the target, the stop wins.
@@ -337,7 +337,10 @@ The Rules account scales that budget for the market first and adds a fourth limi
 - A buy whose fill is already at or above its target is rejected.
 
 **Rules account:**
-- **Day orders:** places the day picks' plans between 7:00 AM and 12:00 PM PT (9:00 AM on half days), once per ticker per day. Levels stay fixed until the order fills, expires or is cancelled.
+- **Day orders:** places the day picks' plans between 7:00 AM and 12:00 PM PT (9:00 AM on half days), once per ticker per day. Levels stay fixed until the order fills, expires or is cancelled. Each plan becomes a real order at its own price:
+  - "Pullback buy at $X": a limit buy that fills if the price dips to $X.
+  - "Breakout buy above $X" and "No buy yet: buy only if it climbs back above VWAP $X": a trigger buy that fills if the price rises to $X.
+  - A "Skip" plan is never ordered.
 - **Unfilled orders are re-checked every regular cycle, before fills.** An open day or dip buy is cancelled when its setup breaks: the price is at or below its stop; an Up-case pullback's day plan has turned Down (VWAP trend reversed); RVOL fell under 1.0 for an order in play on volume alone; or a headline naming the ticker, published after the order, scores −0.5 or worse (this last check also covers unfilled trend limits). Missing or non-numeric data never cancels anything.
 - **Stale orders expire** after 45 minutes unfilled. If the ticker is still a pick with a valid plan, a fresh order is placed on a later cycle, at most 2 times per ticker per day, and only inside the day-order window (never in the last hour). Every cancel and expiry is logged with its numbers.
 - **Trend buys:** at the open, from the top-5 trend picks plus on-deck triggers.
@@ -397,7 +400,7 @@ The Rules account, and the regime-aware Traders, size every buy for the market (
   - whether it **sits out Risk-off days**, its **universe** (all, no leveraged, tech only, leveraged only) and how far down a ranked list it buys (`top_n`)
   - whether it is **regime-aware** (`regime_aware = true`; false when left out). Exactly 50 are, half of each strategy, spread across the risk range. A regime-aware trader sizes the [Regime sizing](#regime-sizing) way: its own risk × the mood's factor × the volatility factor, under the 30% heat cap, and its decision log says so. The others trade their risk as written, whatever the market.
   - A bad entry is skipped and listed on the tab; the rest still trade. The bands for the risk levels are in `tracker/config.py`.
-- **Accounts:** each trader is its own account (`persona:<id>`) in `accounts.db`, on the same engine: the same fills, slippage, sizing and decision logs, never backfilled, day trades sold before the close. A trader starts the first trading day the loop sees it, so one you add later starts then. The Rules and Claude accounts are never touched. A cycle for all 100 takes well under a second.
+- **Accounts:** each trader is its own account (`persona:<id>`) in `accounts.db`, on the same engine: the same fills, slippage, sizing and decision logs, never backfilled, day trades sold before the close. A trader starts the first trading day the loop sees it, so one you add later starts then. The first 100 were started on Nov 20 after the close, so their first trades are on Monday, Nov 23. The Rules and Claude accounts are never touched. A cycle for all 100 takes well under a second.
 - **The tab:**
   - **Highlights:** best and worst today, the biggest winning trade, the longest win streak, the most active today. Click one to open that trader.
   - **Strategies:** per strategy, the number of traders, average and median return, the share in profit, and the best and worst member. Under them, the same numbers for **Regime-aware** against **Not regime-aware**, to see whether sizing for the market pays. Click a row to show only that strategy or group.
@@ -583,7 +586,7 @@ docs/superpowers/         design specs, mockups and build plans
 python -m pytest -q
 ```
 
-About 1,100 tests. They use fake data and never touch Yahoo, Claude or your real `data/` folder. A few page tests need Node and are skipped without it.
+About 1,150 tests. They use fake data and never touch Yahoo, Claude or your real `data/` folder. A few page tests need Node and are skipped without it.
 
 ## Removing
 
@@ -623,3 +626,7 @@ Approved mockups are in `docs/superpowers/specs/mockup-v5/` and `mockup-accounts
 - The page gained compact mode, today's change, the redesigned News tab and the finance word list for news tone.
 - Best buys was added as one combined ranking.
 - Regime sizing came after market breadth: the risk per trade scales with the mood and each ticker's volatility, under a 30% portfolio heat cap, for the Rules account and half the Traders.
+- Setup invalidation: the Rules account cancels an unfilled buy when its setup breaks, and expires it after 45 minutes.
+- Traders (100 rule-based personas) were chosen over Claude-run personas, so they cost no Claude usage.
+- The Journal keeps every research run, rebuilt from the logs back to the first run on Nov 19.
+- The Overview gave Claude's take the whole middle column. Dip buys moved to the Trend tab (compact still lists them on the Overview), and Accounts today shows in both views.
