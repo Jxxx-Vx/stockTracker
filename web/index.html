@@ -42,7 +42,10 @@
   <button class="btn primary" type="button" id="refresh-now">Refresh now</button>
 </header>
 <div class="moodbar" id="moodbar">
-  <div class="mood" id="mood" role="status"></div>
+  <div class="moodbox" id="moodbox">
+    <button class="mood" type="button" id="mood" aria-haspopup="dialog" aria-expanded="false" aria-controls="breadth-pop" title="Market breadth: click for every metric"></button>
+    <div class="breadthpop" id="breadth-pop" role="dialog" aria-label="Market breadth" hidden></div>
+  </div>
   <div class="stale" id="banner" role="alert" hidden></div>
 </div>
 

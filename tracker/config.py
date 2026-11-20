@@ -29,6 +29,20 @@ STRENGTH_FULL_EXCESS = 0.20
 BENCHMARKS = ("SPY", "QQQ", "^VIX"); MARKET_BENCHMARK = "QQQ"
 SETUP_NEAR_MA200 = 0.95; SETUP_MA50_LOOKBACK = 10; ON_DECK_SHOWN = 3
 MOOD_VIX_CALM_BELOW = 20.0; MOOD_VIX_FEAR_FROM = 25.0
+
+# Market breadth (tracker/breadth.py): benchmark ETFs and VIX tenors downloaded with the daily prices, never scored.
+BREADTH_SECTORS = {
+    "XLK": "Technology", "XLF": "Financials", "XLE": "Energy", "XLV": "Health care", "XLI": "Industrials",
+    "XLY": "Consumer discretionary", "XLP": "Consumer staples", "XLU": "Utilities", "XLB": "Materials",
+    "XLRE": "Real estate", "XLC": "Communication",
+}
+BREADTH_EQUAL_WEIGHT = "RSP"; BREADTH_SMALL_CAPS = "IWM"; BREADTH_VIX_SHORT = "^VIX9D"; BREADTH_VIX_LONG = "^VIX3M"
+BREADTH_SYMBOLS = (BREADTH_EQUAL_WEIGHT, BREADTH_SMALL_CAPS, *BREADTH_SECTORS, BREADTH_VIX_SHORT, BREADTH_VIX_LONG)
+BREADTH_DAYS = 20; BREADTH_MA_DAYS = 50; BREADTH_VIX_AVG_DAYS = 10; BREADTH_SECTORS_SHOWN = 2
+BREADTH_BROAD_FROM = -0.01; BREADTH_NARROW_BELOW = -0.03     # relative 20-session return vs SPY: -1pp / -3pp
+BREADTH_SECTORS_STRONG_FROM = 7; BREADTH_SECTORS_WEAK_TO = 4  # sectors above their 50-day, of 11
+BREADTH_TERM_STRESS_ABOVE = 1.0                               # VIX9D / VIX3M
+BREADTH_HEALTHY_FROM = 2; BREADTH_WEAK_TO = -2; BREADTH_MIN_SIGNALS = 3   # the point rule (breadth.breadth_label)
 PLAN_WINDOW_MINUTES = 120; PLAN_MIN_BARS = 2; PLAN_SLOPE_PER_HOUR = 0.003      # 0.3% per hour
 PLAN_UP_STOP_CHANGE_FRACTION = 0.25; PLAN_DOWN_STOP_ATR = 0.3; PLAN_BREAKOUT_FACTOR = 1.001
 PLAN_FALLBACK_TARGET_R = 1.5; PLAN_MIN_REWARD_RISK = 1.5; PLAN_REACHABLE_ATR = 0.5
@@ -40,6 +54,9 @@ RULES_DAY_ORDERS_FROM_ET = time(10, 0)    # 7:00 AM PT
 RULES_DAY_ORDERS_UNTIL_ET = time(15, 0)   # 12:00 PM PT
 RULES_DAY_ORDERS_STOP_BEFORE_CLOSE_MINUTES = 60   # no new day entries in the session's last hour
 DAY_EXIT_BAR_ET = time(15, 55)            # the 12:55 PM PT bar
+ORDER_STALE_MINUTES = 45; MAX_REPLACEMENTS_PER_TICKER = 2   # Rules day/dip buys: expire unfilled, place again ≤2×
+INVALIDATE_RVOL_BELOW = 1.0            # an order in play on volume alone is cancelled when RVOL falls under this
+INVALIDATE_HEADLINE_COMPOUND = -0.5    # a fresh headline naming the ticker this negative or worse cancels a buy
 BAR_FRESH_MINUTES = 10; EQUITY_GAP_MINUTES = 30
 ORDER_REASON_MAX_CHARS = 300; MAX_ORDER_ENTRIES = 50; CLAUDE_TRADES_IN_PROMPT = 20
 ORDER_ENTRY_TEXT_CHARS = 40          # text kept from each field of a dropped order entry (its reason keeps 300)

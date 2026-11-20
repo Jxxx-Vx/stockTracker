@@ -19,6 +19,7 @@ import yfinance as yf
 
 from tracker.config import (
     BENCHMARKS,
+    BREADTH_SYMBOLS,
     MARKET_BENCHMARK,
     SENTIMENT_WINDOW_HOURS,
     SLOW_REFRESH_SECONDS,
@@ -274,7 +275,7 @@ def build_snapshot(
     """Fetch and score everything: (meta, daily long frame, intraday long frame).
 
     The market benchmarks and `extra_symbols` (held positions) are downloaded and saved with the watchlist,
-    in the same two calls, but only watchlist tickers are scored and planned.
+    in the same two calls, and the breadth symbols in the daily call; only watchlist tickers are scored and planned.
     Raises FetchError when Yahoo gives no prices, ValueError when `now` is naive. `force` skips the headline cache.
     `fundamentals_for` defaults to fundamentals.yf_fundamentals, looked up when called (tests replace it).
     """
@@ -290,8 +291,11 @@ def build_snapshot(
     today_pt = now.astimezone(PT).date()
     session_date = latest_session_date(now)
 
+    # The breadth ETFs and VIX tenors ride along in the daily download only: breadth reads daily closes, and a
+    # missing one is n/a on the page, never an error line or a failed refresh.
+    daily_symbols = symbols + [s for s in BREADTH_SYMBOLS if s not in roles]
     try:
-        daily = split_daily(download(symbols, "2y", "1d", False), symbols)
+        daily = split_daily(download(daily_symbols, "2y", "1d", False), daily_symbols)
         intraday = split_intraday(download(symbols, "1mo", "5m", True), symbols)
     except Exception as exc:
         raise FetchError(f"Yahoo didn't respond: {exc}") from exc
@@ -315,6 +319,8 @@ def build_snapshot(
     }
     next_earnings = {s: min((d for d in dates if d >= today), default=None) for s, dates in earnings.items()}
 
+    if missing_breadth := [s for s in BREADTH_SYMBOLS if s not in daily]:
+        log.info("breadth symbols without daily prices (shown as n/a): %s", ", ".join(missing_breadth))
     bench_avg = benchmark_avg_return(daily.get(MARKET_BENCHMARK))
     trend = score_trend(tickers, daily, compounds, next_earnings, today, bench_avg)
     day = score_day(tickers, daily, intraday, catalysts, now)

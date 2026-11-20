@@ -71,7 +71,7 @@ Six tabs. Everything fits on one screen; long panels scroll inside themselves.
 ### Header (always visible)
 - **Tabs:** Overview, Trend, Day trade, News, Accounts, Traders.
 - **Status line:** "Data as of 10:07 AM PT · Regular session · Fri Nov 20". A yellow banner appears if the data is stale or Yahoo didn't respond.
-- **Market mood line:** Risk-on, Mixed or Risk-off, from the S&P 500 and Nasdaq against their averages, plus VIX.
+- **Market mood line:** Risk-on, Mixed or Risk-off, from the S&P 500 and Nasdaq against their averages, plus VIX, adjusted by market breadth. Click it for the breadth details.
 - **Search box:** filters the tab you're on, by ticker or company name, or by headline words on News. **Esc** clears it, and the tab shows "Filtered: N of M".
 - **Auto:** switches for automatic research and automatic price updates, plus the research model. See [the Auto menu](#what-runs-automatically-and-the-auto-menu).
 - **Compact / Full view:** strips every tab down to the essentials, and remembers your choice.
@@ -205,6 +205,23 @@ The top 5 are shown and tagged "against the trend".
 - **Risk-off:** both are below their 50-day averages, or VIX is 25 or higher.
 - **Mixed:** anything else.
 
+**Breadth adjusts the mood.** Breadth (`tracker/breadth.py`) checks whether the move is broad or carried by a few names. It uses free Yahoo daily prices for RSP (equal-weight S&P), IWM (small caps), the 11 SPDR sector ETFs (XLK, XLF, XLE, XLV, XLI, XLY, XLP, XLU, XLB, XLRE, XLC), ^VIX9D and ^VIX3M. They come in the same daily download as SPY/QQQ/^VIX and are never scored or traded. A missing symbol shows as n/a and never fails a refresh.
+
+| Signal | How it's measured | Points |
+|---|---|---|
+| **Participation** | RSP's 20-session return minus SPY's | **Broad** (≥ −1 pp) +1 · **Mixed** 0 · **Narrow** (< −3 pp) −1 |
+| **Small caps** | IWM's 20-session return minus SPY's | +1 at ≥ −1 pp · 0 · −1 below −3 pp |
+| **Sectors** | how many of the 11 close above their 50-day average | +1 at 7 or more · 0 · −1 at 4 or fewer |
+| **VIX trend** | VIX against its 10-day average | falling +1 · rising −1 |
+| **VIX term structure** | VIX9D / VIX3M | above 1.0 **Stress (inverted)** −1 · else **Normal** 0 |
+
+- **Overall breadth:** add up the points of the signals that have data. **Healthy** at +2 or more, **Weak** at −2 or less, **Mixed** in between. It's **n/a** when fewer than 3 signals have data.
+- **The adjustment:** a **Risk-on** market on **Weak** breadth becomes **Mixed** ("narrow rally"). A **Risk-off** market on **Healthy** breadth with VIX falling becomes **Mixed** ("improving breadth"). Otherwise the mood stands.
+- **The Rules account acts on the adjusted mood:** its Risk-off block on new trend entries only applies when the mood is still Risk-off after breadth.
+- **On the page:** the mood line ends with e.g. "Breadth: Weak · Narrow · 3/11 sectors > 50-day · VIX rising · term inverted". Compact shows just "Breadth: Weak". Click the mood line for a popover with every metric, today's and the 20-day leading and lagging sectors, all 11 sectors, and the reason lines.
+- **Research:** the breadth summary goes into Claude's research prompt as data lines.
+- **In the snapshot and dashboard:** `mood.breadth` (every metric, its points, the label and reason lines), `mood.base_mood` and `mood.adjusted_by`.
+
 ### News tone
 - **How it's scored:** headlines are scored with VADER, plus a finance word list, so "drop", "falls", "plunge", "selloff" and "downgrade" read negative, and "surge", "beats", "upgrade" and "buyback" read positive.
 - **Fund-holdings filings** are hidden from the display but still count toward tone.
@@ -298,7 +315,9 @@ Example: risking 15% allows 4,310 shares, but the cash only covers 348, so it bu
 - A buy whose fill is already at or above its target is rejected.
 
 **Rules account:**
-- **Day orders:** places the day picks' plans between 7:00 AM and 12:00 PM PT (9:00 AM on half days), once per ticker per day. Levels stay fixed until the order fills or expires.
+- **Day orders:** places the day picks' plans between 7:00 AM and 12:00 PM PT (9:00 AM on half days), once per ticker per day. Levels stay fixed until the order fills, expires or is cancelled.
+- **Unfilled orders are re-checked every regular cycle, before fills.** An open day or dip buy is cancelled when its setup breaks: the price is at or below its stop; an Up-case pullback's day plan has turned Down (VWAP trend reversed); RVOL fell under 1.0 for an order in play on volume alone; or a headline naming the ticker, published after the order, scores −0.5 or worse (this last check also covers unfilled trend limits). Missing or non-numeric data never cancels anything.
+- **Stale orders expire** after 45 minutes unfilled. If the ticker is still a pick with a valid plan, a fresh order is placed on a later cycle, at most 2 times per ticker per day, and only inside the day-order window (never in the last hour). Every cancel and expiry is logged with its numbers.
 - **Trend buys:** at the open, from the top-5 trend picks plus on-deck triggers.
 - **Risk-off:** no new trend buys on Risk-off days.
 - **Dip buys:** traded at 7.5% risk, Risk-off days included.
@@ -466,7 +485,8 @@ server.py                 Flask server: page, API, security checks, starts the m
 tracker/
   config.py               paths, settings, every weight and threshold (constants block)
   market.py               trading sessions, holidays, half days, ET↔PT
-  fetch.py                Yahoo prices (incl. SPY/QQQ/^VIX), headlines, earnings → snapshot
+  fetch.py                Yahoo prices (incl. SPY/QQQ/^VIX and the breadth ETFs), headlines, earnings → snapshot
+  breadth.py              market breadth: RSP/IWM vs SPY, sectors vs 50-day, VIX trend and term structure
   snapshot.py             atomic saves and loads of the snapshot
   scoring.py              trend score, momentum, strength vs Nasdaq, day-trade score, RSI
   setups.py / mood.py     setup labels / market mood
@@ -480,6 +500,7 @@ tracker/
   personas.py             the Traders personas: personas.toml, checks, rules in words
   traders.py              the personas' trading on each cycle
   traders_view.py         the Traders tab's numbers and payloads
+  invalidation.py         cancelling or expiring the Rules account's unfilled buys
   orders.py               Claude's orders: checking and applying
   simulate.py             one simulation cycle (fills, exits, time stops)
   loop.py                 the 5-minute market loop

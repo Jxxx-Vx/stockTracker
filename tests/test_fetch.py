@@ -10,7 +10,7 @@ import pytest
 from tests import fakes
 from tests.fakes import fake_download, fake_earnings, fake_headlines, make_home_snapshot
 from tracker import fetch
-from tracker.config import load_settings, paths
+from tracker.config import BREADTH_SYMBOLS, load_settings, paths
 from tracker.fetch import FetchError, build_snapshot, main, refresh, split_daily, split_intraday
 from tracker.market import PT
 from tracker.plans import Plan
@@ -148,8 +148,37 @@ def test_extra_symbols_are_fetched_once(home):
 
     meta, _, _ = build(download=download, extra_symbols=["UPCO", "GONE"])
 
-    assert asked == [[*SYMBOLS, "SPY", "QQQ", "^VIX", "GONE"]] * 2  # watchlist, benchmarks, held; each once
+    both = [*SYMBOLS, "SPY", "QQQ", "^VIX", "GONE"]  # watchlist, benchmarks, held; each once
+    assert asked == [both + list(BREADTH_SYMBOLS), both]  # the breadth symbols ride in the daily call only
     assert "GONE: no prices from Yahoo (held position)" in meta["errors"]
+
+
+def test_breadth_symbols_are_fetched_but_never_scored(home):
+    meta, daily, intraday = build()
+    scored = {r["symbol"] for r in meta["trend"] + meta["day"] + meta["dip"]}
+    assert set(BREADTH_SYMBOLS) <= set(daily["symbol"]) and not scored & set(BREADTH_SYMBOLS)
+    assert not set(BREADTH_SYMBOLS) & set(intraday["symbol"])
+    breadth = meta["mood"]["breadth"]
+    assert breadth["label"] == "Healthy" and breadth["points"] == 3  # the fakes: broad, 7/11 sectors, VIX flat
+    assert breadth["line"] == "Breadth: Healthy · Broad · 7/11 sectors > 50-day · VIX flat · term normal"
+    assert meta["mood"]["adjusted_by"] is None and meta["mood"]["base_mood"] == "Risk-on"
+
+
+def test_missing_breadth_symbols_are_na_never_an_error(home):
+    meta, _, _ = build(download=partial(fake_download, today=NOW.date(), omit=set(BREADTH_SYMBOLS)))
+    assert meta["errors"] == [] and meta["mood"]["mood"] == "Risk-on"
+    breadth = meta["mood"]["breadth"]
+    assert breadth["label"] == "Unknown" and breadth["participation"]["rel"] is None
+    assert breadth["line"] == "Breadth: n/a · participation n/a · sectors n/a · VIX flat · term n/a"
+    json.dumps(meta, allow_nan=False)
+
+
+def test_a_failing_breadth_symbol_never_fails_the_refresh(home):
+    omit = {"RSP", "XLK", "^VIX3M"}
+    meta, _, _ = build(download=partial(fake_download, today=NOW.date(), omit=omit))
+    breadth = meta["mood"]["breadth"]
+    assert breadth["sectors"]["total"] == 10 and breadth["term"]["label"] is None
+    assert "XLK" not in breadth["sectors"]["leaders_20d"] and meta["errors"] == []
 
 
 def test_held_symbol_off_the_watchlist_is_saved_not_scored(home):

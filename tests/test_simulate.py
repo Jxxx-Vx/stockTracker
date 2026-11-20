@@ -692,6 +692,15 @@ def test_risk_off_blocks_new_trend_entries_but_not_day_trades(conn):
     assert get_note(conn, "trend_skipped") == ""
 
 
+def test_risk_off_lifted_by_breadth_does_not_block_trend_entries(conn):
+    """The Rules account acts on the adjusted mood: Risk-off on healthy breadth with VIX falling reads Mixed."""
+    improving = trend_meta(mood="Mixed", trend_picks=("BBB",), on_deck=())
+    improving["mood"] |= {"base_mood": "Risk-off", "adjusted_by": "improving breadth"}
+    run(conn, pt(6, 35), improving, view({"BBB": flat(pt(6, 35), 109.0)}))
+    [order] = _orders(conn, "BBB")
+    assert order["status"] == "open" and get_note(conn, "trend_skipped") == ""
+
+
 def test_mood_unknown_does_not_block_trend_entries(conn):
     unknown = trend_meta(mood="Unknown", trend_picks=("BBB",), on_deck=())
     run(conn, pt(6, 35), unknown, view({"BBB": flat(pt(6, 35), 109.0)}))
