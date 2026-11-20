@@ -28,7 +28,6 @@ from tracker.config import (
     RET_6M_DAYS,
     RVOL_LOOKBACK_SESSIONS,
     SENTIMENT_MIN_HEADLINES,
-    SENTIMENT_WORD_CUTOFF,
     SETUP_MA50_LOOKBACK,
     STRENGTH_FULL_EXCESS,
     TREND_DISTANCE_FULL,
@@ -38,6 +37,7 @@ from tracker.config import (
     Ticker,
 )
 from tracker.market import AFTER_CLOSE, ET, Session, latest_session_date, session_at
+from tracker.news import tone_word
 from tracker.setups import setup_label
 
 # --- Trend picks: holding weeks to months -------------------------------------
@@ -124,14 +124,10 @@ def sentiment_component(compounds: list[float]) -> float:
 
 
 def sentiment_word(compounds: list[float]) -> str:
+    """The news tone in words: tone_word of the mean compound, or LITTLE_NEWS with too few headlines to judge."""
     if len(compounds) < SENTIMENT_MIN_HEADLINES:
         return LITTLE_NEWS
-    mean = fmean(compounds)
-    if mean > SENTIMENT_WORD_CUTOFF:
-        return "positive"
-    if mean < -SENTIMENT_WORD_CUTOFF:
-        return "negative"
-    return "mixed"
+    return tone_word(fmean(compounds))
 
 
 def trend_total(trend: float, momentum: float, strength: float, sentiment: float) -> float:

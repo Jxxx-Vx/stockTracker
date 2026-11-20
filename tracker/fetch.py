@@ -11,12 +11,14 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 import yfinance as yf
 
 from tracker.config import (
     BENCHMARKS,
+    MARKET_BENCHMARK,
     SENTIMENT_WINDOW_HOURS,
     SLOW_REFRESH_SECONDS,
     Settings,
@@ -27,14 +29,18 @@ from tracker.config import (
 from tracker.market import (
     ET,
     PT,
+    REGULAR_OPEN,
     is_trading_day,
     latest_session_date,
     previous_close_time,
     previous_trading_day,
     session_at,
 )
+from tracker.mood import benchmark_avg_return, market_mood
 from tracker.news import Headline, fetch_headlines, names_ticker
-from tracker.scoring import day_picks, score_day, score_trend, trend_picks
+from tracker.plans import Plan, actionable_picks, day_badge, day_plan, trend_plan
+from tracker.scoring import TrendResult, day_picks, score_day, score_trend, trend_picks
+from tracker.setups import on_deck
 from tracker.snapshot import Loaded, load_snapshot, save_snapshot, write_fetch_status
 
 log = logging.getLogger("tracker.fetch")  # not __name__, which is "__main__" under `python -m`
@@ -196,6 +202,39 @@ def _missing_prices(symbol: str, daily: dict, intraday: dict) -> str | None:
     return "no daily prices" if symbol in intraday else "no prices"
 
 
+def _plans(rows: Iterable, make: Callable[[Any], Plan], errors: list[str]) -> dict[str, Plan]:
+    """`make(row)` for each scored row, by symbol.
+
+    One that raises is logged, becomes an error line and is left out: one bad ticker never fails the snapshot.
+    """
+    plans = {}
+    for row in rows:
+        try:
+            plans[row.symbol] = make(row)
+        except Exception as exc:
+            log.exception("%s: no trade plan", row.symbol)
+            errors.append(f"{row.symbol}: no trade plan ({type(exc).__name__}: {exc})")
+    return plans
+
+
+def _no_intraday() -> pd.DataFrame:
+    """An empty intraday frame, for the day plan of a symbol Yahoo sent no 5-minute bars for (day_plan needs one)."""
+    return pd.DataFrame(columns=INTRADAY_COLUMNS, index=pd.DatetimeIndex([], tz=ET), dtype=float)
+
+
+def _plan_session(now: datetime) -> date:
+    """The session a fresh day plan is built from: the latest trading day whose regular session has opened."""
+    et = now.astimezone(ET)
+    if is_trading_day(et.date()) and et.time() >= REGULAR_OPEN:
+        return et.date()
+    return previous_trading_day(et.date())
+
+
+def _need(r: TrendResult) -> dict:
+    """How far an on-deck name must rise to clear its 200-day average, and that average."""
+    return {"pct": r.ma200 / r.price - 1, "ma200": r.ma200}
+
+
 def build_snapshot(
     settings: Settings,
     now: datetime,
@@ -210,9 +249,11 @@ def build_snapshot(
     """Fetch and score everything: (meta, daily long frame, intraday long frame).
 
     The market benchmarks and `extra_symbols` (held positions) are downloaded and saved with the watchlist,
-    in the same two calls, but only watchlist tickers are scored.
-    Raises FetchError when Yahoo gives no prices. `force` skips the headline cache.
+    in the same two calls, but only watchlist tickers are scored and planned.
+    Raises FetchError when Yahoo gives no prices, ValueError when `now` is naive. `force` skips the headline cache.
     """
+    if now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
     tickers = settings.tickers
     watchlist = [t.symbol for t in tickers]
     roles = _download_roles(watchlist, extra_symbols)
@@ -245,7 +286,8 @@ def build_snapshot(
     }
     next_earnings = {s: min((d for d in dates if d >= today), default=None) for s, dates in earnings.items()}
 
-    trend = score_trend(tickers, daily, compounds, next_earnings, today)
+    bench_avg = benchmark_avg_return(daily.get(MARKET_BENCHMARK))
+    trend = score_trend(tickers, daily, compounds, next_earnings, today, bench_avg)
     day = score_day(tickers, daily, intraday, catalysts, now)
     errors = [f"{s}: no daily prices from Yahoo" for s in watchlist if s not in daily]
     errors += [f"{s}: no intraday prices from Yahoo" for s in watchlist if s not in intraday]
@@ -255,6 +297,27 @@ def build_snapshot(
         if label and (missing := _missing_prices(s, daily, intraday))
     ]
 
+    deck = on_deck(trend)
+    deck_symbols = {r.symbol for r in deck}
+    kinds = {t.symbol: t.kind for t in tickers}
+    trend_plans = _plans(
+        (r for r in trend if r.status == "ranked" and kinds[r.symbol] != "leveraged"),
+        lambda r: trend_plan(
+            r.symbol, r.setup, price=r.price, ma50=r.ma50, ma200=r.ma200, atr=r.atr, low_20d=r.low_20d
+        ),
+        errors,
+    )
+    no_bars = _no_intraday()
+    day_plans = _plans(
+        (r for r in day if r.status == "ranked"),
+        lambda r: day_plan(r.symbol, intraday.get(r.symbol, no_bars), daily[r.symbol], r.price, r.atr, now),
+        errors,
+    )
+    # A day plan is stale when its bars aren't from the latest session to open; one with no bars has no levels.
+    fresh_session = _plan_session(now).isoformat()
+    stale = {s: p.inputs.get("session", fresh_session) != fresh_session for s, p in day_plans.items()}
+    picks = actionable_picks(day, {s: p for s, p in day_plans.items() if not stale[s]})  # stale levels are never picks
+
     meta = {
         "fetched_at": now_utc,
         "daily_fetched_at": now_utc,
@@ -262,10 +325,16 @@ def build_snapshot(
         "earnings_fetched_on": today_pt.isoformat(),
         "session": session_at(now),
         "session_date": session_date.isoformat(),
-        "trend": [asdict(r) for r in trend],
+        "mood": asdict(market_mood(daily)),
+        "trend": [asdict(r) | {"need": _need(r) if r.symbol in deck_symbols else None} for r in trend],
         "trend_picks": [r.symbol for r in trend_picks(trend)],
+        "on_deck": [r.symbol for r in deck],
+        "trend_plans": {s: asdict(p) for s, p in trend_plans.items()},
         "day": [asdict(r) for r in day],
-        "day_picks": [r.symbol for r in day_picks(day)],
+        "day_picks": picks,
+        "most_in_play": [r.symbol for r in day_picks(day)],
+        "day_plans": {s: asdict(p) | {"stale": stale[s]} for s, p in day_plans.items()},
+        "day_badges": {r.symbol: day_badge(r, day_plans.get(r.symbol), picks) for r in day if r.status == "ranked"},
         "headlines": {s: [_headline_to_json(h) for h in found] for s, found in headlines.items()},
         "earnings": {s: [d.isoformat() for d in dates] for s, dates in earnings.items()},
         "errors": errors,

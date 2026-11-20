@@ -1,3 +1,5 @@
+import json
+from dataclasses import asdict
 from datetime import date, datetime, time
 
 import pandas as pd
@@ -156,8 +158,8 @@ def test_falling_but_above_vwap_is_sideways():
 # --- Every kind says its rule in words -------------------------------------------
 
 
-def assert_rule_in_words(rule, number):
-    assert number in rule and rule.endswith(".") and rule.count(". ") <= 1  # one or two sentences
+def assert_rule_in_words(rule, number, extra_sentences=0):
+    assert number in rule and rule.endswith(".") and rule.count(". ") <= 1 + extra_sentences  # one or two sentences
 
 
 TREND_RULES = {
@@ -177,7 +179,52 @@ def test_every_trend_kind_states_its_rule_with_its_numbers(setup, levels, number
 
 @pytest.mark.parametrize("slope, price, number", DAY_RULES.values(), ids=DAY_RULES.keys())
 def test_every_day_kind_states_its_rule_with_its_numbers(slope, price, number):
-    assert_rule_in_words(day_levels("X", price=price, slope=slope, **SIDEWAYS_LEVELS).rule, number)
+    p = day_levels("X", price=price, slope=slope, **SIDEWAYS_LEVELS)
+    assert_rule_in_words(p.rule, number, extra_sentences=p.status == "skip")  # a skip adds the reason it skips
+
+
+def test_skip_rule_says_why():
+    p = day_levels("AGQ", price=34.20, vwap=34.55, slope=-0.006, window_low=34.05, window_high=34.90,
+                   avg_abs_change=0.05, atr=0.91 / 0.3, prev_close=35.86, day_high=36.56)
+    assert p.status == "skip" and p.rule.endswith(". Reward:risk is 1.44, under the 1.5 minimum, so skip.")
+    ok = day_levels("X", price=100, slope=0.0, **SIDEWAYS_LEVELS)
+    assert ok.status == "ok" and "skip" not in ok.rule
+
+
+# --- Numbers that aren't numbers --------------------------------------------------
+
+NAN, INF = float("nan"), float("inf")
+DAY_INPUTS = dict(price=100, slope=0.0, **SIDEWAYS_LEVELS)  # an "ok" sideways plan
+AAPL = dict(price=349.21, ma50=341.37, ma200=300.0, atr=9.01, low_20d=330.0)
+
+
+@pytest.mark.parametrize("bad", [NAN, INF, -INF, None])
+@pytest.mark.parametrize("name", list(DAY_INPUTS))
+def test_day_levels_from_a_non_finite_number_are_no_plan(name, bad):
+    p = day_levels("X", **DAY_INPUTS | {name: bad})
+    assert (p.status, p.entry, p.stop, p.target, p.line) == ("no_plan", None, None, None, "No valid plan")
+    assert "missing from the price data" in p.rule
+    json.dumps(asdict(p), allow_nan=False)
+
+
+@pytest.mark.parametrize("bad", [NAN, INF, None])
+@pytest.mark.parametrize("name", list(AAPL))
+@pytest.mark.parametrize("setup", ["Uptrend", "Near the 200-day", "Downtrend"])
+def test_trend_plan_from_a_non_finite_number_is_no_plan(setup, name, bad):
+    p = trend_plan("X", setup, **AAPL | {name: bad})
+    assert (p.status, p.kind, p.entry, p.stop, p.line) == ("no_plan", "none", None, None, "No valid plan")
+    json.dumps(asdict(p), allow_nan=False)
+
+
+def test_no_plan_rule_names_what_is_missing():
+    p = trend_plan("GE", "Near the 200-day", price=315.0, ma50=330.0, ma200=323.55, atr=NAN, low_20d=NAN)
+    assert p.rule == (
+        "The typical day's range and the 20-day low are missing from the price data, so there is no valid plan."
+    )
+    assert (p.inputs["atr"], p.inputs["low_20d"], p.inputs["ma200"]) == (None, None, 323.55)
+    p = day_levels("AGQ", price=34.20, vwap=NAN, slope=-0.006, window_low=34.05, window_high=34.90,
+                   avg_abs_change=0.05, atr=0.91 / 0.3, prev_close=35.86, day_high=36.56)
+    assert p.rule == "VWAP is missing from the price data, so there is no valid plan." and p.kind == "none"
 
 
 # --- Bars, VWAP and slope -------------------------------------------------------

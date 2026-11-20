@@ -1,23 +1,24 @@
-"""Per-ticker headlines from Google News and Yahoo Finance RSS, with VADER tone."""
+"""Per-ticker headlines from Google News and Yahoo Finance RSS, with VADER tone, and what the page shows of them."""
 
 import logging
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, urlsplit
 
 import feedparser
 import requests
 from vaderSentiment.vaderSentiment import SentimentIntensityAnalyzer
 
-from tracker.config import Ticker
+from tracker.config import SENTIMENT_WORD_CUTOFF, Ticker
 
 log = logging.getLogger(__name__)
 
 HTTP_TIMEOUT_SECONDS = 15
 USER_AGENT = "Mozilla/5.0 (compatible; stock-tracker/1.0)"
 MAX_SOURCE_SUFFIX_CHARS = 40
+LINK_SCHEMES = ("http", "https")
 
 _analyzer = SentimentIntensityAnalyzer()
 
@@ -120,3 +121,75 @@ def fetch_headlines(t: Ticker, get: Callable[[str], bytes] = http_get) -> list[H
         except Exception:
             log.warning("%s: %s feed failed, skipping it", t.symbol, label, exc_info=True)
     return add_sentiment(dedupe(headlines))
+
+
+# --- What the page shows (addendum A14) ---------------------------------------
+
+
+def safe_http_url(url: str) -> str:
+    """The URL when its scheme is http or https, else "": a javascript: or data: link never reaches the page."""
+    try:
+        scheme = urlsplit(url).scheme
+    except ValueError:  # e.g. a broken IPv6 host
+        return ""
+    return url if scheme in LINK_SCHEMES else ""
+
+
+def tone_word(compound: float) -> str:
+    """A VADER compound score in words: "positive" or "negative" beyond ±SENTIMENT_WORD_CUTOFF, else "mixed"."""
+    if compound > SENTIMENT_WORD_CUTOFF:
+        return "positive"
+    if compound < -SENTIMENT_WORD_CUTOFF:
+        return "negative"
+    return "mixed"
+
+
+def display_headlines(
+    headlines: Iterable[Headline], t: Ticker, since: datetime, key_urls: Collection[str] = ()
+) -> list[dict]:
+    """The headlines shown for a ticker: only those naming it, published at or after `since`.
+
+    Key ones (their URL is in `key_urls`) come first, then newest first. Titles stay raw text for the page to
+    escape; a link that isn't http(s) becomes "".
+    """
+    shown = [h for h in headlines if h.published >= since and names_ticker(h.title, t)]
+    rows = [
+        {
+            "title": h.title,
+            "source": h.source,
+            "url": safe_http_url(h.url),
+            "published": h.published.isoformat(),
+            "tone": tone_word(h.compound),
+            "key": bool(h.url) and h.url in key_urls,
+        }
+        for h in sorted(shown, key=lambda h: h.published, reverse=True)
+    ]
+    return sorted(rows, key=lambda row: not row["key"])  # stable, so each group stays newest first
+
+
+def all_news(
+    headlines: Mapping[str, list[Headline]],
+    tickers: Iterable[Ticker],
+    since: datetime,
+    key_urls: Mapping[str, Collection[str]],
+) -> list[dict]:
+    """Every ticker's display headlines in one list, newest first, each with the "tickers" it names.
+
+    A story under several tickers (titles that normalize alike) is one row: its newest copy, listing every
+    ticker in watchlist order, and key when it is key for any of them.
+    """
+    stories: dict[str, dict] = {}
+    for t in tickers:
+        for row in display_headlines(headlines.get(t.symbol, []), t, since, key_urls.get(t.symbol, ())):
+            story = stories.setdefault(normalize_title(row["title"]), row | {"tickers": []})
+            key = story["key"] or row["key"]
+            if _published(row) > _published(story):
+                story.update(row)
+            story["key"] = key
+            if t.symbol not in story["tickers"]:
+                story["tickers"].append(t.symbol)
+    return sorted(stories.values(), key=_published, reverse=True)
+
+
+def _published(row: dict) -> datetime:
+    return datetime.fromisoformat(row["published"])

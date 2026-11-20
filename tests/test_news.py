@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -7,18 +7,25 @@ from tracker.config import Ticker
 from tracker.news import (
     Headline,
     add_sentiment,
+    all_news,
     dedupe,
+    display_headlines,
     fetch_headlines,
     google_news_url,
     names_ticker,
     normalize_title,
     parse_feed,
+    safe_http_url,
     strip_source_suffix,
+    tone_word,
     yahoo_rss_url,
 )
 
 MU = Ticker(symbol="MU", name="Micron Technology", kind="stock", news_query="Micron", aliases=("Micron",))
 GLD = Ticker(symbol="GLD", name="SPDR Gold Shares", kind="etf", news_query="gold price", aliases=("gold",))
+NVDA = Ticker(symbol="NVDA", name="Nvidia", kind="stock", news_query="Nvidia", aliases=("Nvidia",))
+AT = datetime(2026, 11, 19, 12, 0, tzinfo=timezone.utc)
+SINCE = AT - timedelta(hours=72)
 
 GOOGLE_RAW = (FIXTURES / "google_news_mu.xml").read_bytes()
 YAHOO_RAW = (FIXTURES / "yahoo_mu.xml").read_bytes()
@@ -128,3 +135,99 @@ def test_google_url_appends_stock_only_for_stocks():
 
 def test_yahoo_url():
     assert yahoo_rss_url("MU") == "https://feeds.finance.yahoo.com/rss/2.0/headline?s=MU&region=US&lang=en-US"
+
+
+# --- What the page shows (A14) ------------------------------------------------
+
+
+def story(title, hours_ago=1.0, url="https://example.com/a", compound=0.0):
+    return Headline(title, "Test", url, AT - timedelta(hours=hours_ago), compound)
+
+
+def test_display_headlines_only_those_naming_the_ticker():
+    rows = display_headlines([story("Micron raises forecast"), story("Chip stocks slide")], MU, SINCE)
+    assert rows == [
+        {
+            "title": "Micron raises forecast",
+            "source": "Test",
+            "url": "https://example.com/a",
+            "published": "2026-11-19T11:00:00+00:00",
+            "tone": "mixed",
+            "key": False,
+        }
+    ]
+
+
+def test_display_headlines_respect_since():
+    headlines = [story("Micron new", 1), story("Micron on the edge", 72), story("Micron old", 73)]
+    assert [r["title"] for r in display_headlines(headlines, MU, SINCE)] == ["Micron new", "Micron on the edge"]
+
+
+def test_display_headlines_put_key_ones_first():
+    oldest = story("Micron one", 3, url="https://example.com/1")
+    middle = story("Micron two", 2, url="https://example.com/2")
+    newest = story("Micron three", 1, url="https://example.com/3")
+    rows = display_headlines([middle, oldest, newest], MU, SINCE, key_urls={"https://example.com/1"})
+    assert [r["title"] for r in rows] == ["Micron one", "Micron three", "Micron two"]
+    assert [r["key"] for r in rows] == [True, False, False]
+
+
+def test_display_headlines_never_key_an_empty_link():
+    assert display_headlines([story("Micron", url="")], MU, SINCE, key_urls={""})[0]["key"] is False
+
+
+def test_display_headlines_drop_links_that_are_not_http():
+    hostile = story("<img src=x onerror=alert(1)> Micron", 1, url="javascript:alert(1)", compound=-0.4)
+    fine = story("Micron fine", 2, url="https://example.com/a", compound=0.4)
+    rows = display_headlines([hostile, fine], MU, SINCE)
+    assert [r["url"] for r in rows] == ["", "https://example.com/a"]
+    assert rows[0]["title"] == "<img src=x onerror=alert(1)> Micron"  # raw text: the page escapes it
+    assert [r["tone"] for r in rows] == ["negative", "positive"]
+
+
+@pytest.mark.parametrize(
+    "url, shown",
+    [
+        ("https://example.com/a", "https://example.com/a"),
+        ("http://example.com/a?b=1", "http://example.com/a?b=1"),
+        ("HTTPS://EXAMPLE.COM/A", "HTTPS://EXAMPLE.COM/A"),
+        ("javascript:alert(1)", ""),
+        (" javascript:alert(1)", ""),
+        ("java\nscript:alert(1)", ""),
+        ("data:text/html,<script>alert(1)</script>", ""),
+        ("//example.com/a", ""),
+        ("/relative/path", ""),
+        ("http://[::1", ""),  # urlsplit raises on a broken IPv6 host
+        ("", ""),
+    ],
+)
+def test_safe_http_url(url, shown):
+    assert safe_http_url(url) == shown
+
+
+def test_tone_word():
+    assert [tone_word(v) for v in (0.11, 0.10, -0.10, -0.11)] == ["positive", "mixed", "mixed", "negative"]
+
+
+def test_all_news_merges_the_same_story_across_tickers():
+    title = "Micron and Nvidia rally on AI demand"
+    headlines = {
+        "MU": [story(title, 2, url="https://example.com/mu"), story("Micron raises forecast", 3)],
+        "NVDA": [story(title, 1, url="https://example.com/nvda"), story("Nvidia unveils a chip", 0.5)],
+    }
+    rows = all_news(headlines, [MU, NVDA], SINCE, {"MU": {"https://example.com/mu"}})
+    assert [(r["title"], r["tickers"]) for r in rows] == [
+        ("Nvidia unveils a chip", ["NVDA"]),
+        (title, ["MU", "NVDA"]),
+        ("Micron raises forecast", ["MU"]),
+    ]
+    merged = rows[1]
+    assert merged["url"] == "https://example.com/nvda"  # the newest copy
+    assert merged["published"] == "2026-11-19T11:00:00+00:00"
+    assert merged["key"] is True  # key under MU
+    assert [r["key"] for r in rows] == [False, True, False]
+
+
+def test_all_news_leaves_out_what_names_no_ticker():
+    headlines = {"MU": [story("Chip stocks slide")], "NVDA": []}
+    assert all_news(headlines, [MU, NVDA, GLD], SINCE, {}) == []

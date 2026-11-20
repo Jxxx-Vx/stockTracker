@@ -7,13 +7,17 @@ from functools import partial
 import pandas as pd
 import pytest
 
+from tests import fakes
 from tests.fakes import fake_download, fake_earnings, fake_headlines, make_home_snapshot
+from tracker import fetch
 from tracker.config import load_settings, paths
 from tracker.fetch import FetchError, build_snapshot, main, refresh, split_daily, split_intraday
 from tracker.market import PT
+from tracker.plans import Plan
 from tracker.snapshot import Loaded, load_snapshot, read_fetch_status
 
 NOW = datetime(2026, 11, 19, 5, 45, tzinfo=PT)  # pre-market Thursday
+IN_SESSION = datetime(2026, 11, 19, 7, 0, tzinfo=PT)  # 10:00 AM ET; the fakes' bars for today stop at 8:45 AM ET
 NOW_UTC = NOW.astimezone(timezone.utc).isoformat()
 DOWNLOAD = partial(fake_download, today=NOW.date())
 SYMBOLS = ["UPCO", "DOWNCO", "NEWCO", "LEVX"]
@@ -43,9 +47,9 @@ def old_headlines(t):
     return [replace(h, published=h.published - timedelta(days=5)) for h in fake_headlines(t)]
 
 
-def build(previous=None, **overrides):
+def build(previous=None, now=NOW, **overrides):
     deps = {"download": DOWNLOAD, "headlines_for": fake_headlines, "earnings_for": fake_earnings} | overrides
-    return build_snapshot(load_settings(), NOW, previous, **deps)
+    return build_snapshot(load_settings(), now, previous, **deps)
 
 
 def previous_with(**meta_changes) -> Loaded:
@@ -64,7 +68,7 @@ def test_build_snapshot_statuses(home):
     st = {r["symbol"]: r["status"] for r in meta["trend"]}
     assert st == {"UPCO": "ranked", "DOWNCO": "ranked", "NEWCO": "too_new", "LEVX": "leveraged"}
     assert meta["trend_picks"] == ["UPCO"] and meta["session"] == "pre" and meta["session_date"] == "2026-11-19"
-    assert "LEVX" in meta["day_picks"]
+    assert "LEVX" in meta["most_in_play"]
     assert all(r["reason"] for r in meta["trend"] + meta["day"])
     assert meta["errors"] == []
 
@@ -187,6 +191,132 @@ def test_benchmark_missing_one_series_says_which(home, missing_from, error):
 
 def test_intraday_keeps_ohlc(home):
     assert list(build()[2].columns) == ["symbol", "ts", "open", "high", "low", "close", "volume"]
+
+
+# --- Setups, plans and mood ----------------------------------------------------
+
+
+def test_snapshot_carries_setups_plans_and_mood(home):
+    meta, _, _ = build()
+    trend = {r["symbol"]: r for r in meta["trend"]}
+    assert trend["UPCO"]["setup"] == "Uptrend" and trend["DOWNCO"]["setup"] == "Downtrend" and trend["NEWCO"]["setup"] == ""
+    assert trend["UPCO"]["strength"] > 50 and meta["mood"]["mood"] == "Risk-on"
+    assert "beats Nasdaq by 23%" in trend["UPCO"]["reason"]  # QQQ's return is wired into the score
+    assert meta["mood"]["line"] == (
+        "Market: Risk-on · S&P above 50- & 200-day · Nasdaq above 50- & 200-day · VIX 15.0"
+    )
+    assert set(meta["trend_plans"]) == {"UPCO", "DOWNCO"} and meta["trend_plans"]["DOWNCO"]["status"] == "no_buy"
+    assert set(meta["day_plans"]) == {"UPCO", "DOWNCO", "NEWCO", "LEVX"}
+    assert meta["day_plans"]["LEVX"]["for_next_session"] is True  # FAKE_NOW is pre-market
+    assert meta["day_plans"]["LEVX"]["stale"] is False  # yesterday's session is the latest that has opened
+    assert meta["most_in_play"] == ["LEVX"] and meta["day_picks"] == []  # LEVX's breakout level is out of reach
+    assert meta["day_badges"] == {"LEVX": "In play", "UPCO": "Quiet", "DOWNCO": "Quiet", "NEWCO": "Quiet"}
+    assert meta["on_deck"] == [] and all(r["need"] is None for r in meta["trend"])
+    json.dumps(meta, allow_nan=False)  # still plain JSON
+
+
+def test_snapshot_survives_missing_benchmarks(home):
+    meta, _, _ = build(download=partial(fake_download, today=NOW.date(), omit={"SPY", "QQQ", "^VIX"}))
+    upco = {r["symbol"]: r for r in meta["trend"]}["UPCO"]
+    assert meta["mood"]["mood"] == "Unknown" and meta["mood"]["line"] == "Market: no data"
+    assert upco["strength"] == 50 and upco["excess"] is None and "Nasdaq" not in upco["reason"]
+    assert meta["trend_picks"] == ["UPCO"]
+
+
+def test_on_deck_rows_say_what_they_need(home, monkeypatch):
+    real = fakes._daily_closes
+
+    def near_the_200_day(symbol, days):
+        if symbol != "DOWNCO":
+            return real(symbol, days)
+        closes = pd.Series(100.0, index=days)
+        closes.iloc[-1] = 99.0  # just under its 200-day average of 99.995
+        return closes
+
+    monkeypatch.setattr(fakes, "_daily_closes", near_the_200_day)
+    meta, _, _ = build()
+    rows = {r["symbol"]: r for r in meta["trend"]}
+    assert rows["DOWNCO"]["setup"] == "Near the 200-day" and meta["on_deck"] == ["DOWNCO"]
+    assert rows["DOWNCO"]["need"] == pytest.approx({"pct": 99.995 / 99 - 1, "ma200": 99.995})
+    assert rows["UPCO"]["need"] is None
+    assert meta["trend_plans"]["DOWNCO"]["kind"] == "on_deck"
+
+
+def test_day_plan_from_an_older_session_is_marked_stale(home):
+    plans = build(now=IN_SESSION)[0]["day_plans"]  # today's session is open, but the bars stop before it
+    assert plans["LEVX"]["inputs"]["session"] == "2026-11-18" and plans["LEVX"]["stale"] is True
+    assert all(plan["stale"] for plan in plans.values())
+
+
+def plan_at_the_price(session):
+    """A day_plan stand-in whose buy level is the price itself, built from `session`'s bars."""
+
+    def day_plan(symbol, intraday, daily, price, atr, now):
+        return Plan(
+            symbol, "day", "sideways", "ok", order="trigger", entry=price, stop=price - atr, target=price + 2 * atr,
+            inputs={"session": session},
+        )
+
+    return day_plan
+
+
+def test_stale_day_plan_is_never_a_pick(home, monkeypatch):
+    monkeypatch.setattr(fetch, "day_plan", plan_at_the_price("2026-11-19"))
+    meta, _, _ = build(now=IN_SESSION)
+    assert meta["day_picks"] == ["LEVX"] and meta["day_badges"]["LEVX"] == "Pick"
+
+    monkeypatch.setattr(fetch, "day_plan", plan_at_the_price("2026-11-18"))
+    meta, _, _ = build(now=IN_SESSION)
+    assert meta["day_plans"]["LEVX"]["stale"] is True
+    assert meta["day_picks"] == [] and meta["day_badges"]["LEVX"] == "In play" and meta["most_in_play"] == ["LEVX"]
+
+
+def test_day_plan_without_intraday_prices_is_no_plan(home):
+    def download(symbols, period, interval, prepost):
+        omit = {"UPCO"} if interval == "5m" else set()
+        return fake_download(symbols, period, interval, prepost, today=NOW.date(), omit=omit)
+
+    meta, _, _ = build(download=download)
+    assert meta["day_plans"]["UPCO"]["status"] == "no_plan" and meta["day_plans"]["UPCO"]["stale"] is False
+    assert meta["errors"] == ["UPCO: no intraday prices from Yahoo"]
+
+
+def failing_for(symbol, real):
+    def plan(name, *args, **kwargs):
+        if name == symbol:
+            raise ValueError("boom")
+        return real(name, *args, **kwargs)
+
+    return plan
+
+
+def test_a_plan_that_fails_is_an_error_not_a_failure(home, monkeypatch, caplog):
+    monkeypatch.setattr(fetch, "trend_plan", failing_for("DOWNCO", fetch.trend_plan))
+    monkeypatch.setattr(fetch, "day_plan", failing_for("LEVX", fetch.day_plan))
+    meta, _, _ = build()
+    assert meta["errors"] == ["DOWNCO: no trade plan (ValueError: boom)", "LEVX: no trade plan (ValueError: boom)"]
+    assert set(meta["trend_plans"]) == {"UPCO"} and set(meta["day_plans"]) == {"UPCO", "DOWNCO", "NEWCO"}
+    assert meta["day_badges"]["LEVX"] == "Skip"
+    assert "LEVX: no trade plan" in caplog.text and "ValueError: boom" in caplog.text  # logged with the traceback
+
+
+def test_leveraged_funds_never_get_a_trend_plan(home, monkeypatch):
+    real = fetch.score_trend
+
+    def ranks_levx_too(*args, **kwargs):  # as if scoring ever ranked a leveraged fund
+        results = real(*args, **kwargs)
+        upco = next(r for r in results if r.symbol == "UPCO")
+        return [replace(upco, symbol="LEVX") if r.symbol == "LEVX" else r for r in results]
+
+    monkeypatch.setattr(fetch, "score_trend", ranks_levx_too)
+    meta, _, _ = build()
+    assert {r["symbol"]: r["status"] for r in meta["trend"]}["LEVX"] == "ranked"
+    assert "LEVX" not in meta["trend_plans"]
+
+
+def test_build_snapshot_needs_an_aware_now(home):
+    with pytest.raises(ValueError, match="timezone-aware"):
+        build(now=NOW.replace(tzinfo=None))
 
 
 def test_news_cached_for_30_minutes(home):
