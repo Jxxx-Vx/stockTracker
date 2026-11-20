@@ -42,6 +42,7 @@ log = logging.getLogger(__name__)
 ACCOUNT = "claude"
 PENDING_FILE = "orders.pending.json"
 BAD_FILE = "orders.pending.bad.json"
+APPLYING_FILE = "orders.applying.json"  # the hand-over file once the loop has claimed it
 ACTIONS = ("buy", "sell", "update_stop")
 BUY_ORDERS = ("market", "limit", "trigger")
 SELL_ORDERS = ("market", "limit")
@@ -333,14 +334,29 @@ def _read_handover(text: str) -> _Handover:
 def apply_pending(conn: Connection, data_dir: Path, now: datetime, prices: Mapping[str, float]) -> bool:
     """Apply a research run's hand-over file, if there is one, then delete it; True when a file was applied.
 
+    The file is first claimed, renamed to APPLYING_FILE, so a newer one a research run writes meanwhile is kept
+    for the next cycle; a claimed file an interrupted cycle left behind is applied first. One that can't be
+    claimed or opened yet waits for the next cycle.
+
     Every live Claude order is cancelled, replaced by the file's valid entries, each re-checked against the
     account as it is now. Every rejection, and every entry the run dropped, is recorded as a rejected order,
     except the entries past MAX_ORDER_ENTRIES: those are one rejected order however many there were. A file that
-    can't be read as a hand-over file is set aside as BAD_FILE; one that can't be opened yet waits.
+    can't be read as a hand-over file is set aside as BAD_FILE.
     """
-    path = Path(data_dir) / PENDING_FILE
-    if not path.exists():
-        return False
+    pending, claimed = Path(data_dir) / PENDING_FILE, Path(data_dir) / APPLYING_FILE
+    applied = claimed.exists() and _apply_claimed(conn, claimed, now, prices)
+    if not pending.exists():
+        return applied
+    try:
+        os.replace(pending, claimed)
+    except OSError as exc:
+        log.warning("Claude's orders file can't be claimed yet: %s", exc)
+        return applied
+    return _apply_claimed(conn, claimed, now, prices) or applied
+
+
+def _apply_claimed(conn: Connection, path: Path, now: datetime, prices: Mapping[str, float]) -> bool:
+    """Apply the claimed hand-over file at `path`, then delete it; True when it was applied."""
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
@@ -350,7 +366,10 @@ def apply_pending(conn: Connection, data_dir: Path, now: datetime, prices: Mappi
         handover = _read_handover(text)
     except (ValueError, KeyError, TypeError, RecursionError) as exc:
         log.warning("Claude's orders file is not a hand-over file, set aside as %s: %s", BAD_FILE, exc)
-        os.replace(path, path.with_name(BAD_FILE))
+        try:
+            os.replace(path, path.with_name(BAD_FILE))
+        except OSError as rename_exc:
+            log.warning("Claude's unreadable orders file could not be set aside: %s", rename_exc)
         return False
 
     replaced = f"replaced by the research run of {handover.run_time}"

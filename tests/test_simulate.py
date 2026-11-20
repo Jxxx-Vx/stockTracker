@@ -773,6 +773,18 @@ def test_cycle_applies_pending_orders_before_fills(conn, home):
     assert not (paths().data / PENDING_FILE).exists()
 
 
+def test_a_failed_hand_over_never_skips_the_fills_or_exits(conn, home, monkeypatch, caplog):
+    position_id = _insert_position(conn, "rules", "AAPL", "trend", stop=95.0, at=pt(6, 35))
+
+    def broken(*args):
+        raise RuntimeError("hand-over broke")
+
+    monkeypatch.setattr("tracker.orders.apply_pending", broken)
+    run(conn, pt(7, 0), meta(), view({"AAPL": bar(pt(7, 0), 96.0, 96.0, 94.0, 94.5)}))
+    assert _position(conn, position_id)["exit_reason"] == "trend stop"
+    assert "hand-over broke" in caplog.text
+
+
 def test_pending_orders_wait_until_the_accounts_exist(conn, home):
     _pending_market_buy()
     saturday = pt(7, 0, 21)

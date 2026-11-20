@@ -10,7 +10,10 @@ import pytest
 from tracker.accounts import connect, ensure_started, live_orders, open_positions, place_order
 from tracker.config import Ticker
 from tracker.market import ET, PT
+from tracker import orders
 from tracker.orders import (
+    APPLYING_FILE,
+    BAD_FILE,
     PENDING_FILE,
     apply_pending,
     orders_session_date,
@@ -489,6 +492,71 @@ def test_hostile_entries_go_all_the_way_through(conn, tmp_path):
     assert rows[0]["reason"] == "fine ? apart from a lone surrogate"
     assert rows[2]["price"] is None  # a 400-digit price is kept as text, never as a level
     assert rows[3]["reason"] == "?"
+
+
+def test_a_file_handed_over_while_applying_is_kept_for_the_next_cycle(conn, tmp_path, monkeypatch):
+    ensure_started(conn, pt(6, 0))
+    pending(tmp_path, [buy("UPCO")])
+    original, landed = orders._apply_entry, []
+
+    def apply_and_hand_over_again(*args):
+        if not landed:
+            landed.append(True)
+            pending(tmp_path, [buy("LEVX", price=49.0, stop=47.0)])  # a newer run lands mid-apply
+        original(*args)
+
+    monkeypatch.setattr(orders, "_apply_entry", apply_and_hand_over_again)
+    assert apply(conn, tmp_path) is True
+    assert [o["symbol"] for o in live_orders(conn, "claude")] == ["UPCO"]
+    assert (tmp_path / PENDING_FILE).exists() and not (tmp_path / APPLYING_FILE).exists()
+
+    assert apply(conn, tmp_path) is True
+    assert [o["symbol"] for o in live_orders(conn, "claude")] == ["LEVX"]
+    assert not (tmp_path / PENDING_FILE).exists() and not (tmp_path / APPLYING_FILE).exists()
+
+
+def test_a_claimed_file_left_by_an_interrupted_cycle_is_applied_first(conn, tmp_path):
+    ensure_started(conn, pt(6, 0))
+    pending(tmp_path, [buy("UPCO")])
+    (tmp_path / PENDING_FILE).replace(tmp_path / APPLYING_FILE)
+    assert apply(conn, tmp_path) is True
+    assert [o["symbol"] for o in live_orders(conn, "claude")] == ["UPCO"]
+    assert not (tmp_path / APPLYING_FILE).exists()
+
+    pending(tmp_path, [buy("UPCO")])
+    (tmp_path / PENDING_FILE).replace(tmp_path / APPLYING_FILE)
+    pending(tmp_path, [buy("LEVX", price=49.0, stop=47.0)])
+    assert apply(conn, tmp_path) is True
+    assert [o["symbol"] for o in live_orders(conn, "claude")] == ["LEVX"]  # the newer file wins
+    assert not (tmp_path / PENDING_FILE).exists() and not (tmp_path / APPLYING_FILE).exists()
+
+
+def test_a_file_that_cannot_be_claimed_waits_for_the_next_cycle(conn, tmp_path, monkeypatch, caplog):
+    order_id = live_order(conn)
+    pending(tmp_path, [buy("UPCO")])
+
+    def locked(src, dst):
+        raise PermissionError(5, "Access is denied")
+
+    monkeypatch.setattr(orders.os, "replace", locked)
+    assert apply(conn, tmp_path) is False
+    assert (tmp_path / PENDING_FILE).exists()
+    assert _order(conn, order_id)["status"] == "open"
+    assert "can't be claimed yet" in caplog.text
+
+
+def test_an_unreadable_file_that_cannot_be_set_aside_never_raises(conn, tmp_path, monkeypatch, caplog):
+    (tmp_path / PENDING_FILE).write_text("not json{", encoding="utf-8")
+    real_replace = orders.os.replace
+
+    def bad_file_locked(src, dst):
+        if str(dst).endswith(BAD_FILE):
+            raise PermissionError(5, "Access is denied")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(orders.os, "replace", bad_file_locked)
+    assert apply(conn, tmp_path) is False
+    assert "could not be set aside" in caplog.text
 
 
 @pytest.mark.parametrize("text", ["not json{", '{"valid": []}', "[]"])

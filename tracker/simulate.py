@@ -138,7 +138,10 @@ def run(conn: Connection, now: datetime, meta: dict, market: MarketView) -> None
     """
     if not ensure_started(conn, now):
         return
-    orders.apply_pending(conn, paths().data, now, market.prices)
+    try:
+        orders.apply_pending(conn, paths().data, now, market.prices)
+    except Exception:
+        log.exception("Claude's orders could not be handed over this cycle")
     et = now.astimezone(ET)
     today, clock = et.date(), et.time()
     _close_missed_day_exits(conn, now, market)
