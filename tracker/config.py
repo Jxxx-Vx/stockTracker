@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # --- Constants: the only place weights and thresholds live -------------------
 
-TREND_WEIGHTS = {"trend": 0.40, "momentum": 0.40, "sentiment": 0.20}
+TREND_WEIGHTS = {"trend": 0.35, "momentum": 0.30, "strength": 0.15, "sentiment": 0.20}
 TREND_DISTANCE_FULL = 0.20; TREND_MIN_HISTORY = 200; TREND_PICKS = 5
 RET_3M_DAYS = 63; RET_6M_DAYS = 126
 EARNINGS_FLAG_DAYS = 7; EXTENDED_ABOVE_MA50 = 0.15

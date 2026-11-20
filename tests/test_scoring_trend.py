@@ -7,9 +7,12 @@ from tracker.config import Ticker
 from tracker.scoring import (
     TrendResult,
     momentum_percentiles,
+    momentum_ranks,
     score_trend,
     sentiment_component,
     sentiment_word,
+    strength_component,
+    trend_checks,
     trend_component,
     trend_flags,
     trend_picks,
@@ -40,6 +43,22 @@ def test_trend_component_caps_distance():
     assert trend_component(150, 120, 100) == 100
 
 
+def test_trend_checks_worked_example():
+    checks = trend_checks(100, 95, 85)
+    assert [(label, points, most) for label, points, most in checks[:3]] == [
+        ("Price above the 50-day", 25, 25),
+        ("Price above the 200-day", 25, 25),
+        ("50-day above the 200-day", 25, 25),
+    ]
+    label, points, most = checks[3]
+    assert label == "Distance above the 200-day" and points == pytest.approx(22.06, abs=0.01) and most == 25
+    assert sum(points for _, points, _ in checks) == trend_component(100, 95, 85)
+
+
+def test_trend_checks_failed_checks_earn_nothing():
+    assert [points for _, points, _ in trend_checks(160, 185, 175)] == [0, 0, 25, 0]
+
+
 def test_momentum_rank_14_of_18():
     p = momentum_percentiles({f"T{i}": i / 100 for i in range(1, 19)})
     assert p["T14"] == pytest.approx(76.47, abs=0.01) and p["T1"] == 0 and p["T18"] == 100
@@ -51,6 +70,16 @@ def test_momentum_single_name():
 
 def test_momentum_ties_share_the_average_rank():
     assert momentum_percentiles({"A": 0.1, "B": 0.1, "C": 0.3}) == {"A": 25.0, "B": 25.0, "C": 100.0}
+
+
+def test_momentum_rank_counts_from_the_best():
+    ranks = momentum_ranks({f"T{i}": i / 100 for i in range(1, 19)})
+    assert ranks["T18"] == 1 and ranks["T14"] == 5 and ranks["T1"] == 18
+
+
+def test_momentum_rank_ties_share_the_better_place():
+    assert momentum_ranks({"A": 0.1, "B": 0.1, "C": 0.3}) == {"C": 1, "A": 2, "B": 2}
+    assert momentum_ranks({}) == {}
 
 
 def test_sentiment_component():
@@ -68,13 +97,42 @@ def test_sentiment_word():
     assert sentiment_word([0.9, 0.9]) == "little news"
 
 
+def test_strength_worked_example():
+    assert strength_component(0.16, 0.04) == pytest.approx(80)
+
+
+def test_strength_limits():
+    assert strength_component(0.30, 0.04) == 100
+    assert strength_component(0.04, 0.04) == 50
+    assert strength_component(-0.20, 0.04) == 0
+
+
+def test_strength_is_neutral_without_a_benchmark():
+    assert strength_component(0.16, None) == 50
+
+
 def test_worked_example_total():
-    assert trend_total(97.06, 76.47, 62) == pytest.approx(81.81, abs=0.01)
+    assert trend_total(97.06, 76.47, 80, 62) == pytest.approx(81.31, abs=0.01)
 
 
 def test_reason_worked_example():
     r = TrendResult("X", "ranked", price=100, ma50=95, ma200=85, ret_6m=0.20, headline_count=9, news_word="positive")
     assert trend_reason(r) == "above 50- & 200-day · 6-mo +20% · news positive (9)"
+
+
+def test_reason_names_the_gap_to_nasdaq():
+    r = TrendResult(
+        "X", "ranked", price=100, ma50=95, ma200=85, ret_6m=0.20, headline_count=9, news_word="positive", excess=0.12
+    )
+    assert trend_reason(r) == "above 50- & 200-day · 6-mo +20% · beats Nasdaq by 12% · news positive (9)"
+    r.excess = -0.05
+    assert "trails Nasdaq by 5%" in trend_reason(r)
+    r.excess = 0.004
+    assert "matches Nasdaq" in trend_reason(r)
+    r.excess = -0.004
+    assert "matches Nasdaq" in trend_reason(r)
+    r.excess = None
+    assert "Nasdaq" not in trend_reason(r)
 
 
 def test_reason_below_200():
@@ -133,11 +191,50 @@ def test_score_trend_fills_news_flags_and_reason():
     res = {r.symbol: r for r in results}
     rise, quiet = res["RISE"], res["QUIET"]
     assert rise.sentiment == pytest.approx(62) and rise.headline_count == 9 and rise.news_word == "positive"
-    assert rise.total == pytest.approx(0.4 * 100 + 0.4 * 100 + 0.2 * 62)
+    assert rise.total == pytest.approx(0.35 * 100 + 0.30 * 100 + 0.15 * 50 + 0.20 * 62)  # no benchmark: strength 50
     assert rise.flags[0] == "earnings in 5 days" and rise.flags[1].startswith("extended: ")
     assert rise.reason == trend_reason(rise) and rise.reason.endswith("news positive (9)")
     assert quiet.sentiment == 50 and quiet.headline_count == 0 and quiet.news_word == "little news"
     assert quiet.flags == [] and quiet.reason.endswith("little news")
+
+
+def test_score_trend_fills_setup_strength_and_levels():
+    crashed = [100.0] * 279 + [100 - 25 * (i + 1) / 21 for i in range(21)]  # flat, then -25% in 21 days
+    daily = {"RISE": daily_frame(rising(0.003)), "CRASH": daily_frame(crashed)}
+    res = {r.symbol: r for r in score_trend([ticker("RISE"), ticker("CRASH")], daily, {}, {}, TODAY, bench_avg=0.0)}
+    rise, crash = res["RISE"], res["CRASH"]
+    last_close = daily["RISE"]["close"].iloc[-1]
+    assert rise.setup == "Uptrend" and rise.strength == 100
+    assert rise.avg_return == pytest.approx((rise.ret_3m + rise.ret_6m) / 2)
+    assert rise.bench_avg == 0.0 and rise.excess == rise.avg_return
+    assert rise.atr == pytest.approx(0.02 * last_close, rel=0.05)
+    assert rise.low_20d < rise.price and rise.ma50_prev < rise.ma50
+    assert rise.ma50_prev == pytest.approx(daily["RISE"]["adj_close"].iloc[-60:-10].mean())
+    assert rise.low_20d == pytest.approx(daily["RISE"]["low"].iloc[-20:].min())
+    assert "beats Nasdaq by" in rise.reason
+    assert crash.setup == "Downtrend"
+    assert rise.total == pytest.approx(trend_total(rise.trend, rise.momentum, rise.strength, rise.sentiment))
+
+
+def test_score_trend_levels_use_bars_before_today():
+    frame = daily_frame(rising(0.003))
+    today = frame.index[-1].date()  # the last bar is today's, still forming
+    (r,) = score_trend([ticker("RISE")], {"RISE": frame}, {}, {}, today)
+    assert r.low_20d == pytest.approx(frame["low"].iloc[-21:-1].min())
+    assert r.price == pytest.approx(frame["adj_close"].iloc[-1])
+
+
+def test_score_trend_without_benchmark_uses_neutral_strength():
+    (r,) = score_trend([ticker("RISE")], {"RISE": daily_frame(rising(0.003))}, {}, {}, TODAY)
+    assert r.strength == 50 and r.excess is None and r.bench_avg is None
+    assert r.avg_return is not None and "Nasdaq" not in r.reason
+
+
+def test_unranked_results_keep_the_defaults():
+    tickers = [ticker("YOUNG"), ticker("LEV", "leveraged")]
+    daily = {"YOUNG": daily_frame(rising(0.003, bars=150)), "LEV": daily_frame(rising(0.003))}
+    for r in score_trend(tickers, daily, {}, {}, TODAY, bench_avg=0.0):
+        assert (r.setup, r.strength, r.excess, r.bench_avg, r.avg_return, r.atr) == ("", 50.0, None, None, None, None)
 
 
 def test_trend_picks_caps_at_five():

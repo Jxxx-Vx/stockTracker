@@ -23,11 +23,14 @@ from tracker.config import (
     EARNINGS_FLAG_DAYS,
     EXTENDED_ABOVE_MA50,
     FALLBACK_RVOL_DAYS,
+    ON_DECK_LOW_DAYS,
     RET_3M_DAYS,
     RET_6M_DAYS,
     RVOL_LOOKBACK_SESSIONS,
     SENTIMENT_MIN_HEADLINES,
     SENTIMENT_WORD_CUTOFF,
+    SETUP_MA50_LOOKBACK,
+    STRENGTH_FULL_EXCESS,
     TREND_DISTANCE_FULL,
     TREND_MIN_HISTORY,
     TREND_PICKS,
@@ -35,6 +38,7 @@ from tracker.config import (
     Ticker,
 )
 from tracker.market import AFTER_CLOSE, ET, Session, latest_session_date, session_at
+from tracker.setups import setup_label
 
 # --- Trend picks: holding weeks to months -------------------------------------
 
@@ -59,12 +63,31 @@ class TrendResult:
     passes_gate: bool = False
     flags: list[str] = field(default_factory=list)
     reason: str = ""
+    setup: str = ""
+    ma50_prev: float | None = None  # the 50-day average SETUP_MA50_LOOKBACK sessions ago
+    atr: float | None = None  # typical daily range in dollars, from the bars before today
+    low_20d: float | None = None  # lowest low of the last ON_DECK_LOW_DAYS bars before today
+    avg_return: float | None = None  # mean of the 3- and 6-month returns
+    bench_avg: float | None = None  # the same for the Nasdaq (QQQ)
+    excess: float | None = None  # avg_return - bench_avg
+    strength: float = 50.0
+
+
+def trend_checks(price: float, ma50: float, ma200: float) -> list[tuple[str, float, float]]:
+    """The four trend checks as (label, points earned, points possible); their points add up to the trend component."""
+    each = 25.0  # a quarter of the 0-100 trend component
+    distance = min(max((price / ma200 - 1) / TREND_DISTANCE_FULL, 0.0), 1.0)
+    return [
+        ("Price above the 50-day", each * (price > ma50), each),
+        ("Price above the 200-day", each * (price > ma200), each),
+        ("50-day above the 200-day", each * (ma50 > ma200), each),
+        ("Distance above the 200-day", each * distance, each),
+    ]
 
 
 def trend_component(price: float, ma50: float, ma200: float) -> float:
     """0-100: 25 each for price > MA50, price > MA200, MA50 > MA200, plus up to 25 for distance above MA200."""
-    distance = (price / ma200 - 1) / TREND_DISTANCE_FULL
-    return 25 * ((price > ma50) + (price > ma200) + (ma50 > ma200) + min(max(distance, 0.0), 1.0))
+    return sum(points for _, points, _ in trend_checks(price, ma50, ma200))
 
 
 def momentum_percentiles(avg_returns: dict[str, float]) -> dict[str, float]:
@@ -74,6 +97,23 @@ def momentum_percentiles(avg_returns: dict[str, float]) -> dict[str, float]:
         return dict.fromkeys(avg_returns, 50.0)
     ranks = pd.Series(avg_returns, dtype=float).rank(method="average")
     return {symbol: float((rank - 1) / (count - 1) * 100) for symbol, rank in ranks.items()}
+
+
+def momentum_ranks(avg_returns: dict[str, float]) -> dict[str, int]:
+    """Each name's place by average return, 1 = best ("rank 1 of 17"); ties share the better place."""
+    ranks = pd.Series(avg_returns, dtype=float).rank(method="min", ascending=False)
+    return {symbol: int(rank) for symbol, rank in ranks.items()}
+
+
+def strength_component(avg_return: float, bench_avg: float | None) -> float:
+    """0-100 strength vs the Nasdaq: 50 at par, 100 at STRENGTH_FULL_EXCESS ahead, 0 at the same behind.
+
+    A neutral 50 when there is no benchmark to compare with.
+    """
+    if bench_avg is None:
+        return 50.0
+    gap = (avg_return - bench_avg) / STRENGTH_FULL_EXCESS
+    return 50 + 50 * min(max(gap, -1.0), 1.0)
 
 
 def sentiment_component(compounds: list[float]) -> float:
@@ -94,9 +134,14 @@ def sentiment_word(compounds: list[float]) -> str:
     return "mixed"
 
 
-def trend_total(trend: float, momentum: float, sentiment: float) -> float:
+def trend_total(trend: float, momentum: float, strength: float, sentiment: float) -> float:
     weights = TREND_WEIGHTS
-    return weights["trend"] * trend + weights["momentum"] * momentum + weights["sentiment"] * sentiment
+    return (
+        weights["trend"] * trend
+        + weights["momentum"] * momentum
+        + weights["strength"] * strength
+        + weights["sentiment"] * sentiment
+    )
 
 
 def trend_flags(price: float, ma50: float, earnings_date: date | None, today: date) -> list[str]:
@@ -131,10 +176,23 @@ def trend_reason(r: TrendResult) -> str:
     else:
         averages = "above 200-day, below 50-day"
     news = LITTLE_NEWS if r.news_word == LITTLE_NEWS else f"news {r.news_word} ({r.headline_count})"
-    return " · ".join([averages, f"6-mo {r.ret_6m:+.0%}", news])
+    parts = [averages, f"6-mo {r.ret_6m:+.0%}"]
+    if r.excess is not None:
+        parts.append(_nasdaq_gap(r.excess))
+    return " · ".join([*parts, news])
 
 
-def _trend_result(ticker: Ticker, frame: pd.DataFrame | None, earnings_date: date | None, today: date) -> TrendResult:
+def _nasdaq_gap(excess: float) -> str:
+    """The reason's Nasdaq piece: "beats Nasdaq by 12%", "trails Nasdaq by 5%", or "matches Nasdaq" at 0%."""
+    gap = f"{abs(excess):.0%}"
+    if gap == "0%":
+        return "matches Nasdaq"
+    return f"{'beats' if excess > 0 else 'trails'} Nasdaq by {gap}"
+
+
+def _trend_result(
+    ticker: Ticker, frame: pd.DataFrame | None, earnings_date: date | None, today: date, bench_avg: float | None
+) -> TrendResult:
     """Everything about one name except momentum, which needs the whole ranked group."""
     closes = None if frame is None else frame["adj_close"].dropna()
     if closes is None or closes.empty:
@@ -146,17 +204,29 @@ def _trend_result(ticker: Ticker, frame: pd.DataFrame | None, earnings_date: dat
         return TrendResult(ticker.symbol, "too_new", price=price)
     ma50 = float(closes.iloc[-50:].mean())
     ma200 = float(closes.iloc[-200:].mean())
+    ma50_prev = float(closes.iloc[-50 - SETUP_MA50_LOOKBACK : -SETUP_MA50_LOOKBACK].mean())
+    ret_3m = price / float(closes.iloc[-1 - RET_3M_DAYS]) - 1
+    ret_6m = price / float(closes.iloc[-1 - RET_6M_DAYS]) - 1
+    avg_return = (ret_3m + ret_6m) / 2
     return TrendResult(
         ticker.symbol,
         "ranked",
         price=price,
         ma50=ma50,
         ma200=ma200,
-        ret_3m=price / float(closes.iloc[-1 - RET_3M_DAYS]) - 1,
-        ret_6m=price / float(closes.iloc[-1 - RET_6M_DAYS]) - 1,
+        ret_3m=ret_3m,
+        ret_6m=ret_6m,
         trend=trend_component(price, ma50, ma200),
         passes_gate=price > ma200,
         flags=trend_flags(price, ma50, earnings_date, today),
+        setup=setup_label(price, ma50, ma200, ma50_prev),
+        ma50_prev=ma50_prev,
+        atr=atr_dollars(frame, today),
+        low_20d=float(_completed(frame, today)["low"].iloc[-ON_DECK_LOW_DAYS:].min()),
+        avg_return=avg_return,
+        bench_avg=bench_avg,
+        excess=None if bench_avg is None else avg_return - bench_avg,
+        strength=strength_component(avg_return, bench_avg),
     )
 
 
@@ -166,11 +236,15 @@ def score_trend(
     compounds: Mapping[str, list[float]],
     earnings: Mapping[str, date | None],
     today: date,
+    bench_avg: float | None = None,
 ) -> list[TrendResult]:
-    """Score every ticker; ranked names come first by total, the rest keep watchlist order."""
-    results = [_trend_result(t, daily.get(t.symbol), earnings.get(t.symbol), today) for t in tickers]
+    """Score every ticker; ranked names come first by total, the rest keep watchlist order.
+
+    `bench_avg` is the Nasdaq's (QQQ's) average 3- and 6-month return; without it strength is a neutral 50.
+    """
+    results = [_trend_result(t, daily.get(t.symbol), earnings.get(t.symbol), today, bench_avg) for t in tickers]
     ranked = [r for r in results if r.status == "ranked"]
-    momentum = momentum_percentiles({r.symbol: (r.ret_3m + r.ret_6m) / 2 for r in ranked})
+    momentum = momentum_percentiles({r.symbol: r.avg_return for r in ranked})
     for r in results:
         headlines = compounds.get(r.symbol, [])
         r.sentiment = sentiment_component(headlines)
@@ -178,7 +252,7 @@ def score_trend(
         r.news_word = sentiment_word(headlines)
         if r.status == "ranked":
             r.momentum = momentum[r.symbol]
-            r.total = trend_total(r.trend, r.momentum, r.sentiment)
+            r.total = trend_total(r.trend, r.momentum, r.strength, r.sentiment)
         r.reason = trend_reason(r)
     unranked = [r for r in results if r.status != "ranked"]
     return sorted(ranked, key=lambda r: r.total, reverse=True) + unranked
@@ -202,6 +276,7 @@ class DayResult:
     move: float | None = None
     rvol: float | None = None
     atr_pct: float | None = None
+    atr: float | None = None  # the same typical range in dollars
     score: float | None = None
     rvol_from_yesterday: bool = False
     catalyst: bool = False
@@ -218,14 +293,19 @@ def _completed(daily: pd.DataFrame, session_date: date) -> pd.DataFrame:
     return daily[daily.index.date < session_date]
 
 
-def atr_pct(daily: pd.DataFrame, before: date, n: int = ATR_DAYS) -> float:
-    """Typical daily range: mean true range of the last n bars before `before`, over the last of those closes."""
+def atr_dollars(daily: pd.DataFrame, before: date, n: int = ATR_DAYS) -> float:
+    """Typical daily range in dollars: the mean true range of the last n bars dated before `before`."""
     bars = _completed(daily, before)
     prev_close = bars["close"].shift(1)
     true_range = pd.concat(
         [bars["high"] - bars["low"], (bars["high"] - prev_close).abs(), (bars["low"] - prev_close).abs()], axis=1
     ).max(axis=1)
-    return float(true_range.iloc[-n:].mean() / bars["close"].iloc[-1])
+    return float(true_range.iloc[-n:].mean())
+
+
+def atr_pct(daily: pd.DataFrame, before: date, n: int = ATR_DAYS) -> float:
+    """Typical daily range as a fraction: atr_dollars over the last of those bars' closes."""
+    return atr_dollars(daily, before, n) / float(_completed(daily, before)["close"].iloc[-1])
 
 
 def relative_volume(
@@ -249,10 +329,15 @@ def relative_volume(
 
 
 def fallback_rvol(daily: pd.DataFrame, session_date: date, days: int = FALLBACK_RVOL_DAYS) -> float | None:
-    """The last completed day's volume over the average of the `days` before it."""
+    """The last completed day's volume over the average of the `days` before it.
+
+    None when either is missing (NaN) or not positive.
+    """
     volumes = _completed(daily, session_date)["volume"]
-    usual = volumes.iloc[-1 - days : -1].mean() if len(volumes) > 1 else 0.0
-    return float(volumes.iloc[-1] / usual) if usual > 0 else None
+    if len(volumes) < 2:
+        return None
+    last, usual = float(volumes.iloc[-1]), float(volumes.iloc[-1 - days : -1].mean())
+    return last / usual if last > 0 and usual > 0 else None
 
 
 def day_gate(move: float, rvol: float | None, atr_pct: float) -> bool:
@@ -260,16 +345,24 @@ def day_gate(move: float, rvol: float | None, atr_pct: float) -> bool:
     return abs(move) >= DAY_GATE_ATR_FRACTION * atr_pct or (rvol is not None and rvol >= DAY_GATE_RVOL)
 
 
-def day_score(move: float, rvol: float | None, atr_pct: float, catalyst: bool) -> float:
-    """0-100 "in play" score; direction-neutral, and unknown relative volume earns nothing."""
+def day_points(move: float, rvol: float | None, atr_pct: float, catalyst: bool) -> dict[str, float]:
+    """The points each part of the in-play score earns, keyed like DAY_POINTS (which holds each part's maximum).
+
+    Direction-neutral, and unknown relative volume earns nothing.
+    """
     points = DAY_POINTS
     rvol_part = 0.0 if rvol is None else _clamp01((rvol - 1) / (DAY_RVOL_FULL - 1))
-    return (
-        points["move"] * _clamp01(abs(move) / DAY_MOVE_FULL)
-        + points["rvol"] * rvol_part
-        + points["range"] * _clamp01(atr_pct / DAY_RANGE_FULL)
-        + points["catalyst"] * catalyst
-    )
+    return {
+        "move": points["move"] * _clamp01(abs(move) / DAY_MOVE_FULL),
+        "rvol": points["rvol"] * rvol_part,
+        "range": points["range"] * _clamp01(atr_pct / DAY_RANGE_FULL),
+        "catalyst": points["catalyst"] * float(catalyst),
+    }
+
+
+def day_score(move: float, rvol: float | None, atr_pct: float, catalyst: bool) -> float:
+    """0-100 "in play" score: the sum of day_points."""
+    return sum(day_points(move, rvol, atr_pct, catalyst).values())
 
 
 def day_reason(r: DayResult, ticker: Ticker, session: Session) -> str:
@@ -329,6 +422,7 @@ def _day_result(
     if result.rvol is None:
         result.rvol = fallback_rvol(completed, session_date)
         result.rvol_from_yesterday = result.rvol is not None
+    result.atr = atr_dollars(completed, session_date)
     result.atr_pct = atr_pct(completed, session_date)
     result.catalyst = catalyst
     result.passes_gate = day_gate(result.move, result.rvol, result.atr_pct)
