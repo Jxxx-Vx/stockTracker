@@ -1,1 +1,77 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Stock tracker</title></head><body><p>The stock tracker is running; its page is not built yet.</p></body></html>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Stock Tracker</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/styles.css">
+<script defer src="/static/vendor/lightweight-charts.standalone.production.js"></script>
+<script defer src="/static/vendor/marked.min.js"></script>
+<script defer src="/static/vendor/purify.min.js"></script>
+<script type="module" src="/static/app.js"></script>
+</head>
+<body>
+<header>
+  <h1>Stock Tracker</h1>
+  <nav role="tablist" aria-label="Views">
+    <button role="tab" type="button" data-tab="overview" aria-selected="true">Overview</button>
+    <button role="tab" type="button" data-tab="trend" aria-selected="false">Trend</button>
+    <button role="tab" type="button" data-tab="day" aria-selected="false">Day trade</button>
+    <button role="tab" type="button" data-tab="news" aria-selected="false">News</button>
+    <button role="tab" type="button" data-tab="accounts" aria-selected="false">Accounts</button>
+  </nav>
+  <div class="status" id="status">Loading…</div>
+  <div class="spacer"></div>
+  <button class="btn primary" type="button" id="refresh-now">Refresh now</button>
+</header>
+<div class="moodbar" id="moodbar">
+  <div class="mood" id="mood" role="status"></div>
+  <div class="stale" id="banner" role="alert" hidden></div>
+</div>
+
+<main class="view on" id="v-overview">
+  <div class="col">
+    <section class="panel shrink">
+      <div class="head">
+        <h2 class="sec sec-trend">Trend picks</h2><span class="sub">hold weeks to months</span><div class="spacer"></div>
+        <div class="legend"><span><i style="background:var(--ink)"></i>Price</span><span><i style="background:var(--ma50)"></i>50-day</span><span><i class="l200"></i>200-day</span></div>
+      </div>
+      <div class="scroll" id="o-trend"></div>
+    </section>
+    <section class="panel shrink">
+      <div class="head">
+        <h2 class="sec sec-day">Day-trade picks</h2><span class="sub" id="o-day-sub">most in play with a valid plan</span><div class="spacer"></div>
+        <div class="legend"><span><i style="background:var(--ink-2)"></i>Today, 5-min</span><span><i class="dash"></i>Previous close</span></div>
+      </div>
+      <div class="scroll" id="o-day"></div>
+    </section>
+    <section class="panel fill">
+      <div class="head"><h2 class="sec sec-events">Coming up</h2><span class="sub">times in PT</span></div>
+      <div class="scroll" id="o-events"></div>
+      <div class="caption" id="o-event-errors" hidden></div>
+    </section>
+  </div>
+  <div class="col">
+    <section class="panel fill">
+      <div class="head"><h2 class="sec sec-analysis">Claude's take</h2><span class="sub" id="o-take-sub"></span><div class="spacer"></div><button class="btn" type="button" id="refresh-analysis">Refresh analysis</button></div>
+      <div class="scroll take" id="o-take"></div>
+    </section>
+  </div>
+  <div class="col">
+    <section class="panel fill">
+      <div class="head"><h2 class="sec sec-watch">Watchlist</h2><span class="sub" id="o-watch-sub"></span></div>
+      <div class="whead"><span>Ticker</span><span>Trend score and setup</span><span class="num">Price</span><span class="num">Today</span><span>6 months</span></div>
+      <div class="scroll wlist" id="o-watch"></div>
+      <div class="caption" id="o-watch-errors" hidden></div>
+    </section>
+  </div>
+</main>
+
+<main class="view" id="v-trend"><section class="panel"></section><section class="panel"></section></main>
+<main class="view" id="v-day"><section class="panel"></section><section class="panel"></section></main>
+<main class="view" id="v-news"><section class="panel"></section></main>
+<main class="view" id="v-accounts"><section class="panel"></section></main>
+<div id="tip"></div>
+</body>
+</html>
