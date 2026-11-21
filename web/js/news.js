@@ -6,9 +6,9 @@
    header's search narrows both columns to headlines holding every word (A22). */
 
 import { searchFor, setFiltered, state } from '../app.js';
-import { latestGroups, topStories } from './newsgroup.js';
+import { groupOf, latestGroups, topStories } from './newsgroup.js';
 import { hasWords } from './tables.js';
-import { ago, api, esc, safeLink } from './util.js';
+import { ago, api, changeTag, esc, safeLink } from './util.js';
 
 const $ = id => document.getElementById(id);
 const TONES = { positive: ['pos', 'Positive'], negative: ['neg', 'Negative'], mixed: ['mix', 'Mixed'] };
@@ -16,15 +16,33 @@ const EMPTY_ALL = 'No headlines naming your tickers in the last 72 hours.';
 
 // The rows shown and which filter they are for (undefined: none loaded yet), the per-ticker counts, the
 // All count from the last unfiltered load, the fetch in flight, and which groups' filings rows are open.
-const local = { rows: null, shownFor: undefined, counts: {}, allCount: null, error: null, seq: 0, open: new Set() };
+const local = { rows: null, shownFor: undefined, counts: {}, allCount: null, error: null, seq: 0, open: new Set(), time: 'all', tone: 'all' };
+const TIME_KEEP = { all: () => true, today: g => g === 'hour' || g === 'today', hour: g => g === 'hour' };
 
+/** The heat board: a tile per ticker, coloured by its news tone (the trend row's word) and sized by how many
+    headlines name it; the busiest get wider tiles. Clicking one filters the feed; All clears it. */
 function chips(data) {
   const symbols = Object.keys(data.tickers ?? {});
   for (const symbol of Object.keys(local.counts)) if (!symbols.includes(symbol)) symbols.push(symbol);
   const chosen = state.selected.news ?? null;
-  const chip = (value, label, count) => `<button class="chip" type="button" data-chip="${esc(value ?? '')}" aria-pressed="${value === chosen}">`
-    + `${esc(label)}${count != null ? `<small>${esc(count)}</small>` : ''}</button>`;
-  $('n-chips').innerHTML = chip(null, 'All', local.allCount) + symbols.map(s => chip(s, s, local.counts[s] ?? 0)).join('');
+  const rowOf = s => (data.trend ?? []).find(r => r.symbol === s) ?? {};
+  const count = s => local.counts[s] ?? 0;
+  symbols.sort((a, b) => count(b) - count(a) || a.localeCompare(b));
+  const max = Math.max(1, ...symbols.map(count));
+  const tile = s => {
+    const row = rowOf(s);
+    const n = count(s);
+    const [cls, word] = TONES[row.news_word] ?? (n ? TONES.mixed : ['none', 'No news']);
+    const size = n >= max * 0.6 ? 'big' : n >= max * 0.3 ? 'mid' : '';
+    const move = data.tickers?.[s]?.move ?? row.move;
+    const plural = n === 1 ? '' : 's';
+    return `<button class="ntile t-${cls} ${size}" type="button" data-chip="${esc(s)}" aria-pressed="${s === chosen}" title="${esc(`${s}: ${n} headline${plural}, ${word.toLowerCase()} tone`)}">`
+      + `<span class="ttk">${esc(s)}</span><span class="tn">${esc(n)}</span>`
+      + `<span class="tw">${esc(word)}${Number.isFinite(move) ? ` · ${changeTag(move)}` : ''}</span></button>`;
+  };
+  const all = `<button class="ntile all" type="button" data-chip="" aria-pressed="${chosen === null}"><span class="ttk">All</span>`
+    + `<span class="tn">${esc(local.allCount ?? '')}</span><span class="tw">every ticker</span></button>`;
+  $('n-chips').innerHTML = all + symbols.map(tile).join('');
 }
 
 /** One headline card: the sentiment is the left border's colour (its word in the tooltip). */
@@ -69,13 +87,15 @@ function list(data) {
   }
   const all = local.rows;
   const query = searchFor('news');
-  const rows = all.filter(h => hasWords(query, h.title));
+  const rows = all.filter(h => hasWords(query, h.title)
+    && TIME_KEEP[local.time](groupOf(h.published, data.now))
+    && (local.tone === 'all' || (h.tone ?? 'mixed') === local.tone));
   setFiltered('news', rows.length, all.length);
   const plural = all.length === 1 ? '' : 's';
   sub.textContent = `${all.length} headline${plural} naming ${chosen ?? 'your tickers'} from the last 72 hours; each opens in a new tab`;
   if (!rows.length) {
     let empty = chosen ? `No headlines naming ${chosen} in the last 72 hours.` : EMPTY_ALL;
-    if (all.length) empty = 'No headline matches the search.';
+    if (all.length) empty = 'No headline matches the filters or the search.';
     message(`<div class="empty">${esc(empty)}</div>`);
     return;
   }
@@ -136,6 +156,15 @@ $('n-list').addEventListener('toggle', event => {
   const id = event.target.dataset?.group;
   if (id) (event.target.open ? local.open.add(id) : local.open.delete(id));
 }, true);
+
+$('n-filters').addEventListener('click', event => {
+  const button = event.target.closest('button[data-time], button[data-tone]');
+  if (!button) return;
+  const key = button.dataset.time ? 'time' : 'tone';
+  local[key] = button.dataset[key];
+  for (const b of button.parentElement.children) b.setAttribute('aria-pressed', String(b === button));
+  if (state.data) list(state.data);
+});
 
 /** Draws the list again for the header's search. */
 function filter() {

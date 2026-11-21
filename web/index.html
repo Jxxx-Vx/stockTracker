@@ -133,14 +133,19 @@
 <main class="view" id="v-news">
   <section class="panel" id="n-bar">
     <div class="head"><h2 class="sec sec-news">News</h2><span class="sub" id="n-sub"></span></div>
-    <div class="chips" id="n-chips" role="group" aria-label="Filter by ticker"></div>
+    <div class="nboard" id="n-chips" role="group" aria-label="Filter by ticker: each tile is a ticker's news, coloured by its tone and sized by how much there is"></div>
   </section>
   <section class="panel" id="n-toppanel">
     <div class="head"><h2 class="sec sec-news">Top stories</h2></div>
     <div class="scroll" id="n-top"></div>
   </section>
   <section class="panel" id="n-latest">
-    <div class="head"><h2 class="sec sec-news">Latest</h2></div>
+    <div class="head"><h2 class="sec sec-news">Latest</h2><div class="spacer"></div>
+      <div class="nfilters" id="n-filters">
+        <div class="seg" role="group" aria-label="Time"><button type="button" data-time="all" aria-pressed="true">72 h</button><button type="button" data-time="today" aria-pressed="false">Today</button><button type="button" data-time="hour" aria-pressed="false">Last hour</button></div>
+        <div class="seg" role="group" aria-label="Tone"><button type="button" data-tone="all" aria-pressed="true">Any tone</button><button type="button" data-tone="positive" aria-pressed="false">Positive</button><button type="button" data-tone="negative" aria-pressed="false">Negative</button><button type="button" data-tone="mixed" aria-pressed="false">Mixed</button></div>
+      </div>
+    </div>
     <div class="scroll" id="n-list"></div>
   </section>
 </main>
