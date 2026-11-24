@@ -215,6 +215,8 @@ def ticker_detail(symbol: str, now: datetime) -> dict | None:
             "day_plan": day_plan,
             "dip_plan": meta.get("dip_plans", {}).get(symbol),
             "discount_plan": meta.get("discount_plans", {}).get(symbol),
+            "short_plan": meta.get("short_plans", {}).get(symbol),
+            "day_short_plan": meta.get("day_short_plans", {}).get(symbol),
         },
         meta, symbol, user_settings.sizing(), mysize.load_stats(),
     )
@@ -240,6 +242,8 @@ def ticker_detail(symbol: str, now: datetime) -> dict | None:
         "dip": dip,
         "dip_plan": plans["dip_plan"],
         "discount_plan": plans["discount_plan"],
+        "short_plan": plans["short_plan"],  # the trend short (side "short"), or None
+        "day_short_plan": plans["day_short_plan"],
         "plan_choice": meta.get("plan_choice", {}).get(symbol),
         "dip_breakdown": _dip_breakdown(dip),
         "volatility": (meta.get("volatility") or {}).get(symbol),

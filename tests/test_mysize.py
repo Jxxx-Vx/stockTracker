@@ -208,7 +208,7 @@ def test_with_positions_adds_mine_to_copies_of_each_plan():
 
 def test_load_stats_reads_the_committed_file_and_tolerates_a_bad_one(tmp_path):
     stats = mysize.load_stats()
-    assert set(stats["plans"]) == {"trend", "dip", "discount"}
+    assert set(stats["plans"]) == {"trend", "dip", "discount", "short"}
     for row in stats["plans"].values():
         assert row["trades"] > 0 and 0 <= row["win_rate_pct"] <= 100
     bad = tmp_path / "plan_stats.json"
@@ -230,3 +230,49 @@ def test_math_line_shows_the_budget_the_scaling_and_the_unscaled_size():
     assert "Without the market scaling: 79 shares" in line
     plain = mysize._math_line(prefs | {"scale_for_market": False}, 150000, 1.0, [], 301.60, 226.20, 79, "risk", 150000)
     assert "for the market" not in plain and "Without the market scaling" not in plain and "= 79 shares." in plain
+
+
+# --- shorts -------------------------------------------------------------------------------------------------------
+
+SHORT_STATS = STATS | {"plans": STATS["plans"] | {"short": {"trades": 359, "win_rate_pct": 34.5, "avg_win_pct": 6.0,
+                                                             "avg_loss_pct": -4.2, "avg_return_pct": -0.69}}}
+
+
+def short(**kw) -> dict:
+    base = dict(symbol="X", style="trend", kind="short_rally", status="ok", order="limit", entry=100.0, stop=105.0,
+                target=90.0, side="short")
+    return asdict(Plan(**(base | kw)))
+
+
+def test_a_short_is_sized_on_the_stop_above_and_reserves_its_value():
+    mine = mysize.position(short(), PREFS, stats=SHORT_STATS)
+    per_share = 105.0 * (1 + SLIPPAGE) - 100.0 * (1 - SLIPPAGE)
+    assert mine["side"] == "short"
+    assert mine["shares"] == min(math.floor(2000 / per_share), 100)  # risk 2% vs the 10% cap = 100 shares
+    assert mine["reserve"] == mine["shares"] * 100.0 == mine["cost"]
+    assert mine["break_even"] < 100.0
+    assert level(mine, "stop")["pnl"] < 0 < level(mine, "target")["pnl"]
+    assert mine["buy_line"].startswith(f"Short {mine['shares']} at $100.00 · reserve")
+    assert mine["expected"]["type"] == "short" and mine["expected"]["dollars"] < 0
+    assert mine["compact"].startswith(f"Yours: short {mine['shares']} at $100.00")
+
+
+def test_a_short_limited_by_max_per_stock_caps_the_reserve():
+    mine = mysize.position(short(stop=100.5, target=99.0), PREFS, stats=SHORT_STATS)
+    assert mine["limited_by"] == "max per stock" and mine["shares"] == 100
+
+
+def test_a_day_short_has_no_history_and_a_bad_short_gets_nothing():
+    mine = mysize.position(short(style="day", kind="short_break", order="trigger"), PREFS, stats=SHORT_STATS)
+    assert mine["expected"]["type"] is None and "below $100.00" in mine["buy_line"]
+    assert mysize.position(short(stop=95.0), PREFS) is None  # a stop under the entry
+    assert mysize.position(short(status="skip"), PREFS) is None
+
+
+def test_a_short_scales_by_the_short_factors_of_the_mood():
+    assert mysize.short_scale({"mood": {"mood": "Risk-off"}}, "X") == (1.0, [])
+    factor, words = mysize.short_scale({"mood": {"mood": "Mixed"}}, "X")
+    assert factor == 0.6 and "shorts" in words[0]
+    assert mysize.short_scale({"mood": {"mood": "Risk-on"}}, "X")[0] == 0.0
+    zero = mysize.position(short(), PREFS, scale=mysize.short_scale({"mood": {"mood": "Risk-on"}}, "X"))
+    assert zero["shares"] == 0

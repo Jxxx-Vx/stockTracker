@@ -1086,3 +1086,14 @@ body.compact .j-take { padding: .4rem .65rem; }
 .tag.side-short { color: var(--side-short); border: 1px solid color-mix(in srgb, var(--side-short) 55%, transparent);
   background: color-mix(in srgb, var(--side-short) 12%, transparent); font-weight: 600; }
 body.compact .tag.side-short { padding: 0 .3rem; font-size: .7rem; }
+.arow .tag.side-short { margin-right: .3rem; flex: none; overflow: visible; text-overflow: clip; }
+/* a short's tracker runs from the stop above (left) to the cover level below (right); the arrows say which way */
+.pt-dir { display: flex; justify-content: space-between; font-size: .72rem; color: var(--ink-3); margin-top: .1rem; }
+.ptrack.short .pt-entry { background: var(--side-short); }
+.plan.short-plan { border-left: 3px solid var(--side-short); }
+.plan.short-plan .plan-call { color: var(--side-short); }
+
+/* ---------- Traders: shorts */
+.tag.trshorts { color: var(--side-short); border-color: color-mix(in srgb, var(--side-short) 55%, transparent); }
+.trscore td.trside { white-space: nowrap; font-size: .78rem; }
+.trrow .c-name .tag.side-short { margin-left: .25rem; font-size: .68rem; padding: 0 .3rem; }

@@ -18,7 +18,7 @@
 import { searchFor, setFiltered, state } from '../app.js';
 import { clearCharts, equityChart } from './charts.js';
 import { hasText, sortButtons, sorter } from './tables.js';
-import { api, esc, keepScroll, money, pct, ptClock, ptDay, ptStamp, dayLabel } from './util.js';
+import { api, esc, isShort, keepScroll, money, pct, ptClock, ptDay, ptStamp, dayLabel, sideChip } from './util.js';
 
 const $ = id => document.getElementById(id);
 const MINUS = '−';
@@ -27,10 +27,16 @@ const LABELS = { rules: 'Rules', claude: 'Claude' };
 const BLURBS = { rules: 'follows the trade plans to the letter', claude: 'its own judgment, from the research run' };
 const STYLES = { day: 'Day', trend: 'Trend', dip: 'Dip' };
 const STYLE_WORDS = { day: 'Day trade', trend: 'Trend trade', dip: 'Dip buy' };
+// An order's side in words: a short is sold short and bought back to cover.
+const SIDE_WORDS = { buy: 'Buy', sell: 'Sell', short: 'Sell short', cover: 'Buy to cover' };
+const sideWord = side => SIDE_WORDS[side] ?? cap1(side);
+/** The row's side chip: "Short" for a short position or trade and for sell-short and buy-to-cover orders. */
+const chipOf = r => sideChip(isShort(r) ? 'short' : 'long');
 const TYPES = { market: 'market', limit: 'limit', trigger: 'trigger', close_above: 'close above' };
 const EXITS = {
   'target': 'Target', 'stop': 'Stop', 'trend stop': 'Trend stop', 'end of day': 'End of day',
   'end of day (late)': 'End of day (late)', 'sell order': 'Claude sold', 'time stop': 'Time stop',
+  'cover order': 'Claude covered', 'part sale': 'Part sale',
 };
 const NEVER = { rejected: 'Rejected', expired: 'Expired', cancelled: 'Cancelled' };
 const STEP_TITLES = {
@@ -142,10 +148,11 @@ function card(payload, name) {
       <div class="ln today">${dayChange(a.today)}</div>
       <div class="ln">${upDown(a.vs_qqq, pct(a.vs_qqq))}<span class="k">vs QQQ</span></div>
       <div class="ln c-hide"><span class="k">Cash</span><b>${money(a.cash)}</b></div>
+      ${a.short_reserve > 0 ? `<div class="ln c-hide" title="Cash held against the open shorts: 100% of their value, marked to market"><span class="k">Short reserve</span><b>${money(a.short_reserve)}</b></div>` : ''}
       <div class="ln c-hide"><span class="k">Max drawdown</span>${upDown(a.max_drawdown, pct(a.max_drawdown))}</div>
       ${name === 'rules' ? heatLine(a.heat) : ''}</div>
     <table class="astats c-hide"><thead><tr><th></th><th>Trades</th><th>Win rate</th><th>Avg win</th><th>Avg loss</th></tr></thead>
-      <tbody>${row('All', s.all)}${row('Day', s.day)}${row('Trend', s.trend)}${row('Dip', s.dip)}</tbody></table></div><div class="c-hide">${caption}</div>`;
+      <tbody>${row('All', s.all)}${row('Day', s.day)}${row('Trend', s.trend)}${row('Dip', s.dip)}${s.short?.trades ? row('Shorts', s.short) : ''}</tbody></table></div><div class="c-hide">${caption}</div>`;
 }
 
 // --- lists ------------------------------------------------------------------------------------
@@ -154,29 +161,32 @@ export function rowHtml(id, it, selected = state.selected.accounts) {
   const { kind, r } = it;
   const open = `<div class="arow k-${kind}${id === selected ? ' sel' : ''}" data-item="${esc(id)}" role="button" tabindex="0">`;
   const tk = `<span class="tk">${esc(r.symbol)}</span>`;
+  const chip = chipOf(r);
   if (kind === 'pos') {
-    const raised = r.initial_stop != null && r.stop > r.initial_stop ? ` <span class="muted">(raised from ${money(r.initial_stop)})</span>` : '';
+    const short = isShort(r);
+    const moved = r.initial_stop != null && (short ? r.stop < r.initial_stop : r.stop > r.initial_stop);
+    const raised = moved ? ` <span class="muted">(${short ? 'lowered' : 'raised'} from ${money(r.initial_stop)})</span>` : '';
     return `${open}<span class="when">${esc(ptDay(r.entry_at))}</span>${tk}
-      <span class="mid">${styleTag(r.style)}<span>${money(r.entry)} → ${money(r.price)}</span><span class="muted">· ${shares(r.shares)} sh</span></span>
+      <span class="mid">${chip}${styleTag(r.style)}<span>${money(r.entry)} → ${money(r.price)}</span><span class="muted">· ${shares(r.shares)} sh</span></span>
       <span class="amt">${upDown(r.pnl, signedMoney(r.pnl))}</span>
-      <span class="when t">${esc(ptClock(r.entry_at))}</span><span class="awhy"><span class="txt">stop ${money(r.stop)}${raised} · ${r.target != null ? `target ${money(r.target)}` : 'no target'}</span></span>
+      <span class="when t">${esc(ptClock(r.entry_at))}</span><span class="awhy"><span class="txt">stop ${money(r.stop)}${raised} · ${r.target != null ? `${short ? 'cover at' : 'target'} ${money(r.target)}` : 'no target'}</span></span>
       <span class="amt t">${esc(pct(r.pnl_pct))}</span></div>`;
   }
   if (kind === 'ord') {
     return `${open}<span class="when">${esc(ptDay(r.created_at))}</span>${tk}
-      <span class="mid">${styleTag(r.style)}<span>${esc(cap1(r.side))} ${esc(typeWord(r.type))} ${r.price != null ? money(r.price) : ''}</span>${r.stop != null ? `<span class="muted">· stop ${money(r.stop)}</span>` : ''}</span>
+      <span class="mid">${chip}${styleTag(r.style)}<span>${esc(sideWord(r.side))} ${esc(typeWord(r.type))} ${r.price != null ? money(r.price) : ''}</span>${r.stop != null ? `<span class="muted">· stop ${money(r.stop)}</span>` : ''}</span>
       <span class="amt"><span class="xtag st-open">${r.expires === 'gtc' ? 'Until cancelled' : 'Today only'}</span></span>
       <span class="when t">${esc(ptClock(r.created_at))}</span><span class="awhy"><span class="txt">${esc(r.reason)}</span></span><span></span></div>`;
   }
   if (kind === 'trade') {
     return `${open}<span class="when">${esc(ptDay(r.exit_at))}</span>${tk}
-      <span class="mid">${styleTag(r.style)}<span>${money(r.entry_price)} → ${money(r.exit_price)}</span><span class="muted">· ${shares(r.shares)} sh</span></span>
+      <span class="mid">${chip}${styleTag(r.style)}<span>${money(r.entry_price)} → ${money(r.exit_price)}</span><span class="muted">· ${shares(r.shares)} sh</span></span>
       <span class="amt">${upDown(r.pnl, signedMoney(r.pnl))}</span>
       <span class="when t">${esc(ptClock(r.exit_at))}</span><span class="awhy"><span class="xtag">${esc(exitWord(r.exit_reason))}</span><span class="txt">${esc(r.entry_reason)}</span></span>
       <span class="amt t">${esc(pct(r.pnl_pct))}</span></div>`;
   }
   return `${open}<span class="when">${esc(ptDay(r.closed_at ?? r.created_at))}</span>${tk}
-    <span class="mid">${styleTag(r.style)}<span>${esc(cap1(r.side))} ${esc(typeWord(r.type))} ${r.price != null ? money(r.price) : ''}</span></span>
+    <span class="mid">${chip}${styleTag(r.style)}<span>${esc(sideWord(r.side))} ${esc(typeWord(r.type))} ${r.price != null ? money(r.price) : ''}</span></span>
     <span class="amt"><span class="xtag st-${NEVER[r.status] ? r.status : 'expired'}">${esc(NEVER[r.status] ?? cap1(r.status))}</span></span>
     <span class="when t">${esc(ptClock(r.closed_at ?? r.created_at))}</span><span class="awhy"><span class="txt">${esc(r.status_reason)}</span></span><span></span></div>`;
 }
@@ -315,9 +325,12 @@ function step1(lines, it) {
   return claude + lead + out + rule + (rest ? `<div class="kvs">${rest}</div>` : '');
 }
 
+/** How step 2 names the fill: a short's entry was sold short, a long's bought. */
+const filledWord = lines => (lines.some(l => /^sell-short /.test(l)) ? 'Shorted at' : 'Bought at');
+
 function step2(lines) {
   const { html, end } = kvRows(lines.filter(l => !l.startsWith('Claude: ')));
-  return html + (end ? `<div><span class="endval"><span>Bought at</span><b>${esc(end)}</b><span>a share, after slippage</span></span></div>` : '');
+  return html + (end ? `<div><span class="endval"><span>${filledWord(lines)}</span><b>${esc(end)}</b><span>a share, after slippage</span></span></div>` : '');
 }
 
 function step3(lines) {
@@ -396,7 +409,7 @@ function stepSummary(n, lines) {
   if (n === 1) return find(/^(?!Rule plan at the time: |Research run: |Setup|Market|In-play score)(?!.*[✓✗]$)/) ?? lines[0];
   if (n === 2) {
     const end = /→ (\S+)$/.exec(find(/^slippage /) ?? '')?.[1];
-    return end ? `Bought at ${end} a share, after slippage` : (find(/fill = /) ?? lines[0]);
+    return end ? `${filledWord(lines)} ${end} a share, after slippage` : (find(/fill = /) ?? lines[0]);
   }
   if (n === 3) return cap1(find(/^chosen: /)?.slice(8) ?? lines[0]);
   if (n === 4) {
@@ -457,20 +470,25 @@ function facts(it) {
   const r = it.r;
   const fact = (k, v, small = '') => `<div><span>${esc(k)}</span><b>${v}</b><small>${small ? esc(small) : '&nbsp;'}</small></div>`;
   const risk = atRisk(r.log);
-  const stop = r.initial_stop != null && r.stop > r.initial_stop
-    ? fact('Stop now', money(r.stop), `from ${money(r.initial_stop)}`) : fact('Stop', money(r.stop), 'initial');
-  const target = fact('Target', r.target != null ? money(r.target) : 'None');
+  const short = isShort(r);
+  const moved = r.initial_stop != null && (short ? r.stop < r.initial_stop : r.stop > r.initial_stop);
+  const stop = moved
+    ? fact('Stop now', money(r.stop), `from ${money(r.initial_stop)}`) : fact('Stop', money(r.stop), short ? 'initial, above' : 'initial');
+  const target = fact(short ? 'Cover at' : 'Target', r.target != null ? money(r.target) : 'None', short && r.target != null ? 'below' : '');
   if (it.kind === 'trade' || it.kind === 'pos') {
     const entry = it.kind === 'trade' ? r.entry_price : r.entry;
     const second = it.kind === 'trade'
-      ? fact('Sold', money(r.exit_price), `${ptDay(r.exit_at)}, ${ptClock(r.exit_at)}`)
+      ? fact(short ? 'Covered' : 'Sold', money(r.exit_price), `${ptDay(r.exit_at)}, ${ptClock(r.exit_at)}`)
       : fact('Now', money(r.price), 'latest price');
-    return fact('Bought', money(entry), `${ptDay(r.entry_at)}, ${ptClock(r.entry_at)}`) + second
-      + fact('Shares', esc(shares(r.shares)), `${wholeMoney(r.shares * entry)} in`) + stop + target
+    const held = short
+      ? fact('Shares', esc(shares(r.shares)), `${wholeMoney(r.reserve ?? r.shares * entry)} cash reserve`)
+      : fact('Shares', esc(shares(r.shares)), `${wholeMoney(r.shares * entry)} in`);
+    return fact(short ? 'Shorted' : 'Bought', money(entry), `${ptDay(r.entry_at)}, ${ptClock(r.entry_at)}`) + second
+      + held + stop + target
       + fact('At risk', esc(risk ? risk[0] : '—'), risk ? `${risk[1]} of equity` : '');
   }
   const when = it.kind === 'ord' ? r.created_at : (r.closed_at ?? r.created_at);
-  return fact('Order', esc(`${cap1(r.side)} ${typeWord(r.type)}`), STYLE_WORDS[r.style] ?? '') + fact('Level', money(r.price))
+  return fact('Order', esc(`${sideWord(r.side)} ${typeWord(r.type)}`), STYLE_WORDS[r.style] ?? '') + fact('Level', money(r.price))
     + fact('Stop', money(r.stop)) + target
     + fact('Good for', r.expires === 'gtc' ? 'GTC' : 'Today', r.expires === 'gtc' ? 'until cancelled' : 'expires at the close')
     + fact(it.kind === 'ord' ? 'Placed' : (NEVER[r.status] ?? 'Closed'), esc(ptDay(when)), ptClock(when));
@@ -481,40 +499,53 @@ function facts(it) {
 const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
 
 /** The tracker bar for an open position (payload fields only: entry, price, stop, initial_stop, target, two_r,
-    pnl, pnl_pct, r_multiple, to_stop, to_target, held). Every level is placed on one linear scale from the lower
-    of the stop and the initial stop to the target, or, with no target, to the higher of the price and the 2R
-    level; a price beyond either end sits at the end with a note. */
+    pnl, pnl_pct, r_multiple, to_stop, to_target, held, side). The bar always runs from the bad end on the left (the
+    stop, in red) to the good end on the right (the target). A long's prices rise left to right; a short's fall
+    left to right, so its stop sits on the left although it is above the price, its target (where it is covered)
+    on the right below, and a falling price moves the marker toward the target. Every level is placed on one
+    linear scale between the stop end (the farther of the stop and the initial stop) and the target, or, with no
+    target, the farther of the price and the 2R level; a price beyond either end sits at the end with a note. */
 export function positionTracker(r) {
   if (r == null || ![r.entry, r.price, r.stop].every(Number.isFinite)) return '';
+  const short = r.side === 'short';
+  const dir = short ? -1 : 1; // +1: a higher price is better (long); −1: a lower price is better (short)
   const hasTarget = r.target != null && Number.isFinite(r.target);
   const initial = Number.isFinite(r.initial_stop) ? r.initial_stop : r.stop;
-  const lo = Math.min(r.stop, initial);
-  const hi = hasTarget ? r.target : Math.max(r.price, r.two_r ?? r.entry);
-  if (!(hi > lo)) return '';
-  const at = v => clamp(((v - lo) / (hi - lo)) * 100, 0, 100);
+  const bad = short ? Math.max(r.stop, initial) : Math.min(r.stop, initial);
+  const good = hasTarget ? r.target : (short ? Math.min(r.price, r.two_r ?? r.entry) : Math.max(r.price, r.two_r ?? r.entry));
+  if (!((good - bad) * dir > 0)) return '';
+  const at = v => clamp(((v - bad) / (good - bad)) * 100, 0, 100);
   const entryAt = at(r.entry);
   const nowAt = at(r.price);
-  const up = r.price >= r.entry;
-  const note = r.price < r.stop ? 'below stop' : hasTarget && r.price > r.target ? 'beyond target' : '';
-  const raised = initial < r.stop;
+  const up = (r.price - r.entry) * dir >= 0; // in profit
+  const pastStop = (r.price - r.stop) * dir < 0;
+  const pastTarget = hasTarget && (r.price - r.target) * dir > 0;
+  const note = pastStop ? (short ? 'above stop' : 'below stop') : pastTarget ? 'beyond target' : '';
+  const moved = (r.stop - initial) * dir > 0;
   const tick = (cls, x, title) => `<i class="pt-${cls}" style="left:${x.toFixed(2)}%"${title ? ` title="${esc(title)}"` : ''}></i>`;
   const right = hasTarget
-    ? `<span class="pt-end r"><span class="k">Target</span><b class="up">${esc(money(r.target))}</b></span>`
+    ? `<span class="pt-end r"><span class="k">${short ? 'Cover at ▼ below' : 'Target'}</span><b class="up">${esc(money(r.target))}</b></span>`
     : `<span class="pt-end r"><span class="k">No target (trailing)</span><b class="muted">${r.two_r != null ? `2R ${esc(money(r.two_r))}` : ''}</b></span>`;
+  const stopLabel = short ? `Stop loss ▲ above${moved ? ' (lowered)' : ''}` : `Stop loss${moved ? ' (raised)' : ''}`;
   const stat = (k, v) => `<span><span class="k">${esc(k)}</span>${v}</span>`;
   const stats = [
     stat('Unrealised', upDown(r.pnl, `${signedMoney(r.pnl)} (${pct(r.pnl_pct)})`)),
     stat('R multiple', r.r_multiple == null ? '<span class="muted">—</span>' : `<b>${esc(`${r.r_multiple >= 0 ? '+' : MINUS}${Math.abs(r.r_multiple).toFixed(2)}R`)}</b>`),
-    stat('To stop', `<b>${esc(pct(r.to_stop))}</b>`),
-    stat('To target', r.to_target == null ? '<span class="muted">no target</span>' : `<b>${esc(pct(r.to_target))}</b>`),
+    stat(short ? 'Up to stop' : 'To stop', `<b>${esc(pct(r.to_stop))}</b>`),
+    stat(short ? 'Down to target' : 'To target', r.to_target == null ? '<span class="muted">no target</span>' : `<b>${esc(pct(r.to_target))}</b>`),
+    ...(short && r.reserve != null ? [stat('Cash reserve', `<b>${esc(money(r.reserve))}</b>`)] : []),
+    ...(short && r.borrow_fee ? [stat('Borrow fee', `<b>${esc(money(r.borrow_fee))}</b>`)] : []),
     stat('Held', `<b>${esc(r.held ?? '—')}</b>`),
   ].join('');
-  return `<div class="ptrack" role="img" aria-label="${esc(`Entry ${money(r.entry)}, current ${money(r.price)}, stop ${money(r.stop)}${hasTarget ? `, target ${money(r.target)}` : ', no target'}`)}">
-    <div class="pt-top"><span><span class="k">Entry</span> <b>${esc(money(r.entry))}</b></span>${note ? `<span class="pt-note">${esc(note)}</span>` : ''}<span><span class="k">Current</span> <b class="${up ? 'up' : 'down'}">${esc(money(r.price))}</b></span></div>
+  const label = `${short ? 'Short. ' : ''}Entry ${money(r.entry)}, current ${money(r.price)}, stop ${money(r.stop)}${short ? ' above' : ''}`
+    + `${hasTarget ? `, ${short ? 'cover at' : 'target'} ${money(r.target)}${short ? ' below' : ''}` : ', no target'}`;
+  return `<div class="ptrack${short ? ' short' : ''}" role="img" aria-label="${esc(label)}">
+    <div class="pt-top"><span><span class="k">${short ? 'Shorted at' : 'Entry'}</span> <b>${esc(money(r.entry))}</b></span>${note ? `<span class="pt-note">${esc(note)}</span>` : ''}<span><span class="k">Current</span> <b class="${up ? 'up' : 'down'}">${esc(money(r.price))}</b></span></div>
     <div class="pt-bar"><span class="pt-fill ${up ? 'up' : 'down'}" style="left:${Math.min(entryAt, nowAt).toFixed(2)}%;width:${Math.abs(nowAt - entryAt).toFixed(2)}%"></span>
-      ${raised ? tick('init', at(initial), 'initial stop') : ''}${tick('stop', at(r.stop), `stop ${money(r.stop)}`)}${tick('entry', entryAt, `entry ${money(r.entry)}`)}${tick('now', nowAt, `current ${money(r.price)}`)}</div>
-    <div class="pt-ends"><span class="pt-end"><span class="k">Stop loss${raised ? ' (raised)' : ''}</span><b class="down">${esc(money(r.stop))}</b></span>
+      ${moved ? tick('init', at(initial), 'initial stop') : ''}${tick('stop', at(r.stop), `stop ${money(r.stop)}`)}${tick('entry', entryAt, `entry ${money(r.entry)}`)}${tick('now', nowAt, `current ${money(r.price)}`)}</div>
+    <div class="pt-ends"><span class="pt-end"><span class="k">${esc(stopLabel)}</span><b class="down">${esc(money(r.stop))}</b></span>
       <span class="pt-end c" style="left:${entryAt.toFixed(2)}%"><span class="k">Entry</span><b>${esc(money(r.entry))}</b></span>${right}</div>
+    ${short ? '<div class="pt-dir c-hide"><span>◀ price rising</span><span>price falling ▶</span></div>' : ''}
     <div class="pt-stats c-hide">${stats}</div></div>`;
 }
 
@@ -534,13 +565,13 @@ export function paneHtml(it, id, bodyId = 'a-body') {
     total = `<div class="total"><b class="${r.pnl >= 0 ? 'up' : 'down'}">${r.pnl >= 0 ? '▲' : '▼'} ${signedMoney(r.pnl)}</b><span>${esc(pct(r.pnl_pct))} so far, at ${money(r.price)}</span></div>`;
   } else if (it.kind === 'ord') {
     tag = '<span class="tag st-open">Open order</span>';
-    total = `<div class="total"><b class="flat">${money(r.price)}</b><span>${esc(r.side)} ${esc(typeWord(r.type))}, not filled yet</span></div>`;
+    total = `<div class="total"><b class="flat">${money(r.price)}</b><span>${esc(sideWord(r.side).toLowerCase())} ${esc(typeWord(r.type))}, not filled yet</span></div>`;
   } else {
     tag = `<span class="tag st-${NEVER[r.status] ? r.status : 'expired'}">${esc(NEVER[r.status] ?? cap1(r.status))}</span>`;
-    total = `<div class="total"><b class="flat">${money(r.price)}</b><span>${esc(r.side)} ${esc(typeWord(r.type))}, never filled</span></div>`;
+    total = `<div class="total"><b class="flat">${money(r.price)}</b><span>${esc(sideWord(r.side).toLowerCase())} ${esc(typeWord(r.type))}, never filled</span></div>`;
   }
   const name = state.data?.tickers?.[r.symbol]?.name ?? '';
-  return `<div class="phead"><span class="tk">${esc(r.symbol)}</span><div><div class="nm">${esc(name)} ${tag}</div>
+  return `<div class="phead"><span class="tk">${esc(r.symbol)}</span><div><div class="nm">${esc(name)} ${chipOf(r)}${tag}</div>
       <div class="who"><span class="abadge ${it.a.name}">${LABELS[it.a.name] ?? esc(it.a.label)} account</span> · ${esc(STYLE_WORDS[r.style] ?? r.style)}${r.shares ? ` · ${esc(shares(r.shares))} shares` : ''}</div></div>
       <div class="spacer"></div>${total}</div>
     <div class="pbody scroll" id="${bodyId}">${it.kind === 'pos' ? positionTracker(r) : ''}<div class="facts c-hide">${facts(it)}</div>${steps(it, id)}

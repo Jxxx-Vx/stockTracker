@@ -16,6 +16,10 @@ import { removeHtml, removeState, wireRemove } from './remove.js';
 import { hasText, paintSort, sorter } from './tables.js';
 import { api, changeTag, esc, headlineList, md, money, planCard, planLine, scoreBar } from './util.js';
 
+/** A day short pick's tag: in play with a valid day short within reach (the server's day_short_picks). */
+const shortPick = (data, symbol) => ((data.day_short_picks ?? []).includes(symbol)
+  ? ' <span class="tag side-short" title="In play with a valid day short within reach">Short pick</span>' : '');
+
 const $ = id => document.getElementById(id);
 const BADGES = {
   'Pick': '<span class="tag tpick">Pick</span>',
@@ -57,7 +61,7 @@ function listRow(data, row, rank) {
     + `<span class="nmcell">${esc(ticker.tracks || ticker.name || symbol)}</span>`
     + `<span class="num">${changeTag(row.move)}</span><span class="num">${esc(rvolText(row))}</span><span class="num">${esc(rangeText(row))}</span>`
     + `<span>${row.catalyst ? '<span class="badge">News</span>' : ''}</span><span>${scoreBar(row.score, !row.passes_gate)}</span>`
-    + `<span>${badge(data, symbol)}</span><span class="cplan c-only">${planLine(data.day_plans?.[symbol])}</span></div>`;
+    + `<span>${badge(data, symbol)}${shortPick(data, symbol)}</span><span class="cplan c-only">${planLine(data.day_plans?.[symbol])}</span></div>`;
 }
 
 function renderList(data) {
@@ -107,12 +111,19 @@ function paneHead(data, symbol, detail) {
   const remove = removeHtml(data, symbol, removal);
   return `<div class="phead"><span class="tk">${esc(symbol)}</span>
     <div><div class="nm">${esc(tracks ? `${name} (${tracks})` : name)}</div><div class="nums"><span class="px">${money(row.price)}</span>${changeTag(row.move, 'chg big-chg')}</div></div>
-    <div class="ptags"><div class="tagrow">${badge(data, symbol)}</div></div><div class="spacer"></div>
+    <div class="ptags"><div class="tagrow">${badge(data, symbol)}${shortPick(data, symbol)}</div></div><div class="spacer"></div>
     ${row.score != null ? `<div class="total"><b>${Math.round(row.score)}</b><span>in-play score</span></div>` : ''}${remove.button}</div>${remove.strip}`;
 }
 
+/** The day short beside the day plan, when it has levels (a "No short" says nothing new). */
+function shortCard(d) {
+  const s = d.day_short_plan;
+  if (!s || s.status === 'no_buy' || s.status === 'no_plan') return '';
+  return planCard(s, 'Day short', '', d.volatility);
+}
+
 function plan(data, symbol, d) {
-  if (d.day_plan) return planCard(d.day_plan, 'Trade plan', '', d.volatility);
+  if (d.day_plan) return planCard(d.day_plan, 'Trade plan', '', d.volatility) + shortCard(d);
   if (data.day_badges?.[symbol] === 'No plan (error)') {
     return '<div class="plan none"><div class="sechead"><h3>Trade plan</h3></div><div class="plan-call">No plan (error)</div>'
       + '<p class="plan-rule">The plan could not be worked out from the latest prices; the next refresh tries again.</p></div>';

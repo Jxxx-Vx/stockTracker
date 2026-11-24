@@ -28,7 +28,7 @@ DASHBOARD_KEYS = {
 DETAIL_KEYS = {
     "symbol", "name", "kind", "tracks", "trend", "day", "trend_plan", "day_plan", "badge",
     "daily", "intraday", "levels", "best_breakdown", "trend_breakdown", "day_breakdown", "headlines", "catalysts", "notes",
-    "dip", "dip_plan", "dip_breakdown", "volatility", "discount_plan", "plan_choice",
+    "dip", "dip_plan", "dip_breakdown", "volatility", "discount_plan", "plan_choice", "short_plan", "day_short_plan",
 }
 UPCO_NOTES = """## Big picture
 

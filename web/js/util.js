@@ -204,9 +204,9 @@ export function planLine(plan) {
   return `${html}</div>`;
 }
 
-const PLAN_SOURCES = { trend: 'trend_plans', dip: 'dip_plans', discount: 'discount_plans' };
+const PLAN_SOURCES = { trend: 'trend_plans', dip: 'dip_plans', discount: 'discount_plans', short: 'short_plans' };
 /** Each plan style's card title. */
-export const PLAN_TITLES = { trend: 'Trade plan', dip: 'Dip plan', discount: 'Discount plan' };
+export const PLAN_TITLES = { trend: 'Trade plan', dip: 'Dip plan', discount: 'Discount plan', short: 'Short plan' };
 
 /** The plan that fits a ranked name best, as the server chose it (plan_choice: trend, dip or discount), with
     `kind` saying which, the other plans worth listing (`alternates`, each { kind, plan }) and the server's `note`
@@ -265,9 +265,10 @@ export function mineBlock(mine) {
   const compact = `<div class="mine-c c-only">${esc(mine.compact)}</div>`;
   if (!(mine.shares > 0)) return `<div class="mine c-hide">${head}<p class="mine-buy">${esc(mine.message)}</p></div>${compact}`;
   const rr = mine.reward_risk != null && Number.isFinite(mine.reward_risk) ? `${esc(mine.reward_risk.toFixed(2))} : 1` : '—';
+  const short = mine.side === 'short';
   const cells = [
-    cell('Shares', esc(mine.shares), `~${wholeDollars(mine.cost)} in all`),
-    cell('Average cost', money(mine.average)),
+    cell(short ? 'Shares to short' : 'Shares', esc(mine.shares), short ? `~${wholeDollars(mine.reserve)} cash reserve` : `~${wholeDollars(mine.cost)} in all`),
+    cell(short ? 'Short at' : 'Average cost', money(mine.average)),
     cell('Break-even', money(mine.break_even), 'with 0.05% slippage each way'),
     cell('Reward : risk', rr, mine.reward_risk == null ? 'no fixed target' : ''),
   ];
@@ -311,6 +312,8 @@ export function volChip(vol) {
 }
 const PLAN_CARD_CLASSES = { ok: '', wait: 'wait', skip: 'skip', no_buy: 'none', no_plan: 'none' };
 const ENTRY_LABELS = { market: 'Buy up to', limit: 'Buy at', trigger: 'Buy above', close_above: 'Buy on a close above' };
+// A short plan's entry: a limit sells a rally up to it, a trigger a fall below it.
+const SHORT_ENTRY_LABELS = { market: 'Short now', limit: 'Short at', trigger: 'Short below' };
 
 function cell(label, value, small = '') {
   return `<div><span>${esc(label)}</span><b>${value}</b>${small ? `<small>${esc(small)}</small>` : ''}</div>`;
@@ -326,7 +329,10 @@ export function planCard(plan, title = 'Trade plan', more = '', vol = null) {
     .filter(Boolean).join(', ');
   const cells = [];
   const discount = plan.style === 'discount';
-  if (discount && plan.entry != null) {
+  const short = plan.side === 'short';
+  if (short && plan.entry != null) {
+    cells.push(cell(SHORT_ENTRY_LABELS[plan.order] ?? 'Short at', money(plan.entry)));
+  } else if (discount && plan.entry != null) {
     cells.push(cell('Average cost', money(plan.inputs?.average ?? plan.entry), 'planned, all 3 tranches'));
   } else if (plan.entry != null) {
     const entry = plan.order === 'market' && plan.inputs?.cap != null ? plan.inputs.cap : plan.entry;
@@ -334,8 +340,8 @@ export function planCard(plan, title = 'Trade plan', more = '', vol = null) {
   }
   else if (plan.inputs?.trigger != null) cells.push(cell('Candidate above', money(plan.inputs.trigger)));
   if (discount && plan.inputs?.high_52w != null) cells.push(cell('52-week high', money(plan.inputs.high_52w)));
-  if (plan.stop != null) cells.push(cell('Stop', money(plan.stop)));
-  if (plan.target != null) cells.push(cell(discount ? 'Sell half at' : 'Target', money(plan.target)));
+  if (plan.stop != null) cells.push(cell('Stop', money(plan.stop), short ? 'above the entry' : ''));
+  if (plan.target != null) cells.push(cell(short ? 'Cover at' : discount ? 'Sell half at' : 'Target', money(plan.target)));
   if (discount && plan.risk_pct != null && Number.isFinite(plan.risk_pct)) {
     cells.push(cell('Risk', esc(`${(plan.risk_pct * 100).toFixed(1)}%`), 'average to stop'));
   } else if (plan.reward_risk != null && Number.isFinite(plan.reward_risk)) {
@@ -343,8 +349,8 @@ export function planCard(plan, title = 'Trade plan', more = '', vol = null) {
   } else if (plan.risk_pct != null && Number.isFinite(plan.risk_pct)) {
     cells.push(cell('Risk', esc(`${(plan.risk_pct * 100).toFixed(1)}%`), 'entry to stop'));
   }
-  return `<div class="plan ${PLAN_CARD_CLASSES[plan.status] ?? 'none'}">
-    <div class="sechead"><h3>${esc(title)}</h3>${volChip(vol)}${when ? `<span class="sub">${esc(when)}</span>` : ''}${plan.stale ? '<span class="stale-tag">stale: from an older session</span>' : ''}</div>
+  return `<div class="plan ${PLAN_CARD_CLASSES[plan.status] ?? 'none'}${short ? ' short-plan' : ''}">
+    <div class="sechead"><h3>${esc(title)}</h3>${sideChip(plan.side)}${volChip(vol)}${when ? `<span class="sub">${esc(when)}</span>` : ''}${plan.stale ? '<span class="stale-tag">stale: from an older session</span>' : ''}</div>
     <div class="plan-main"><div class="plan-call">${esc(plan.headline)}</div><div class="levels">${cells.join('')}</div></div>
     ${plan.status === 'ok' ? ladderTable(plan) : ''}${mineBlock(plan.mine)}<p class="plan-rule">${esc(plan.rule)}</p>${more}<p class="foot">${FOOTNOTE}</p></div>`;
 }

@@ -105,3 +105,73 @@ def test_your_position_text_is_escaped():
     [card] = cards([trend])
     assert "<img" not in card and "&lt;img src=x onerror=alert(1)&gt;" in card
     assert "no fixed target" in card and "−$30" in card
+
+
+# --- Shorts -----------------------------------------------------------------------------------------------------
+
+SHORT_SCRIPT = r"""
+const u = await import(process.argv[1]);
+const data = JSON.parse(process.argv[2]);
+const b = u.bestPlan(data, 'DOWN');
+console.log(JSON.stringify({ kind: b.kind, title: u.PLAN_TITLES[b.kind], card: u.planCard(b.plan, u.PLAN_TITLES[b.kind]),
+  chip: u.sideChip('short'), none: u.sideChip('long'), cover: u.isShort({ side: 'cover' }) }));
+"""
+
+
+def test_a_short_plan_card_reads_as_a_short():
+    from tracker.plans import trend_short_plan
+    short = asdict(trend_short_plan("DOWN", "Downtrend", price=95.0, ma50=97.0, atr=4.0, low_20d=90.0))
+    no_buy = asdict(trend_plan("DOWN", "Downtrend", price=95.0, ma50=97.0, ma200=110.0, atr=4.0, low_20d=90.0))
+    data = {"trend_plans": {"DOWN": no_buy}, "short_plans": {"DOWN": short},
+            "plan_choice": {"DOWN": {"style": "short", "alternates": [], "note": ""}}}
+    out = subprocess.run([NODE, "--input-type=module", "-e", SHORT_SCRIPT, UTIL.as_uri(), json.dumps(data)],
+                         capture_output=True, text=True, check=True, encoding="utf-8")
+    got = json.loads(out.stdout)
+    assert got["kind"] == "short" and got["title"] == "Short plan"
+    card = got["card"]
+    for words in ("short-plan", "side-short", "Short at", "$97.00", "Cover at", "$93.00", "Stop", "$99.00"):
+        assert words in card, words
+    assert "Buy at" not in card and "Target" not in card
+    assert "Short" in got["chip"] and got["none"] == "" and got["cover"] is True
+
+
+def _tracker_module(tmp_path) -> Path:
+    """web/js/accounts.js's position tracker on its own: the function and the few helpers it uses, cut from the file
+    (the whole tab needs the page to load), importing util.js as the page does."""
+    src = (UTIL.parent / "accounts.js").read_text(encoding="utf-8")
+    start = src.index("/** The tracker bar for an open position")
+    end = src.index("export function paneHtml(")
+    helpers = [line for line in src.splitlines() if line.startswith(("const MINUS", "export const signedMoney", "const clamp"))]
+    updown = src[src.index("export function upDown"):src.index("/** The server's change over the latest session")]
+    body = chr(10).join([f"import {{ esc, money, pct }} from '{UTIL.as_uri()}';", *helpers, updown, src[start:end]])
+    path = tmp_path / "tracker.mjs"
+    path.write_text(body, encoding="utf-8")
+    return path
+
+
+TRACKER_SCRIPT = r"""
+const a = await import(process.argv[1]);
+console.log(JSON.stringify(a.positionTracker(JSON.parse(process.argv[2]))));
+"""
+
+
+def test_a_short_tracker_runs_from_the_stop_above_to_the_cover_below(tmp_path):
+    module = _tracker_module(tmp_path)
+    r = {"side": "short", "entry": 100.0, "price": 96.0, "stop": 104.0, "initial_stop": 104.0, "target": 92.0,
+         "pnl": 400.0, "pnl_pct": 0.04, "r_multiple": 1.0, "to_stop": 0.083, "to_target": 0.042, "held": "1h",
+         "reserve": 9600.0}
+    out = subprocess.run([NODE, "--input-type=module", "-e", TRACKER_SCRIPT, module.as_uri(), json.dumps(r)],
+                         capture_output=True, text=True, check=True, encoding="utf-8")
+    html = json.loads(out.stdout)
+    # stop at the left end, the entry a third along (100 between 104 and 92), the price two thirds along
+    assert 'class="pt-stop" style="left:0.00%"' in html
+    assert 'class="pt-entry" style="left:33.33%"' in html
+    assert 'class="pt-now" style="left:66.67%"' in html
+    assert "Stop loss ▲ above" in html and "Cover at ▼ below" in html
+    assert "pt-fill up" in html and "Cash reserve" in html
+    long = r | {"side": "long", "stop": 96.0, "initial_stop": 96.0, "target": 108.0, "price": 104.0}
+    out = subprocess.run([NODE, "--input-type=module", "-e", TRACKER_SCRIPT, module.as_uri(), json.dumps(long)],
+                         capture_output=True, text=True, check=True, encoding="utf-8")
+    html = json.loads(out.stdout)
+    assert 'class="pt-stop" style="left:0.00%"' in html and 'class="pt-now" style="left:66.67%"' in html
+    assert "▲ above" not in html and ">Target<" in html

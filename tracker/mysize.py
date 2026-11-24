@@ -17,6 +17,10 @@ the user's real money; the simulated accounts keep their own 15% risk.
 - The expected result uses the plan type's backtest record in tracker/plan_stats.json (scripts/backtest_plans.py
   --write-stats): the average return × the money put in. It is a historical estimate on today's watchlist, which
   survivorship flatters, never a prediction. Day plans have no record yet.
+- A short (plan side "short") is sized the same way with the risk turned over: (stop − entry) a share, the stop
+  above. Its cost is the cash reserve, 100% of its value (no leverage), capped by max per stock. It gains as the
+  price falls: the P&L at the stop is the loss, at the target (where it is covered) the gain. The trend short's
+  past results are the backtest's "short" record.
 """
 
 import json
@@ -24,7 +28,7 @@ import math
 from collections.abc import Mapping
 from pathlib import Path
 
-from tracker.config import DISCOUNT_PART_SOLD, SLIPPAGE, VOLATILITY_RISK_FACTORS
+from tracker.config import DISCOUNT_PART_SOLD, SHORT_REGIME_FACTORS, SLIPPAGE, VOLATILITY_RISK_FACTORS
 from tracker.regime import UNKNOWN, mood_factor, mood_of
 
 STATS_FILE = Path(__file__).resolve().parent / "plan_stats.json"
@@ -32,7 +36,8 @@ HINT = "Set your account size in Auto to see shares"
 NO_HISTORY = "Past results for this plan type: no history yet"
 SIZED_STATUSES = ("ok", "wait")  # a skip says don't trade it, so it isn't sized
 ORDER_WORDS = {"market": "at about", "limit": "at", "trigger": "above", "close_above": "on a close above"}
-STATS_TYPES = {"trend": "trend", "dip": "dip", "discount": "discount"}  # plan style → plan_stats.json's key
+STATS_TYPES = {"trend": "trend", "dip": "dip", "discount": "discount", "short": "short"}  # plan type → its key
+SHORT_WORDS = {"market": "now at about", "limit": "at", "trigger": "below"}
 MINUS = "−"
 _EPS = 1e-9
 
@@ -106,6 +111,23 @@ def market_scale(meta: Mapping, symbol: str) -> tuple[float, list[str]]:
     return round(by_mood * by_vol, 4), words
 
 
+def short_scale(meta: Mapping, symbol: str) -> tuple[float, list[str]]:
+    """The Rules account's scaling for a short of `symbol` today: the short factor of the mood (Risk-off 1×, Mixed
+    0.6×, Risk-on 0×: no shorts; an unknown mood 0×) times the ticker's volatility factor, with the factors under
+    1 in words."""
+    mood = mood_of(meta)
+    by_mood = SHORT_REGIME_FACTORS.get(mood, 0.0)
+    vol = (meta.get("volatility") or {}).get(symbol)
+    label = vol.get("label") if isinstance(vol, dict) else None
+    by_vol = VOLATILITY_RISK_FACTORS.get(label, 1.0)
+    words = []
+    if by_mood < 1:
+        words.append(f"{by_mood:g}× for shorts on a{'n' if mood[:1] in 'AEIOU' else ''} {mood} market")
+    if by_vol < 1:
+        words.append(f"{by_vol:g}× for {label} volatility")
+    return round(by_mood * by_vol, 4), words
+
+
 def load_stats(path: Path = STATS_FILE) -> dict:
     """tracker/plan_stats.json as written by the backtest; {} when it is missing or unreadable."""
     try:
@@ -156,6 +178,8 @@ def position(plan: Mapping, prefs: Mapping, *, scale: tuple[float, list[str]] = 
              stats: Mapping | None = None) -> dict | None:
     """"Your position" for one plan (see the module's notes); None when the plan has no levels to size (no buy, no
     plan, a skip), {"hint": HINT} until the account size is set."""
+    if plan.get("side") == "short":
+        return _short_position(plan, prefs, scale=scale, stats=stats)
     if not _sizable(plan):
         return None
     account = prefs.get("account_size")
@@ -298,9 +322,99 @@ def _compact(plan: Mapping, rows: list[dict], worst: float, expected: dict) -> s
 def with_positions(plans: Mapping[str, Mapping | None], meta: Mapping, symbol: str, prefs: Mapping,
                    stats: Mapping | None) -> dict:
     """Copies of a detail's plans (by payload key) with "mine" added where there is something to show."""
-    scale = market_scale(meta, symbol)
+    scale, shorts = market_scale(meta, symbol), short_scale(meta, symbol)
     out = {}
     for key, plan in plans.items():
-        mine = position(plan, prefs, scale=scale, stats=stats) if plan else None
+        own = shorts if plan and plan.get("side") == "short" else scale
+        mine = position(plan, prefs, scale=own, stats=stats) if plan else None
         out[key] = (dict(plan) | {"mine": mine}) if mine is not None else plan
     return out
+
+
+# --- shorts -------------------------------------------------------------------------------------------------------
+
+
+def _short_position(plan: Mapping, prefs: Mapping, *, scale: tuple[float, list[str]], stats: Mapping | None) -> dict | None:
+    """"Your position" for a short plan: shares to short, the cash reserve, break-even and the P&L at the stop and
+    the target (see the module's notes)."""
+    entry, stop = plan.get("entry"), plan.get("stop")
+    if plan.get("status") not in SIZED_STATUSES or not (_finite(entry) and _finite(stop) and 0 < entry < stop):
+        return None
+    account = prefs.get("account_size")
+    if not _finite(account) or account <= 0:
+        return {"hint": HINT}
+    factor, factor_words = scale if prefs.get("scale_for_market", True) else (1.0, [])
+    entry, stop = float(entry), float(stop)
+    risk_budget = account * prefs["risk_per_trade_pct"] / 100 * factor
+    cap = account * prefs["max_per_stock_pct"] / 100 * factor
+    per_share = stop * (1 + SLIPPAGE) - entry * (1 - SLIPPAGE)  # sold a little lower, bought back a little higher
+    by_risk = math.floor(risk_budget / per_share + _EPS)
+    by_cap = math.floor(cap / entry + _EPS)  # the reserve: 100% of the value
+    total = max(0, min(by_risk, by_cap))
+    limited_by = "risk" if by_risk < by_cap else "max per stock"
+    notes = [f"scaled {' · '.join(factor_words)}"] if factor_words else []
+    notes.append(f"limited by {limited_by}")
+    reserve = total * entry
+    steps = [{"n": 1, "shares": total, "price": entry, "cost": reserve, "now": plan.get("order") == "market"}]
+    math_line = (
+        f"Risk {prefs['risk_per_trade_pct']:g}% of {_whole(account)}"
+        + (f" × {factor:.2f} for the market ({' · '.join(factor_words)})" if factor_words else "")
+        + f" = {_whole(risk_budget)} ÷ ${per_share:,.2f} lost per share at the stop (short at ${entry:,.2f}, stop "
+        f"${stop:,.2f} above) = {by_risk} shares."
+        + (f" Max per stock caps the cash reserve (100% of the value) at {_whole(cap)}: {total} shares."
+           if limited_by != "risk" else "")
+    )
+    base = {"account": float(account), "factor": factor if factor_words else 1.0, "limited_by": limited_by,
+            "notes": notes, "steps": steps, "math": math_line, "side": "short"}
+    if total == 0:
+        why = "risk to the stop" if limited_by == "risk" else "max per stock"
+        return base | {"shares": 0, "cost": 0.0, "reserve": 0.0,
+                       "message": f"Your {why} shorts less than one share of this plan.", "compact": "Yours: 0 shares"}
+    proceeds = reserve * (1 - SLIPPAGE)
+
+    def at(price: float) -> float:
+        return proceeds - total * price * (1 + SLIPPAGE)
+
+    def row(key, label, price, pnl, **more):
+        return {"key": key, "label": label, "price": price, "pnl": pnl, "pct_position": pnl / reserve,
+                "pct_account": pnl / account} | more
+
+    levels = [row("stop", f"At the stop {_price(stop)}", stop, at(stop), note="the worst case: the price rose to it")]
+    target = plan.get("target")
+    if _finite(target):
+        levels.append(row("target", f"Covered at the target {_price(float(target))}", float(target), at(float(target)),
+                          note="the price fell to it"))
+    worst = -levels[0]["pnl"]
+    reward_risk = levels[1]["pnl"] / worst if len(levels) > 1 and worst > 0 else None
+    record = _record(stats, "short") if plan.get("style") == "trend" else None
+    if record is None:
+        expected = {"type": None, "line": NO_HISTORY}
+    else:
+        dollars = reserve * record["avg_return_pct"] / 100
+        expected = record | {
+            "type": "short", "dollars": dollars,
+            "line": (
+                f"Past results for this plan type: wins {record['win_rate_pct']:.0f}% of the time, avg win "
+                f"{_pct(record['avg_win_pct'])}, avg loss {_pct(record['avg_loss_pct'])} → expected about "
+                f"{_dollars(dollars, True)} on this position"
+            ),
+            "note": (
+                f"A historical estimate from {record['trades']} backtested trend shorts on today's watchlist"
+                f"{_span(stats)}: today's names are the ones that did well (survivorship bias), which flatters "
+                "buys and hurts shorts. It is not a prediction."
+            ),
+        }
+    words = SHORT_WORDS.get(plan.get("order"), "at")
+    return base | {
+        "shares": total,
+        "cost": reserve,
+        "reserve": reserve,
+        "average": entry,
+        "break_even": entry * (1 - SLIPPAGE) / (1 + SLIPPAGE),
+        "buy_line": f"Short {total} {words} {_price(entry)} · reserve ~{_dollars(reserve)} (100% of the value, cash)",
+        "levels": levels,
+        "reward_risk": reward_risk,
+        "expected": expected,
+        "compact": f"Yours: short {total} {words} {_price(entry)} · worst {_dollars(-worst, True)}"
+                   + (f" · exp {_dollars(expected['dollars'], True)}" if expected.get("type") else ""),
+    }

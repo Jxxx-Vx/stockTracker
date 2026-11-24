@@ -271,7 +271,7 @@ function notRanked(data, symbol) {
 function detailPlan(data, symbol, d) {
   return bestPlan({
     trend_plans: { [symbol]: d.trend_plan }, dip_plans: { [symbol]: d.dip_plan },
-    discount_plans: { [symbol]: d.discount_plan }, dip_picks: data.dip_picks,
+    discount_plans: { [symbol]: d.discount_plan }, short_plans: { [symbol]: d.short_plan }, dip_picks: data.dip_picks,
     plan_choice: d.plan_choice ? { [symbol]: d.plan_choice } : data.plan_choice,
   }, symbol);
 }
