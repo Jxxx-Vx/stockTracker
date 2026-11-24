@@ -304,3 +304,26 @@ def test_api_traders_without_personas_or_database(home):
     (home / "data" / "accounts.db").write_bytes(b"not a database" * 100)
     body = strict(Served(clock=lambda: NOW).get("/api/traders"))
     assert body["rows"][0]["started"] is False and body["error"].startswith("The accounts database can't be read")
+
+
+def test_shorts_on_the_board_value_split_and_filter(conn):
+    p = persona(id="bear", name="Bear", strategy="short_trend")
+    start(conn, p, pt(7, 0, 24))
+    set_cash(conn, p, 90_000.0)  # $10,000 set aside as the reserve of 100 XYZ shorted at $100
+    conn.execute(
+        "INSERT INTO positions (account, symbol, style, side, shares, entry_price, entry_at, stop, initial_stop, "
+        "status) VALUES (?, 'XYZ', 'trend', 'short', 100, 100.0, ?, 110, 110, 'open')",
+        (p.account, pt(7, 0, 25).astimezone(ET).isoformat()))
+    conn.execute(
+        "INSERT INTO positions (account, symbol, style, side, shares, entry_price, entry_at, stop, initial_stop, "
+        "status, exit_price, exit_at, pnl) VALUES (?, 'ABC', 'trend', 'short', 10, 50.0, ?, 55, 55, 'closed', 45, ?, 50)",
+        (p.account, pt(7, 0, 24).astimezone(ET).isoformat(), pt(9, 0, 24).astimezone(ET).isoformat()))
+    conn.commit()
+    board = tv.leaderboard(conn, [p, persona()], {"XYZ": 90.0}, NOW)
+    row = next(r for r in board["rows"] if r["id"] == "bear")
+    assert row["can_short"] and row["shorts_held"] == ["XYZ"]
+    assert row["value"] == pytest.approx(90_000 + 10_000 + 1_000)  # the short gained $10 a share
+    assert row["sides"]["short"] == {"trades": 1, "wins": 1, "win_rate": 1.0, "pnl": 50.0}
+    assert board["shorters"] == 1 and board["sides"]["short"]["trades"] == 1
+    group = next(g for g in board["groups"]["all"]["strategy"] if g["key"] == "short_trend")
+    assert group["label"] == "Short trend" and group["sides"]["short"]["pnl"] == 50.0

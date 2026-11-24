@@ -20,7 +20,7 @@ import { searchFor, setFiltered, state } from '../app.js';
 import { clearCharts, equityChart } from './charts.js';
 import { paneHtml, rowHtml, upDown } from './accounts.js';
 import { readFlag, readList, sorter, sortRows, writeFlag, writeList } from './tables.js';
-import { api, dayLabel, esc, keepScroll, money, pct } from './util.js';
+import { api, dayLabel, esc, keepScroll, money, pct, sideChip } from './util.js';
 
 const $ = id => document.getElementById(id);
 const MINUS = '−';
@@ -41,7 +41,7 @@ const NAMES = { pos: 'positions', ord: 'orders', trade: 'trades', not: 'rejected
 // The latest payloads, the fetch counters and what the user has chosen on this tab.
 const local = { board: null, error: null, detail: null, detailError: null, compare: null, seq: 0, dseq: 0, cseq: 0, open: new Set() };
 const ui = {
-  period: 'all', groupBy: 'none', strategies: new Set(), bands: new Set(), regimes: new Set(), holding: false, today: false, ticker: null,
+  period: 'all', groupBy: 'none', strategies: new Set(), bands: new Set(), regimes: new Set(), holding: false, today: false, shorts: false, ticker: null,
   checked: new Set(), comparing: false, collapsed: new Set(), item: null,
   pins: new Set(readList('traders.pins')), panels: !readFlag('traders.panels-hidden'),
 };
@@ -71,7 +71,7 @@ const periodLabel = () => (local.board?.periods ?? []).find(p => p.key === ui.pe
 // --- filters, order and groups ---------------------------------------------------------------------
 
 function active() {
-  return ui.strategies.size > 0 || ui.bands.size > 0 || ui.regimes.size > 0 || ui.holding || ui.today || ui.ticker != null;
+  return ui.strategies.size > 0 || ui.bands.size > 0 || ui.regimes.size > 0 || ui.holding || ui.today || ui.shorts || ui.ticker != null;
 }
 
 function visible(r, query) {
@@ -81,6 +81,7 @@ function visible(r, query) {
   if (ui.regimes.size && !ui.regimes.has(r.regime)) return false;
   if (ui.holding && !(r.holding > 0)) return false;
   if (ui.today && !(r.trades_today > 0)) return false;
+  if (ui.shorts && !r.can_short) return false;
   if (ui.ticker != null && !(r.held ?? []).includes(ui.ticker)) return false;
   return true;
 }
@@ -113,13 +114,18 @@ function member(m) {
     the leaderboard to its group. */
 function scoreboardHtml(groups, regimes) {
   if (!groups?.length) return '<div class="aempty">No traders yet.</div>';
-  const head = '<tr><th>Strategy</th><th>N</th><th>Avg</th><th>Median</th><th>In profit</th><th>Best</th><th>Worst</th></tr>';
+  const head = '<tr><th>Strategy</th><th>N</th><th>Avg</th><th>Median</th><th>In profit</th><th>Best</th><th>Worst</th>'
+    + '<th class="c-hide" title="closed long trades: count · win rate · P&amp;L">Longs</th>'
+    + '<th class="c-hide" title="closed short trades: count · win rate · P&amp;L">Shorts</th></tr>';
+  const side = x => (!x?.trades ? dash : `${esc(x.trades)} · ${esc(`${Math.round((x.win_rate ?? 0) * 100)}%`)} · `
+    + upDown(x.pnl, money(x.pnl)));
   const line = (g, attr, on) => `<tr class="${on ? 'on' : ''}" ${attr}="${esc(g.key)}" role="button" tabindex="0">`
     + `<th>${esc(g.label)}</th><td>${esc(g.count)}</td><td>${signed(g.avg)}</td><td>${signed(g.median)}</td>`
-    + `<td>${g.in_profit == null ? dash : esc(`${Math.round(g.in_profit * 100)}%`)}</td><td>${member(g.best)}</td><td>${member(g.worst)}</td></tr>`;
+    + `<td>${g.in_profit == null ? dash : esc(`${Math.round(g.in_profit * 100)}%`)}</td><td>${member(g.best)}</td><td>${member(g.worst)}</td>`
+    + `<td class="trside c-hide">${side(g.sides?.long)}</td><td class="trside c-hide">${side(g.sides?.short)}</td></tr>`;
   const rows = groups.map(g => line(g, 'data-strategy', ui.strategies.size === 1 && ui.strategies.has(g.key))).join('');
   const split = (regimes ?? []).map(g => line(g, 'data-regime', ui.regimes.size === 1 && ui.regimes.has(g.key))).join('');
-  const splitHead = split ? `<tr class="trsplit"><th colspan="7" title="${esc(REGIME_TITLE)}">Regime-aware or not</th></tr>` : '';
+  const splitHead = split ? `<tr class="trsplit"><th colspan="9" title="${esc(REGIME_TITLE)}">Regime-aware or not</th></tr>` : '';
   return `<table class="trscore"><thead>${head}</thead><tbody>${rows}${splitHead}${split}</tbody></table>`;
 }
 
@@ -145,6 +151,7 @@ function controlsHtml(board) {
   const bands = (board.risk_bands ?? []).map(b => chip('fband', b.key, `${b.label} ${b.range}`, ui.bands.has(b.key), 'risk per trade')).join('');
   const regimes = (board.regimes ?? []).map(g => chip('fregime', g.key, g.label, ui.regimes.has(g.key), REGIME_TITLE)).join('');
   const toggles = chip('ftoggle', 'holding', 'Holding positions now', ui.holding) + chip('ftoggle', 'today', 'Traded today', ui.today)
+    + chip('ftoggle', 'shorts', `Shorts${board.shorters ? ` (${board.shorters})` : ''}`, ui.shorts, 'only the traders that may sell short')
     + (ui.ticker ? chip('ftoggle', 'ticker', `Holding ${ui.ticker} ×`, true, 'clear the crowd filter') : '');
   return `<div class="trow"><div class="segs" role="group" aria-label="Period">${periods}</div>${groupBy}<span class="spacer"></span>${toggles}</div>`
     + `<div class="trow c-hide">${strategies}<span class="sep"></span>${bands}<span class="sep"></span>${regimes}</div>`;
@@ -172,7 +179,7 @@ function rowHtmlT(r) {
     + `<span class="c-pick c-hide"><input type="checkbox" data-check="${esc(r.id)}" aria-label="Compare ${esc(r.name)}"${checked ? ' checked' : ''}${full ? ' disabled' : ''}></span>`
     + `<button class="pin${pinned ? ' on' : ''}" type="button" data-pin="${esc(r.id)}" aria-pressed="${pinned}" aria-label="${pinned ? 'Unpin' : 'Pin'} ${esc(r.name)}">${pinned ? '★' : '☆'}</button>`
     + `<span class="num c-rank">${esc(r.rank?.[ui.period] ?? '')}</span><span class="num c-move">${move(r.rank_move)}</span>`
-    + `<span class="c-name" title="${esc(r.bio)}">${esc(r.name)}</span><span class="c-strategy" title="${esc(r.label)}">${esc(r.label)}</span>`
+    + `<span class="c-name" title="${esc(r.bio)}">${esc(r.name)}${r.shorts_held?.length ? ` ${sideChip('short')}` : ''}</span><span class="c-strategy" title="${esc(r.label)}">${esc(r.label)}</span>`
     + `<span class="num c-ret">${signed(r.ret?.[ui.period])}</span><span class="num c-today">${signed(r.ret?.today)}</span>`
     + `<span class="num c-vs">${signed(r.vs_qqq)}</span><span class="num c-win">${r.win_rate == null ? dash : esc(`${Math.round(r.win_rate * 100)}%`)}</span>`
     + `<span class="num c-dd">${r.max_drawdown == null ? dash : esc(pct(r.max_drawdown))}</span><span class="num c-sharpe">${ratio(r.sharpe)}</span>`
@@ -265,7 +272,8 @@ function detailHtml(d) {
     + tile('Sharpe-like', ratio(r.sharpe)) + tile('Profit factor', ratio(r.profit_factor))
     + tile('Win rate', r.win_rate == null ? dash : esc(`${Math.round(r.win_rate * 100)}%`)) + tile('Trades', esc(r.trades ?? 0));
   const regime = d.regime_aware ? `<span class="tag rgaware" title="${esc(REGIME_TITLE)}">Regime-aware</span>` : '';
-  return `<div class="head"><h2>${esc(d.name)}</h2><span class="tag">${esc(d.label)}</span>${regime}<div class="spacer"></div>`
+  const shorts = d.can_short ? '<span class="tag trshorts" title="Sells short too: cash-secured, 100% of each short held as a reserve">Can short</span>' : '';
+  return `<div class="head"><h2>${esc(d.name)}</h2><span class="tag">${esc(d.label)}</span>${regime}${shorts}<div class="spacer"></div>`
     + `<span class="sub">#${esc(r.rank?.all)} of ${esc(d.of)} ${move(r.rank_move)}</span></div>
     <div class="pbody scroll" id="tr-body">
       <p class="trbio">${esc(d.bio)}</p>

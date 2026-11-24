@@ -22,6 +22,8 @@ from tracker.personas import STRATEGIES, TECH, parse_persona, pct_words  # noqa:
 SEED = 20261120
 COUNT = 100
 REGIME_AWARE = 50  # how many personas size for the market and under the heat cap
+SHORT_TREND = 8   # personas turned into dedicated trend shorters (strategy "short_trend")
+CAN_SHORT = 25    # personas that may sell short, the short_trend ones included
 # How many personas trade each strategy alone; the rest mix two or three.
 ALONE = {"trend": 13, "best_top": 11, "dip": 11, "day": 11, "on_deck": 9, "value": 10, "resilience": 9,
          "leveraged_day": 8}
@@ -87,6 +89,7 @@ STRATEGY_ADJECTIVES = {
     "value": ["Thrifty", "Frugal", "Penny-wise", "Coupon"],
     "resilience": ["Sturdy", "Stubborn", "Tough", "Rock-steady"],
     "leveraged_day": ["Rocket", "Triple", "Juiced", "Nitro"],
+    "short_trend": ["Bearish", "Grim", "Gloomy", "Sour"],
 }
 FIRST_NAMES = {
     "A": ["Amy", "Arlo", "Ava", "Abe"], "B": ["Barb", "Bob", "Bea", "Benny", "Bruno"], "C": ["Carl", "Cora", "Cliff",
@@ -103,6 +106,7 @@ STRATEGY_PHRASES = {
     "trend": "the top {n} trend picks", "best_top": "the top {n} Best buys", "dip": "the top {n} dip buys",
     "day": "the top {n} day picks", "on_deck": "the first {n} on-deck breakouts", "value": "the {n} cheapest names",
     "resilience": "the {n} most resilient names", "leveraged_day": "leveraged day plans",
+    "short_trend": "the top {n} trend shorts",
 }
 UNIVERSE_PHRASES = {"all": "", "no_leveraged": " (no leveraged funds)", "tech": " in tech only",
                     "leveraged_only": " (leveraged funds only)"}
@@ -120,7 +124,8 @@ def bio(p: dict) -> str:
     """The persona's real rules in one plain-English line."""
     mix = p.get("mix") or [p["strategy"]]
     what = " + ".join(STRATEGY_PHRASES[s].format(n=p["top_n"]) for s in mix)
-    parts = [f"Buys {what}{UNIVERSE_PHRASES[p['universe']]}", f"risks {pct_words(p['risk_fraction'])}"]
+    verb = "Shorts" if mix == ["short_trend"] else "Buys"
+    parts = [f"{verb} {what}{UNIVERSE_PHRASES[p['universe']]}", f"risks {pct_words(p['risk_fraction'])}"]
     parts.append({0.5: "tight stops", 1.0: "the plan's stops", 1.5: "loose stops"}[p["stop_mult"]])
     target = p["target"]
     parts.append("the plan's targets" if target == "plan" else "no targets" if target == "none" else f"takes {target:g}R")
@@ -130,6 +135,8 @@ def bio(p: dict) -> str:
     parts.append("sits out Risk-off days" if p["sit_out_risk_off"] else "trades every day")
     if p.get("regime_aware"):
         parts.append("regime-aware")
+    if p.get("can_short") and mix != ["short_trend"]:
+        parts.append("also shorts")
     return ", ".join(parts) + "."
 
 
@@ -146,6 +153,7 @@ def _universe(rng: random.Random, strategies: list[str]) -> str:
 def generate() -> list[dict]:
     rng = random.Random(SEED)
     personas = [dict(p) for p in EXTREMES]
+    strategies = [s for s in STRATEGIES if s != "short_trend"]  # the long strategies the draw picks from
     used_names = {p["name"] for p in personas}
     used_rules = {_rules(parse_persona(p)) for p in personas}
     plan = [s for s, n in ALONE.items() for _ in range(n)]
@@ -156,7 +164,7 @@ def generate() -> list[dict]:
     for i, strategy in enumerate(plan):
         while True:
             if strategy == "mixed":
-                pool = [s for s in STRATEGIES if s != "leveraged_day"] + ["leveraged_day"]
+                pool = [s for s in strategies if s != "leveraged_day"] + ["leveraged_day"]
                 mix = rng.sample(pool, rng.choice([2, 2, 3]))
             else:
                 mix = [strategy]
@@ -177,7 +185,33 @@ def generate() -> list[dict]:
         used_names.add(name)
         personas.append(_with_identity(p, name.lower().replace(" ", "-"), name))
     assign_regime_aware(personas)
+    assign_shorts(personas)
     return personas
+
+
+def assign_shorts(personas: list[dict]) -> None:
+    """Turn SHORT_TREND generated single-strategy personas into dedicated trend shorters, then mark CAN_SHORT of
+    them in all (those included) able to sell short. A separate seeded draw after everything else, so every other
+    field stays as it was. A leveraged-only persona never shorts (leveraged funds aren't shorted), nor do the
+    hand-made extremes. Only the strategy and the bio change for the shorters; only the bio for the others."""
+    rng = random.Random(SEED + 1)
+    hand_made = {p["id"] for p in EXTREMES}
+    able = [p for p in personas if p["id"] not in hand_made and p["universe"] != "leveraged_only"]
+    # in pairs, one regime-aware and one not, from one strategy each: every strategy stays half regime-aware
+    groups = sorted({p["strategy"] for p in able} - {"mixed", "leveraged_day"})
+    shorters = []
+    for strategy in rng.sample(groups, SHORT_TREND // 2):
+        members = [p for p in able if p["strategy"] == strategy]
+        shorters += [rng.choice([p for p in members if p["regime_aware"] is aware]) for aware in (True, False)]
+    for p in shorters:
+        p["strategy"] = "short_trend"
+        p["can_short"] = True
+    rest = [p for p in able if p not in shorters]
+    for p in rng.sample(rest, CAN_SHORT - SHORT_TREND):
+        p["can_short"] = True
+    for p in personas:
+        if p.get("can_short"):
+            p["bio"] = bio(p)
 
 
 def assign_regime_aware(personas: list[dict], count: int = REGIME_AWARE) -> None:
@@ -247,7 +281,7 @@ def _toml_value(value) -> str:
 
 
 ORDER = ("id", "name", "bio", "strategy", "mix", "risk_fraction", "max_position_pct", "max_positions", "stop_mult",
-         "target", "max_hold_days", "sit_out_risk_off", "regime_aware", "universe", "top_n")
+         "target", "max_hold_days", "sit_out_risk_off", "regime_aware", "universe", "top_n", "can_short")
 
 
 def to_toml(personas: list[dict]) -> str:

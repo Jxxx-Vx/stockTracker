@@ -18,10 +18,18 @@ them into orders. This module reads and checks the file and says each persona's 
     regime_aware = true                 # optional, false when left out: see below
     universe = "all"                    # "all", "no_leveraged", "tech" or "leveraged_only"
     top_n = 3                           # 1 to 10: how far down a ranked list it buys
+    can_short = true                    # optional, false when left out: also sells short (see below)
 
 A regime-aware persona sizes like the Rules account (tracker.regime): its risk per trade × the mood's factor
 (Risk-on 1.0×, Mixed 0.6×, Risk-off 0.4×) × the ticker's volatility factor (High 0.7×, Extreme 0.4×), under the
 portfolio heat cap (HEAT_CAP). The others trade their risk as written, whatever the market.
+
+Shorts (cash-secured, no leverage, tracker.accounts): a persona with can_short also sells short the snapshot's
+trend shorts (short_picks), and the day shorts (day_short_picks) when it day trades; the "short_trend" strategy
+shorts the trend shorts only (it always can_short). Its stop and target modifiers are mirrored: the stop sits
+above the entry and an R target below it. Sitting out Risk-off days means no new buys; shorts are still allowed
+then. A regime-aware persona sizes its shorts by the short factors (SHORT_REGIME_FACTORS: none on Risk-on days).
+Leveraged and inverse funds are never shorted.
 
 A bad entry is skipped with a reason, and the rest still load; the page shows the reasons.
 """
@@ -35,7 +43,7 @@ from pathlib import Path
 from tracker.config import HEAT_CAP, REGIME_RISK_FACTORS, VOLATILITY_RISK_FACTORS, paths
 
 FILE = "personas.toml"
-STRATEGIES = ("trend", "best_top", "dip", "day", "on_deck", "value", "resilience", "leveraged_day")
+STRATEGIES = ("trend", "best_top", "dip", "day", "on_deck", "value", "resilience", "leveraged_day", "short_trend")
 MIXED = "mixed"
 STRATEGY_LABELS = {
     "trend": "Trend",
@@ -46,6 +54,8 @@ STRATEGY_LABELS = {
     "value": "Value",
     "resilience": "Resilience",
     "leveraged_day": "Leveraged day",
+    "short_trend": "Short trend",
+    "day_short": "Day short",  # not a strategy: the day shorts a can_short day trader adds
     MIXED: "Mixed",
 }
 UNIVERSES = ("all", "no_leveraged", "tech", "leveraged_only")
@@ -64,7 +74,7 @@ NAME_MAX = 40
 BIO_MAX = 240
 FIELDS = (
     "id", "name", "bio", "strategy", "mix", "risk_fraction", "max_position_pct", "max_positions", "stop_mult",
-    "target", "max_hold_days", "sit_out_risk_off", "universe", "top_n", "regime_aware",
+    "target", "max_hold_days", "sit_out_risk_off", "universe", "top_n", "regime_aware", "can_short",
 )
 
 
@@ -85,6 +95,7 @@ class Persona:
     universe: str
     top_n: int
     regime_aware: bool = False  # sizes for the market and under the heat cap (tracker.regime)
+    can_short: bool = False  # also sells short the trend shorts (and the day shorts when it day trades)
 
     @property
     def account(self) -> str:
@@ -102,6 +113,7 @@ class Persona:
         return (
             self.strategies, self.risk_fraction, self.max_position_pct, self.max_positions, self.stop_mult,
             self.target, self.max_hold_days, self.sit_out_risk_off, self.universe, self.top_n, self.regime_aware,
+            self.can_short,
         )
 
 
@@ -200,6 +212,13 @@ def parse_persona(raw) -> Persona:
         raise PersonaError(f"universe must be one of {', '.join(UNIVERSES)}")
     if "leveraged_day" in strategies and universe in ("no_leveraged", "tech"):
         raise PersonaError(f"leveraged_day can't trade anything in the {universe} universe")
+    can_short = raw.get("can_short", False)
+    if not isinstance(can_short, bool):
+        raise PersonaError("can_short must be true or false")
+    if "short_trend" in strategies:
+        if universe == "leveraged_only":
+            raise PersonaError("short_trend can't trade leveraged funds: they are never shorted")
+        can_short = True
     return Persona(
         id=ident,
         name=_text(raw, "name", NAME_MAX),
@@ -216,6 +235,7 @@ def parse_persona(raw) -> Persona:
         universe=universe,
         top_n=_whole(raw, "top_n", *TOP_N_RANGE),
         regime_aware=regime_aware,
+        can_short=can_short,
     )
 
 
@@ -275,6 +295,7 @@ _STRATEGY_WORDS = {
     "value": "the {n} cheapest names by the Best buys value score that have a discount ladder, in three tranches",
     "resilience": "the {n} most resilient names by the Best buys resilience score, when their trend plan is a go",
     "leveraged_day": "day plans for SQQQ, AGQ and UGL only",
+    "short_trend": "the top {n} trend shorts (Downtrend or Breaking-down names), sold short on the trend short plan",
 }
 _UNIVERSE_WORDS = {
     "all": "Any ticker on the watchlist.",
@@ -317,6 +338,16 @@ def rules_text(p: Persona) -> list[str]:
         hold += " Day trades are always sold before the close."
     lines.append(hold)
     lines.append("Sits out Risk-off days: no new buys." if p.sit_out_risk_off else "Keeps buying on Risk-off days.")
+    if p.can_short:
+        terms = (
+            "cash-secured (100% of each short's value held as a reserve, a borrow fee): the stop above the entry, "
+            "the target below. Shorts are allowed on Risk-off days; leveraged and inverse funds are never shorted."
+        )
+        if p.strategies == ("short_trend",):
+            lines.append(f"Its shorts are {terms}")
+        else:
+            day = " and the day shorts" if "day" in p.strategies else ""
+            lines.append(f"Sells short the top {p.top_n} trend shorts{day} too, {terms}")
     if p.regime_aware:
         mood, vol = REGIME_RISK_FACTORS, VOLATILITY_RISK_FACTORS
         lines.append(

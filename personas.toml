@@ -184,8 +184,8 @@ top_n = 8
 [[persona]]
 id = "twitchy-toby"
 name = "Twitchy Toby"
-bio = "Buys the top 2 day picks (no leveraged funds), risks 3%, the plan's stops, takes 1.5R, max 2 at 50% each, sells after 5 days, trades every day, regime-aware."
-strategy = "day"
+bio = "Shorts the top 2 trend shorts (no leveraged funds), risks 3%, the plan's stops, takes 1.5R, max 2 at 50% each, sells after 5 days, trades every day, regime-aware."
+strategy = "short_trend"
 risk_fraction = 0.03
 max_position_pct = 0.5
 max_positions = 2
@@ -196,6 +196,7 @@ sit_out_risk_off = false
 regime_aware = true
 universe = "no_leveraged"
 top_n = 2
+can_short = true
 
 [[persona]]
 id = "speedy-stu"
@@ -265,8 +266,8 @@ top_n = 7
 [[persona]]
 id = "diligent-dora"
 name = "Diligent Dora"
-bio = "Buys the top 2 day picks, risks 1.5%, loose stops, takes 3R, max 5 at 25% each, sells after 20 days, sits out Risk-off days."
-strategy = "day"
+bio = "Shorts the top 2 trend shorts, risks 1.5%, loose stops, takes 3R, max 5 at 25% each, sells after 20 days, sits out Risk-off days."
+strategy = "short_trend"
 risk_fraction = 0.015
 max_position_pct = 0.25
 max_positions = 5
@@ -277,6 +278,7 @@ sit_out_risk_off = true
 regime_aware = false
 universe = "all"
 top_n = 2
+can_short = true
 
 [[persona]]
 id = "reckless-rosa"
@@ -313,7 +315,7 @@ top_n = 8
 [[persona]]
 id = "fearless-finn"
 name = "Fearless Finn"
-bio = "Buys leveraged day plans + the top 6 dip buys, risks 7.5%, loose stops, takes 3R, max 3 at 20% each, sells after 10 days, trades every day."
+bio = "Buys leveraged day plans + the top 6 dip buys, risks 7.5%, loose stops, takes 3R, max 3 at 20% each, sells after 10 days, trades every day, also shorts."
 strategy = "mixed"
 mix = ["leveraged_day", "dip"]
 risk_fraction = 0.075
@@ -326,11 +328,12 @@ sit_out_risk_off = false
 regime_aware = false
 universe = "all"
 top_n = 6
+can_short = true
 
 [[persona]]
 id = "reckless-rex"
 name = "Reckless Rex"
-bio = "Buys the 1 cheapest names + the 1 most resilient names + leveraged day plans, risks 12%, loose stops, takes 3R, max 6 at 25% each, sells after 20 days, trades every day, regime-aware."
+bio = "Buys the 1 cheapest names + the 1 most resilient names + leveraged day plans, risks 12%, loose stops, takes 3R, max 6 at 25% each, sells after 20 days, trades every day, regime-aware, also shorts."
 strategy = "mixed"
 mix = ["value", "resilience", "leveraged_day"]
 risk_fraction = 0.12
@@ -343,11 +346,12 @@ sit_out_risk_off = false
 regime_aware = true
 universe = "all"
 top_n = 1
+can_short = true
 
 [[persona]]
 id = "lurking-lenny"
 name = "Lurking Lenny"
-bio = "Buys the first 7 on-deck breakouts, risks 9%, tight stops, no targets, max 4 at 75% each, sells after 20 days, trades every day."
+bio = "Buys the first 7 on-deck breakouts, risks 9%, tight stops, no targets, max 4 at 75% each, sells after 20 days, trades every day, also shorts."
 strategy = "on_deck"
 risk_fraction = 0.09
 max_position_pct = 0.75
@@ -359,6 +363,7 @@ sit_out_risk_off = false
 regime_aware = false
 universe = "all"
 top_n = 7
+can_short = true
 
 [[persona]]
 id = "coupon-carl"
@@ -395,8 +400,8 @@ top_n = 1
 [[persona]]
 id = "bottom-fishing-benny"
 name = "Bottom-fishing Benny"
-bio = "Buys the top 2 dip buys (no leveraged funds), risks 9%, the plan's stops, takes 1R, max 2 at 10% each, sells after 5 days, sits out Risk-off days."
-strategy = "dip"
+bio = "Shorts the top 2 trend shorts (no leveraged funds), risks 9%, the plan's stops, takes 1R, max 2 at 10% each, sells after 5 days, sits out Risk-off days."
+strategy = "short_trend"
 risk_fraction = 0.09
 max_position_pct = 0.1
 max_positions = 2
@@ -407,11 +412,12 @@ sit_out_risk_off = true
 regime_aware = false
 universe = "no_leveraged"
 top_n = 2
+can_short = true
 
 [[persona]]
 id = "bold-barb"
 name = "Bold Barb"
-bio = "Buys the 4 cheapest names in tech only, risks 5%, the plan's stops, the plan's targets, max 6 at 100% each, sits out Risk-off days, regime-aware."
+bio = "Buys the 4 cheapest names in tech only, risks 5%, the plan's stops, the plan's targets, max 6 at 100% each, sits out Risk-off days, regime-aware, also shorts."
 strategy = "value"
 risk_fraction = 0.05
 max_position_pct = 1.0
@@ -423,6 +429,7 @@ sit_out_risk_off = true
 regime_aware = true
 universe = "tech"
 top_n = 4
+can_short = true
 
 [[persona]]
 id = "daredevil-dave"
@@ -493,7 +500,7 @@ top_n = 7
 [[persona]]
 id = "methodical-mia"
 name = "Methodical Mia"
-bio = "Buys the top 6 trend picks (no leveraged funds), risks 3%, tight stops, takes 2R, max 8 at 20% each, sits out Risk-off days, regime-aware."
+bio = "Buys the top 6 trend picks (no leveraged funds), risks 3%, tight stops, takes 2R, max 8 at 20% each, sits out Risk-off days, regime-aware, also shorts."
 strategy = "trend"
 risk_fraction = 0.03
 max_position_pct = 0.2
@@ -505,6 +512,7 @@ sit_out_risk_off = true
 regime_aware = true
 universe = "no_leveraged"
 top_n = 6
+can_short = true
 
 [[persona]]
 id = "brash-bob"
@@ -525,7 +533,7 @@ top_n = 3
 [[persona]]
 id = "daring-dex"
 name = "Daring Dex"
-bio = "Buys the 1 most resilient names, risks 10%, tight stops, takes 3R, max 5 at 100% each, sits out Risk-off days."
+bio = "Buys the 1 most resilient names, risks 10%, tight stops, takes 3R, max 5 at 100% each, sits out Risk-off days, also shorts."
 strategy = "resilience"
 risk_fraction = 0.1
 max_position_pct = 1.0
@@ -537,6 +545,7 @@ sit_out_risk_off = true
 regime_aware = false
 universe = "all"
 top_n = 1
+can_short = true
 
 [[persona]]
 id = "tidy-tess"
@@ -573,8 +582,8 @@ top_n = 7
 [[persona]]
 id = "quiet-quinn"
 name = "Quiet Quinn"
-bio = "Buys the 1 most resilient names in tech only, risks 0.5%, loose stops, the plan's targets, max 1 at 75% each, sells after 5 days, trades every day."
-strategy = "resilience"
+bio = "Shorts the top 1 trend shorts in tech only, risks 0.5%, loose stops, the plan's targets, max 1 at 75% each, sells after 5 days, trades every day."
+strategy = "short_trend"
 risk_fraction = 0.005
 max_position_pct = 0.75
 max_positions = 1
@@ -585,6 +594,7 @@ sit_out_risk_off = false
 regime_aware = false
 universe = "tech"
 top_n = 1
+can_short = true
 
 [[persona]]
 id = "curious-carl"
@@ -653,8 +663,8 @@ top_n = 6
 [[persona]]
 id = "sharp-sid"
 name = "Sharp Sid"
-bio = "Buys the 2 cheapest names, risks 1%, tight stops, no targets, max 8 at 50% each, sells after 10 days, sits out Risk-off days."
-strategy = "value"
+bio = "Shorts the top 2 trend shorts, risks 1%, tight stops, no targets, max 8 at 50% each, sells after 10 days, sits out Risk-off days."
+strategy = "short_trend"
 risk_fraction = 0.01
 max_position_pct = 0.5
 max_positions = 8
@@ -665,6 +675,7 @@ sit_out_risk_off = true
 regime_aware = false
 universe = "all"
 top_n = 2
+can_short = true
 
 [[persona]]
 id = "nitro-nina"
@@ -685,7 +696,7 @@ top_n = 5
 [[persona]]
 id = "rock-steady-rex"
 name = "Rock-steady Rex"
-bio = "Buys the 6 most resilient names, risks 6%, loose stops, takes 3R, max 8 at 25% each, sells after 20 days, sits out Risk-off days."
+bio = "Buys the 6 most resilient names, risks 6%, loose stops, takes 3R, max 8 at 25% each, sells after 20 days, sits out Risk-off days, also shorts."
 strategy = "resilience"
 risk_fraction = 0.06
 max_position_pct = 0.25
@@ -697,12 +708,13 @@ sit_out_risk_off = true
 regime_aware = false
 universe = "all"
 top_n = 6
+can_short = true
 
 [[persona]]
 id = "jumpy-jeb"
 name = "Jumpy Jeb"
-bio = "Buys the top 7 dip buys, risks 7.5%, loose stops, takes 3R, max 5 at 15% each, sells after 20 days, sits out Risk-off days, regime-aware."
-strategy = "dip"
+bio = "Shorts the top 7 trend shorts, risks 7.5%, loose stops, takes 3R, max 5 at 15% each, sells after 20 days, sits out Risk-off days, regime-aware."
+strategy = "short_trend"
 risk_fraction = 0.075
 max_position_pct = 0.15
 max_positions = 5
@@ -713,6 +725,7 @@ sit_out_risk_off = true
 regime_aware = true
 universe = "all"
 top_n = 7
+can_short = true
 
 [[persona]]
 id = "humble-hugo"
@@ -734,7 +747,7 @@ top_n = 1
 [[persona]]
 id = "focused-finn"
 name = "Focused Finn"
-bio = "Buys the top 3 dip buys, risks 1.25%, loose stops, takes 1R, max 4 at 33% each, sells after 5 days, sits out Risk-off days."
+bio = "Buys the top 3 dip buys, risks 1.25%, loose stops, takes 1R, max 4 at 33% each, sells after 5 days, sits out Risk-off days, also shorts."
 strategy = "dip"
 risk_fraction = 0.0125
 max_position_pct = 0.33
@@ -746,6 +759,7 @@ sit_out_risk_off = true
 regime_aware = false
 universe = "all"
 top_n = 3
+can_short = true
 
 [[persona]]
 id = "wary-wes"
@@ -814,8 +828,8 @@ top_n = 1
 [[persona]]
 id = "loud-lenny"
 name = "Loud Lenny"
-bio = "Buys the 1 cheapest names (no leveraged funds), risks 6%, tight stops, takes 1.5R, max 2 at 75% each, sits out Risk-off days, regime-aware."
-strategy = "value"
+bio = "Shorts the top 1 trend shorts (no leveraged funds), risks 6%, tight stops, takes 1.5R, max 2 at 75% each, sits out Risk-off days, regime-aware."
+strategy = "short_trend"
 risk_fraction = 0.06
 max_position_pct = 0.75
 max_positions = 2
@@ -826,6 +840,7 @@ sit_out_risk_off = true
 regime_aware = true
 universe = "no_leveraged"
 top_n = 1
+can_short = true
 
 [[persona]]
 id = "feisty-fay"
@@ -910,7 +925,7 @@ top_n = 7
 [[persona]]
 id = "studious-sam"
 name = "Studious Sam"
-bio = "Buys the first 1 on-deck breakouts, risks 1%, the plan's stops, no targets, max 2 at 40% each, sits out Risk-off days, regime-aware."
+bio = "Buys the first 1 on-deck breakouts, risks 1%, the plan's stops, no targets, max 2 at 40% each, sits out Risk-off days, regime-aware, also shorts."
 strategy = "on_deck"
 risk_fraction = 0.01
 max_position_pct = 0.4
@@ -922,6 +937,7 @@ sit_out_risk_off = true
 regime_aware = true
 universe = "all"
 top_n = 1
+can_short = true
 
 [[persona]]
 id = "spirited-suki"
@@ -958,7 +974,7 @@ top_n = 5
 [[persona]]
 id = "manic-mabel"
 name = "Manic Mabel"
-bio = "Buys leveraged day plans, risks 15%, loose stops, the plan's targets, max 9 at 50% each, sits out Risk-off days."
+bio = "Buys leveraged day plans, risks 15%, loose stops, the plan's targets, max 9 at 50% each, sits out Risk-off days, also shorts."
 strategy = "leveraged_day"
 risk_fraction = 0.15
 max_position_pct = 0.5
@@ -970,12 +986,13 @@ sit_out_risk_off = true
 regime_aware = false
 universe = "all"
 top_n = 7
+can_short = true
 
 [[persona]]
 id = "sharp-suki"
 name = "Sharp Suki"
-bio = "Buys the 3 most resilient names, risks 1%, loose stops, no targets, max 8 at 20% each, sits out Risk-off days, regime-aware."
-strategy = "resilience"
+bio = "Shorts the top 3 trend shorts, risks 1%, loose stops, no targets, max 8 at 20% each, sits out Risk-off days, regime-aware."
+strategy = "short_trend"
 risk_fraction = 0.01
 max_position_pct = 0.2
 max_positions = 8
@@ -986,6 +1003,7 @@ sit_out_risk_off = true
 regime_aware = true
 universe = "all"
 top_n = 3
+can_short = true
 
 [[persona]]
 id = "dapper-dave"
@@ -1006,7 +1024,7 @@ top_n = 8
 [[persona]]
 id = "groovy-gus"
 name = "Groovy Gus"
-bio = "Buys the top 5 Best buys, risks 4%, tight stops, no targets, max 4 at 20% each, sells after 5 days, trades every day."
+bio = "Buys the top 5 Best buys, risks 4%, tight stops, no targets, max 4 at 20% each, sells after 5 days, trades every day, also shorts."
 strategy = "best_top"
 risk_fraction = 0.04
 max_position_pct = 0.2
@@ -1018,6 +1036,7 @@ sit_out_risk_off = false
 regime_aware = false
 universe = "all"
 top_n = 5
+can_short = true
 
 [[persona]]
 id = "groovy-gabe"
@@ -1072,7 +1091,7 @@ top_n = 3
 [[persona]]
 id = "tidy-trix"
 name = "Tidy Trix"
-bio = "Buys the top 3 trend picks, risks 0.5%, loose stops, takes 1R, max 10 at 33% each, sells after 10 days, trades every day."
+bio = "Buys the top 3 trend picks, risks 0.5%, loose stops, takes 1R, max 10 at 33% each, sells after 10 days, trades every day, also shorts."
 strategy = "trend"
 risk_fraction = 0.005
 max_position_pct = 0.33
@@ -1084,6 +1103,7 @@ sit_out_risk_off = false
 regime_aware = false
 universe = "all"
 top_n = 3
+can_short = true
 
 [[persona]]
 id = "fierce-finn"
@@ -1104,7 +1124,7 @@ top_n = 4
 [[persona]]
 id = "vigilant-vince"
 name = "Vigilant Vince"
-bio = "Buys the top 2 Best buys in tech only, risks 2%, loose stops, takes 3R, max 6 at 15% each, sells after 20 days, trades every day."
+bio = "Buys the top 2 Best buys in tech only, risks 2%, loose stops, takes 3R, max 6 at 15% each, sells after 20 days, trades every day, also shorts."
 strategy = "best_top"
 risk_fraction = 0.02
 max_position_pct = 0.15
@@ -1116,6 +1136,7 @@ sit_out_risk_off = false
 regime_aware = false
 universe = "tech"
 top_n = 2
+can_short = true
 
 [[persona]]
 id = "spirited-sally"
@@ -1232,7 +1253,7 @@ top_n = 7
 [[persona]]
 id = "trendy-ted"
 name = "Trendy Ted"
-bio = "Buys the top 1 trend picks, risks 0.75%, tight stops, the plan's targets, max 2 at 15% each, sells after 20 days, trades every day."
+bio = "Buys the top 1 trend picks, risks 0.75%, tight stops, the plan's targets, max 2 at 15% each, sells after 20 days, trades every day, also shorts."
 strategy = "trend"
 risk_fraction = 0.0075
 max_position_pct = 0.15
@@ -1244,6 +1265,7 @@ sit_out_risk_off = false
 regime_aware = false
 universe = "all"
 top_n = 1
+can_short = true
 
 [[persona]]
 id = "jumpy-jack"
@@ -1491,7 +1513,7 @@ top_n = 3
 [[persona]]
 id = "waiting-wendy"
 name = "Waiting Wendy"
-bio = "Buys the first 2 on-deck breakouts, risks 2%, the plan's stops, takes 1R, max 4 at 75% each, sells after 10 days, sits out Risk-off days."
+bio = "Buys the first 2 on-deck breakouts, risks 2%, the plan's stops, takes 1R, max 4 at 75% each, sells after 10 days, sits out Risk-off days, also shorts."
 strategy = "on_deck"
 risk_fraction = 0.02
 max_position_pct = 0.75
@@ -1503,6 +1525,7 @@ sit_out_risk_off = true
 regime_aware = false
 universe = "all"
 top_n = 2
+can_short = true
 
 [[persona]]
 id = "brash-bruno"
@@ -1523,7 +1546,7 @@ top_n = 7
 [[persona]]
 id = "humble-hank"
 name = "Humble Hank"
-bio = "Buys the top 2 dip buys (no leveraged funds), risks 0.75%, the plan's stops, takes 2R, max 2 at 40% each, sells after 20 days, sits out Risk-off days, regime-aware."
+bio = "Buys the top 2 dip buys (no leveraged funds), risks 0.75%, the plan's stops, takes 2R, max 2 at 40% each, sells after 20 days, sits out Risk-off days, regime-aware, also shorts."
 strategy = "dip"
 risk_fraction = 0.0075
 max_position_pct = 0.4
@@ -1535,6 +1558,7 @@ sit_out_risk_off = true
 regime_aware = true
 universe = "no_leveraged"
 top_n = 2
+can_short = true
 
 [[persona]]
 id = "hotshot-hank"
@@ -1603,7 +1627,7 @@ top_n = 3
 [[persona]]
 id = "frantic-finn"
 name = "Frantic Finn"
-bio = "Buys the 3 cheapest names in tech only, risks 15%, the plan's stops, no targets, max 3 at 20% each, sells after 10 days, trades every day, regime-aware."
+bio = "Buys the 3 cheapest names in tech only, risks 15%, the plan's stops, no targets, max 3 at 20% each, sells after 10 days, trades every day, regime-aware, also shorts."
 strategy = "value"
 risk_fraction = 0.15
 max_position_pct = 0.2
@@ -1615,3 +1639,4 @@ sit_out_risk_off = false
 regime_aware = true
 universe = "tech"
 top_n = 3
+can_short = true

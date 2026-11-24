@@ -510,7 +510,10 @@ def busy_meta():
     m["day"] = [{"symbol": s, "status": "ranked", "price": 100.2, "atr": 2.0, "score": 70.0, "passes_gate": True}
                 for s in symbols]
     m["dip_picks"], m["dip_plans"], m["dip"] = ["DIPX"], {"DIPX": DIP_PLAN}, [DIP_ROW]
-    return m, [*symbols, "AAA", "BBB", "CCC", "DIPX"]
+    m["mood"] = {"mood": "Mixed", "line": "Market: Mixed"}  # shorts trade on Mixed days too
+    m["short_picks"] = ["S0", "S1", "S2"]
+    m["short_plans"] = {s: short_plan(s) for s in m["short_picks"]}
+    return m, [*symbols, "AAA", "BBB", "CCC", "DIPX", "S0", "S1", "S2"]
 
 
 def test_a_cycle_for_the_100_personas_stays_fast(conn):
@@ -587,3 +590,99 @@ def test_a_regime_aware_persona_skips_a_buy_with_no_room_under_the_heat_cap(conn
     assert order["status"] == "rejected" and order["status_reason"].startswith("portfolio heat ")
     traders.run(conn, pt(7, 5), day_cycle_meta(), view({"XYZ": flat(pt(7, 5), 100.5)}), [aware])
     assert len(account_orders(conn, aware.account)) == 1  # not tried again this session
+
+
+# --- Shorts ------------------------------------------------------------------------------------------------------
+
+
+def short_plan(symbol, *, entry=100.0, stop=104.0, target=92.0, kind="short_break", order="trigger"):
+    return {"symbol": symbol, "style": "trend", "kind": kind, "status": "ok", "order": order, "entry": entry,
+            "stop": stop, "target": target, "side": "short", "headline": f"Short below ${entry:.2f}",
+            "rule": "trend short rule", "inputs": {}}
+
+
+def short_meta(mood="Risk-off", symbols=("SHRT",)):
+    m = meta(mood=mood)
+    m["short_picks"] = list(symbols)
+    m["short_plans"] = {s: short_plan(s) for s in symbols}
+    return m
+
+
+def test_can_short_is_optional_and_part_of_the_rules():
+    assert persona().can_short is False and persona(can_short=True).can_short is True
+    assert persona().rules_key() != persona(can_short=True).rules_key()
+    with pytest.raises(PersonaError, match="can_short"):
+        persona(can_short="yes")
+    assert persona(strategy="short_trend").can_short is True  # a dedicated shorter always may short
+    with pytest.raises(PersonaError, match="short_trend"):
+        persona(strategy="short_trend", universe="leveraged_only")
+    assert any("Sells short" in line for line in rules_text(persona(can_short=True)))
+
+
+def test_short_levels_mirror_the_modifiers():
+    plan = short_plan("X")
+    lv = traders.levels(persona(stop_mult=0.5), plan)
+    assert lv.stop == 102.0 and lv.target == 92.0
+    lv = traders.levels(persona(stop_mult=1.5, target=2.0), plan)
+    assert lv.stop == 106.0 and lv.target == 88.0  # 2R below: 100 − 2 × 6
+
+
+def test_short_trend_sells_short_the_trend_shorts(conn):
+    p = persona(id="bear", name="Bear Bo", strategy="short_trend")
+    traders.run(conn, pt(7, 0), short_meta(), view({"SHRT": flat(pt(7, 0), 101.0)}), [p])
+    [order] = account_orders(conn, p.account)
+    assert (order["side"], order["type"], order["price"], order["stop"], order["target"]) == (
+        "short", "trigger", 100.0, 104.0, 92.0)
+    assert any("Sell short, cash-secured" in line for line in _lines(order, 1))
+    traders.run(conn, pt(7, 5), short_meta(), view({"SHRT": flat(pt(7, 5), 99.5)}), [p])
+    [position] = open_positions(conn, p.account)
+    assert position["side"] == "short"
+
+
+def test_a_can_short_persona_shorts_alongside_its_strategy_and_a_plain_one_does_not(conn):
+    shorter, plain = persona(can_short=True), persona(id="long-lou", name="Long Lou")
+    m = short_meta() | {"day_picks": ["XYZ"], "day_plans": {"XYZ": day_plan("XYZ")}}
+    m["day"] = [{"symbol": "XYZ", "status": "ranked", "price": 100.2, "atr": 2.0, "score": 70.0, "passes_gate": True}]
+    traders.run(conn, pt(7, 0), m, view({"XYZ": flat(pt(7, 0), 100.5)}), [shorter, plain])
+    assert {(o["symbol"], o["side"]) for o in account_orders(conn, shorter.account)} == {("XYZ", "buy"), ("SHRT", "short")}
+    assert {o["side"] for o in account_orders(conn, plain.account)} == {"buy"}
+
+
+def test_a_day_trader_that_can_short_takes_the_day_shorts(conn):
+    p = persona(can_short=True)
+    m = meta(mood="Mixed")
+    m["day_short_picks"] = ["DS"]
+    m["day_short_plans"] = {"DS": short_plan("DS") | {"style": "day", "stale": False}}
+    traders.run(conn, pt(7, 0), m, view({"DS": flat(pt(7, 0), 100.5)}), [p])
+    [order] = account_orders(conn, p.account)
+    assert (order["side"], order["style"]) == ("short", "day")
+
+
+def test_sitting_out_risk_off_still_shorts(conn):
+    p = persona(can_short=True, sit_out_risk_off=True)
+    traders.run(conn, pt(7, 0), short_meta("Risk-off") | {"day_picks": ["XYZ"], "day_plans": {"XYZ": day_plan("XYZ")}},
+                view({"XYZ": flat(pt(7, 0), 100.5)}), [p])
+    assert [o["side"] for o in account_orders(conn, p.account)] == ["short"]
+
+
+def test_a_regime_aware_shorter_sizes_by_the_short_factors_and_skips_risk_on(conn):
+    p = persona(strategy="short_trend", regime_aware=True, risk_fraction=0.02)
+    traders.run(conn, pt(7, 0), short_meta("Risk-on"), view({"SHRT": flat(pt(7, 0), 101.0)}), [p])
+    assert account_orders(conn, p.account) == []
+    traders.run(conn, pt(7, 5), short_meta("Mixed"), view({"SHRT": flat(pt(7, 5), 101.0)}), [p])
+    [order] = account_orders(conn, p.account)
+    assert order["risk_fraction"] == pytest.approx(0.012) and order["heat_cap"] == 0.30
+    assert "short risk 0.6×" in _lines(order, 1)[-1]
+
+
+def test_shorts_never_take_a_leveraged_fund_or_a_name_held_long(conn):
+    p = persona(strategy="short_trend")
+    traders.run(conn, pt(7, 0), short_meta(symbols=("SQQQ", "SHRT")), view({"SHRT": flat(pt(7, 0), 101.0)}), [p])
+    assert [o["symbol"] for o in account_orders(conn, p.account)] == ["SHRT"]
+
+
+def test_the_generator_marks_25_shorters_8_of_them_short_trend():
+    personas, _ = load_personas(ROOT / "personas.toml")
+    assert sum(p.can_short for p in personas) == 25
+    assert sum(p.strategy == "short_trend" for p in personas) == 8
+    assert all(p.universe != "leveraged_only" for p in personas if p.can_short)

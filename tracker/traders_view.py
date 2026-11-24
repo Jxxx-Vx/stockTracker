@@ -215,7 +215,36 @@ def trader_row(p: Persona, data: dict, prices: dict, session: date) -> dict:
     best = max(closed, key=lambda t: t["pnl"] or 0.0, default=None)
     row["best_trade"] = ({"symbol": best["symbol"], "pnl": best["pnl"]}
                          if best is not None and (best["pnl"] or 0) > 0 else None)
+    row["can_short"] = p.can_short
+    row["shorts_held"] = sorted({r["symbol"] for r in held if _side(r) == "short"})
+    row["sides"] = side_split(closed)
     return row
+
+
+def _side(row) -> str:
+    return row["side"] if "side" in row.keys() and row["side"] == "short" else "long"
+
+
+def side_split(closed: list) -> dict:
+    """Closed trades split long and short: each side's trades, wins, win rate and summed P&L."""
+    out = {}
+    for side in ("long", "short"):
+        pnls = [t["pnl"] or 0.0 for t in closed if _side(t) == side]
+        wins = sum(x > 0 for x in pnls)
+        out[side] = {"trades": len(pnls), "wins": wins, "win_rate": wins / len(pnls) if pnls else None,
+                     "pnl": sum(pnls)}
+    return out
+
+
+def _sum_sides(rows: list[dict]) -> dict:
+    """A group's long and short trades together: trades, win rate and summed P&L per side."""
+    out = {}
+    for side in ("long", "short"):
+        trades = sum(r["sides"][side]["trades"] for r in rows)
+        wins = sum(r["sides"][side]["wins"] for r in rows)
+        out[side] = {"trades": trades, "win_rate": wins / trades if trades else None,
+                     "pnl": sum(r["sides"][side]["pnl"] for r in rows)}
+    return out
 
 
 # --- Ranks, groups, highlights and the crowd -------------------------------------------------------
@@ -284,7 +313,7 @@ def groups(rows: list[dict], by: str, period: str) -> list[dict]:
     members = defaultdict(list)
     for r in rows:
         members[_group_key(r, by)].append(r)
-    return [{"key": key, "label": label} | summarize(members[key], period)
+    return [{"key": key, "label": label} | summarize(members[key], period) | {"sides": _sum_sides(members[key])}
             for key, label in labels.items() if members.get(key)]
 
 
@@ -345,6 +374,8 @@ def leaderboard(conn: Connection | None, personas: list[Persona], prices: dict, 
         "universes": [{"key": k, "label": v} for k, v in UNIVERSE_LABELS.items()],
         "regimes": [{"key": k, "label": v} for k, v in REGIME_LABELS.items()],
         "started": any(r["started"] for r in rows),
+        "shorters": sum(r["can_short"] for r in rows),
+        "sides": _sum_sides(rows),  # every trader's trades split long and short
     }
 
 
@@ -395,6 +426,7 @@ def detail(conn: Connection | None, persona: Persona, board: dict, prices: dict,
         "bio": persona.bio,
         "label": persona.label,
         "regime_aware": persona.regime_aware,
+        "can_short": persona.can_short,
         "rules": rules_text(persona),
         "row": row,
         "equity": series(conn, {persona.account: "trader"}) if row["started"] else [],

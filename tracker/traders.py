@@ -21,6 +21,13 @@ from the plan, none, or a multiple of the risk, its risk fraction, position cap 
 universe, and no new buys on Risk-off days when it sits them out. Each order's decision log names the persona and
 the rule that picked the ticker.
 
+A persona with can_short (25 of them, the 8 "short_trend" ones included) also sells short: the trend shorts
+(short_picks) and, when it day trades, the day shorts (day_short_picks), cash-secured through the same engine.
+Its stop and target modifiers are mirrored (the stop above the entry, an R target below it). Sitting out Risk-off
+days stops new buys only: shorts are allowed then. A regime-aware persona scales a short by SHORT_REGIME_FACTORS
+(none on Risk-on days) and the volatility factor, under the heat cap. A name is never held on both sides, and
+shorts count against the maximum positions. Leveraged and inverse funds are never shorted.
+
 A regime-aware persona (half of them) also sizes like the Rules account (tracker.regime): its risk × the mood's
 factor × the ticker's volatility factor, said in its decision log, with every buy under the portfolio heat cap. A
 buy that would barely fit under the cap is recorded as rejected, with the reason, instead of placed. The others
@@ -35,6 +42,7 @@ from sqlite3 import Connection, Row
 
 from tracker import regime, rules_account
 from tracker.accounts import (
+    ENTRY_SIDES,
     PERSONA_PREFIX,
     batch,
     equity_of,
@@ -58,6 +66,8 @@ from tracker.config import (
     HEAT_CAP,
     MARKET_BENCHMARK,
     RULES_DAY_ORDERS_FROM_ET,
+    SHORT_REGIME_FACTORS,
+    VOLATILITY_RISK_FACTORS,
 )
 from tracker.market import ET, is_trading_day, last_regular_bar_start, regular_close
 from tracker.personas import LEVERAGED_DAY, STRATEGY_LABELS, TECH, Persona, load_personas, pct_words
@@ -102,7 +112,9 @@ def _ok(raw, *, fresh: bool = False) -> bool:
     if fresh and raw.get("stale"):
         return False
     entry, stop = raw.get("entry"), raw.get("stop")
-    return rules_account._positive(entry) is not None and rules_account._positive(stop) is not None and stop < entry
+    if rules_account._positive(entry) is None or rules_account._positive(stop) is None:
+        return False
+    return stop > entry if raw.get("side") == "short" else stop < entry
 
 
 def _component(row: dict, key: str) -> float | None:
@@ -172,6 +184,10 @@ def pick(meta: dict, strategy: str, n: int) -> list[Candidate]:
         return _discounts(meta, n)
     if strategy == "resilience":
         return _ranked(meta, n, lambda row: _component(row, "resilience"), "resilience score")
+    if strategy == "short_trend":
+        return _listed(meta, "short_picks", "short_plans", n, "trend short")
+    if strategy == "day_short":
+        return _listed(meta, "day_short_picks", "day_short_plans", n, "day short", fresh=True)
     if strategy == "leveraged_day":
         plans = meta.get("day_plans") or {}
         picked = [s for s in LEVERAGED_DAY if _ok(plans.get(s), fresh=True)][:n]
@@ -207,7 +223,10 @@ class Levels:
 
 
 def levels(persona: Persona, plan: dict) -> Levels | None:
-    """The persona's stop and target on a plan; None when the stop would not be a price below the entry."""
+    """The persona's stop and target on a plan; None when the stop would not be a price below the entry (above it
+    for a short, whose R target sits below the entry)."""
+    if plan.get("side") == "short":
+        return _short_levels(persona, plan)
     entry, plan_stop = float(plan["entry"]), float(plan["stop"])
     distance = entry - plan_stop
     stop = round(entry - persona.stop_mult * distance, 2)
@@ -230,6 +249,49 @@ def levels(persona: Persona, plan: dict) -> Levels | None:
         target = round(entry + persona.target * (entry - stop), 2)
         target_line = f"the entry + {persona.target:g}R = {money(entry)} + {persona.target:g} × {money(entry - stop)}"
     return Levels(entry, stop, target, stop_line, target_line)
+
+
+def _short_levels(persona: Persona, plan: dict) -> Levels | None:
+    """The mirror for a short: the stop stop_mult × the plan's distance above the entry, an R target below it."""
+    entry, plan_stop = float(plan["entry"]), float(plan["stop"])
+    distance = plan_stop - entry
+    stop = round(entry + persona.stop_mult * distance, 2)
+    if not stop > entry > 0:
+        return None
+    if persona.stop_mult == 1:
+        stop_line = f"the plan's stop {money(plan_stop)}"
+    else:
+        stop_line = (
+            f"the entry {money(entry)} + {persona.stop_mult:g} × the plan's stop distance {money(distance)} "
+            f"(plan stop {money(plan_stop)})"
+        )
+    plan_target = rules_account._positive(plan.get("target"))
+    if persona.target == "plan":
+        target = plan_target
+        target_line = "the plan's cover target" if target is not None else ""
+    elif persona.target == "none":
+        target, target_line = None, ""
+    else:
+        target = round(entry - persona.target * (stop - entry), 2)
+        if target <= 0:
+            return None
+        target_line = f"the entry − {persona.target:g}R = {money(entry)} − {persona.target:g} × {money(stop - entry)}"
+    return Levels(entry, stop, target, stop_line, target_line)
+
+
+def _short_scale(meta: dict, symbol: str, base: float) -> tuple[float, str]:
+    """A regime-aware persona's short risk: `base` × the mood's short factor × the volatility factor, with its line."""
+    from tracker.regime import mood_of, volatility_words
+
+    mood = mood_of(meta)
+    by_mood = SHORT_REGIME_FACTORS.get(mood, 0.0)
+    vol = (meta.get("volatility") or {}).get(symbol)
+    vol = vol if isinstance(vol, dict) and vol.get("label") in VOLATILITY_RISK_FACTORS else None
+    by_vol = VOLATILITY_RISK_FACTORS[vol["label"]] if vol else 1.0
+    fraction = round(base * by_mood * by_vol, 6)
+    line = (f"{mood} market: short risk {by_mood:.1f}× · {volatility_words(vol)}: risk {by_vol:.1f}× → "
+            f"{pct_words(fraction)} risk per trade")
+    return fraction, line
 
 
 def _modifiers_line(p: Persona, lv: Levels, plan: dict) -> str:
@@ -263,6 +325,7 @@ class Cycle:
     settle: bool  # the once-a-day after-the-close step is due
     risk_off: bool
     levered: set[str]
+    mood: str  # the adjusted mood (Risk-on, Mixed, Risk-off or Unknown), for the short factors
     picks: dict  # (strategy, n) → candidates
 
     def candidates(self, strategy: str, n: int) -> list[Candidate]:
@@ -310,24 +373,35 @@ def _where(plan: dict) -> str:
 
 
 def place_orders(conn: Connection, p: Persona, c: Cycle) -> int:
-    """New buy orders by the persona's rules; returns how many it placed.
+    """New buy (and, for a can_short persona, sell-short) orders by the persona's rules; returns how many it placed.
 
-    Each ticker is ordered at most once per session, never while held or with a live order, never outside its
-    universe, and never beyond its maximum positions (held plus live buys). Nothing on a Risk-off day when it
-    sits those out.
+    Each ticker is ordered at most once per session, never while held (either side) or with a live order, never
+    outside its universe, and never beyond its maximum positions (held plus live entries, shorts included). No new
+    buys on a Risk-off day when it sits those out; its shorts still go on.
     """
-    if p.sit_out_risk_off and c.risk_off:
+    longs = not (p.sit_out_risk_off and c.risk_off)
+    shorts = p.can_short and (not p.regime_aware or SHORT_REGIME_FACTORS.get(c.mood, 0.0) > 0)
+    lists = [s for s in p.strategies if (s == "short_trend" and shorts) or (s != "short_trend" and longs)]
+    if shorts and p.can_short and "short_trend" not in p.strategies:
+        lists.append("short_trend")
+    if shorts and "day" in p.strategies:
+        lists.append("day_short")
+    if not lists:
         return 0
     held = open_positions(conn, p.account)
     live = live_orders(conn, p.account)
     taken = {row["symbol"] for row in held} | {row["symbol"] for row in live}
-    taken |= {row["symbol"] for row in session_orders(conn, p.account, c.today) if row["side"] == "buy"}
+    taken |= {row["symbol"] for row in session_orders(conn, p.account, c.today) if row["side"] in ENTRY_SIDES}
     # a name counts once, however many discount tranches of it are held or ordered
-    slots = p.max_positions - len({row["symbol"] for row in held} | {row["symbol"] for row in live if row["side"] == "buy"})
+    slots = p.max_positions - len(
+        {row["symbol"] for row in held} | {row["symbol"] for row in live if row["side"] in ENTRY_SIDES}
+    )
     placed = 0
     ladders = {row["symbol"] for row in held if row["style"] == "discount"}
-    for strategy in p.strategies:
+    for strategy in lists:
         candidates = c.candidates(strategy, p.top_n)
+        if strategy in ("short_trend", "day_short"):
+            candidates = [cand for cand in candidates if cand.symbol not in c.levered]  # never short a levered fund
         if strategy == "value":  # a ladder it holds keeps buying its tranches after the name leaves the top
             listed = {cand.symbol for cand in candidates}
             plans = c.meta.get("discount_plans") or {}
@@ -369,34 +443,45 @@ def _order(conn: Connection, p: Persona, c: Cycle, strategy: str, candidate: Can
     if lv is None:
         return False
     style, order = plan["style"], plan.get("order")
+    short = plan.get("side") == "short"
     if style == "dip":
         order = "trigger"
     market = order == "market"
-    cap = rules_account._positive((plan.get("inputs") or {}).get("cap")) if market else None
+    cap = rules_account._positive((plan.get("inputs") or {}).get("cap")) if market and not short else None
     reason = f"{p.name} · {STRATEGY_LABELS[strategy]}: {plan.get('rule', '')}"
-    why = [
+    why = [  # step 1
         f"{p.name} ({p.id}), {STRATEGY_LABELS[strategy]} rule: {candidate.why}",
         f"{STYLE_WORDS.get(style, 'Plan')}, {plan.get('headline', '')}",
         rules_account._context_line(c.meta, candidate.symbol, candidate.score if style == "day" else None),
         _modifiers_line(p, lv, plan),
     ]
+    if short:
+        why.insert(1, "Sell short, cash-secured: 100% of the short's value is held as a reserve; the stop sits "
+                      "above the entry and the cover target below")
     fraction, heat_cap = p.risk_fraction, None
     if p.regime_aware:
-        scale = regime.risk_scale(c.meta, candidate.symbol, p.risk_fraction)
-        fraction, heat_cap = scale.fraction, HEAT_CAP
-        why.append(f"Regime-aware: {scale.line}")
+        if short:
+            fraction, line = _short_scale(c.meta, candidate.symbol, p.risk_fraction)
+            if fraction <= 0:
+                return False
+        else:
+            scale = regime.risk_scale(c.meta, candidate.symbol, p.risk_fraction)
+            fraction, line = scale.fraction, scale.line
+        heat_cap = HEAT_CAP
+        why.append(f"Regime-aware: {line}")
         price = (cap or c.market.prices.get(candidate.symbol)) if market else lv.entry
-        why_not = heat_skip(conn, p.account, c.market.prices, price=price, stop=lv.stop, risk_fraction=fraction)
+        why_not = heat_skip(conn, p.account, c.market.prices, price=price, stop=lv.stop, risk_fraction=fraction,
+                            side="short" if short else "long")
         if why_not is not None:
             entry = {"order": order, "price": lv.entry, "stop": lv.stop, "target": lv.target, "expires": "today"}
             record_rejected(conn, p.account, symbol=candidate.symbol, reason=reason, source=p.account,
-                            why_not=why_not, now=c.now, style=style, entry=entry)
+                            why_not=why_not, now=c.now, style=style, entry=entry, side="short" if short else "buy")
             return False
     place_order(
         conn,
         p.account,
         symbol=candidate.symbol,
-        side="buy",
+        side="short" if short else "buy",
         style=style,
         type=order,
         price=None if market else lv.entry,
@@ -409,7 +494,7 @@ def _order(conn: Connection, p: Persona, c: Cycle, strategy: str, candidate: Can
         why=why,
         where=[_where(plan)],
         now=c.now,
-        cap=cap if market and style == "trend" else None,
+        cap=cap if market and style == "trend" and not short else None,
         risk_fraction=fraction,
         levels=[lv.stop_line, lv.target_line],
         heat_cap=heat_cap,
@@ -528,6 +613,7 @@ def make_cycle(conn: Connection, now: datetime, meta: dict, market: MarketView) 
         settle=trading and clock >= regular_close(today) and get_note(conn, CLOSE_DONE_NOTE) != today.isoformat(),
         risk_off=(meta.get("mood") or {}).get("mood") == RISK_OFF,
         levered=leveraged(meta),
+        mood=regime.mood_of(meta),
         picks={},
     )
 
