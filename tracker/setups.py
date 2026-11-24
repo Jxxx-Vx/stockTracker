@@ -17,6 +17,7 @@ BREAKING_DOWN = "Breaking down"
 
 PICK_SETUPS = (UPTREND, PULLBACK)
 ON_DECK_SETUPS = (NEAR_200, TURNING_UP)
+SHORT_SETUPS = (DOWNTREND, BREAKING_DOWN)  # the trend short's setups
 
 
 def setup_label(price: float, ma50: float, ma200: float, ma50_prev: float) -> str:

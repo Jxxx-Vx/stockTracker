@@ -119,6 +119,13 @@ BORROW_FEE_RATE = 0.005    # the borrow fee, a year's rate on the short's entry 
 # The Rules account's shorts by the adjusted mood: full size on Risk-off days, smaller on Mixed, none on Risk-on.
 SHORT_REGIME_FACTORS = {"Risk-on": 0.0, "Mixed": 0.6, "Risk-off": 1.0}   # Unknown: 0 (no shorts without a mood)
 INVALIDATE_HEADLINE_POSITIVE = 0.5     # a fresh headline naming the ticker this positive or better cancels a short
+SHORT_RISK_FRACTION = 0.075   # the Rules account's shorts: half the shared 15%; the backtest found no edge (README)
+# The trend short (plans.trend_short_plan), from scripts/backtest_plans.py: within SHORT_RALLY_ATR typical day's
+# ranges under the 50-day, short a rally up to it (a limit); else short a break below the 20-day low × SHORT_BREAK_FACTOR
+# (a trigger). Stop: SHORT_STOP_ATR above the 50-day for the rally, one ATR above the entry for the break. Target:
+# SHORT_TARGET_R × the risk below the entry. A plan risking more than SHORT_MAX_RISK waits.
+SHORT_RALLY_ATR = 1.0; SHORT_STOP_ATR = 0.5; SHORT_BREAK_FACTOR = 0.999; SHORT_TARGET_R = 2.0; SHORT_MAX_RISK = 0.10
+SHORT_PICKS = 5   # the Rules account's trend shorts a day at most: the weakest names whose best plan is a short
 
 # Best buys: one combined 0-100 ranking. Each component is 0-100; the total reweights over the ones with data.
 BEST_WEIGHTS = {"trend": 0.25, "value": 0.25, "quality": 0.15, "analysts": 0.15, "resilience": 0.10, "news": 0.10}

@@ -92,6 +92,10 @@ FROM_META = {  # dashboard keys passed straight through from the snapshot's meta
     "discount_plans": {},  # each ranked name's discount ladder, "ok" or the reason it has none
     "discount_picks": [],
     "plan_choice": {},  # each ranked name's best-fitting plan: {"style", "alternates", "note"} (plans.choose_plan)
+    "short_plans": {},  # each ranked name's trend short (side "short"), "ok" or the reason it has none
+    "short_picks": [],
+    "day_short_plans": {},
+    "day_short_picks": [],
     "volatility": {},  # each ticker's ATR(14) % of price, its label and risk factor (tracker.regime)
     "errors": [],
 }

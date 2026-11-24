@@ -22,6 +22,7 @@ from tracker.config import (
     BREADTH_SYMBOLS,
     DAILY_HISTORY,
     DISCOUNT_PICKS,
+    SHORT_PICKS,
     MARKET_BENCHMARK,
     SENTIMENT_WINDOW_HOURS,
     SLOW_REFRESH_SECONDS,
@@ -56,6 +57,7 @@ from tracker.plans import (
     discount_quality,
     regular_bars,
     trend_plan,
+    trend_short_plan,
 )
 from tracker.regime import volatility_map
 from tracker.scoring import TrendResult, day_move, day_picks, score_day, score_trend, trend_picks
@@ -269,10 +271,11 @@ def _dip_plan(r: TrendResult, daily: pd.DataFrame, intraday: pd.DataFrame, now: 
     return plan
 
 
-def _choice(symbol: str, trend: dict, dip: dict, discount: dict) -> dict:
+def _choice(symbol: str, trend: dict, dip: dict, discount: dict, short: dict | None = None) -> dict:
     """The plan that fits the name best (plans.choose_plan) and, when that is a trend "No buy" or "Wait", the
     discount ladder's reason as a note saying what else was weighed."""
-    plans = {"trend": trend.get(symbol), "dip": dip.get(symbol), "discount": discount.get(symbol)}
+    plans = {"trend": trend.get(symbol), "dip": dip.get(symbol), "discount": discount.get(symbol),
+             "short": (short or {}).get(symbol)}
     choice = choose_plan(plans)
     other = plans["discount"]
     note = ""
@@ -409,13 +412,33 @@ def build_snapshot(
         ),
         errors,
     )
+    # Shorts: never a leveraged or inverse fund (they are day longs only); dip and discount plans stay long only.
+    short_plans = _plans(
+        planned,
+        lambda r: trend_short_plan(r.symbol, r.setup, price=r.price, ma50=r.ma50, atr=r.atr, low_20d=r.low_20d),
+        errors,
+    )
+    day_short_plans = _plans(
+        (r for r in day if r.status == "ranked" and kinds.get(r.symbol) != "leveraged"),
+        lambda r: day_plan(r.symbol, intraday.get(r.symbol, no_bars), daily[r.symbol], r.price, r.atr, now, short=True),
+        errors,
+    )
+    short_stale = {s: p.inputs.get("session", fresh_session) != fresh_session for s, p in day_short_plans.items()}
+    day_short_picks = [
+        s for s in actionable_picks(day, {s: p for s, p in day_short_plans.items() if not short_stale[s]})
+        if s not in picks
+    ]
     plan_choice = {
-        r.symbol: _choice(r.symbol, trend_plans, dip_plans, discount_plans) for r in planned
+        r.symbol: _choice(r.symbol, trend_plans, dip_plans, discount_plans, short_plans) for r in planned
     }
     totals = {s: (best.get(s) or {}).get("total") for s in plan_choice}
     discount_picks = sorted(
         (s for s, c in plan_choice.items() if c["style"] == "discount"), key=lambda s: -(totals[s] or 0.0)
     )[:DISCOUNT_PICKS]
+    scores = {r.symbol: r.total for r in planned}
+    short_picks = sorted(
+        (s for s, c in plan_choice.items() if c["style"] == "short"), key=lambda s: scores[s] or 0.0
+    )[:SHORT_PICKS]  # the weakest names whose best plan is a short
 
     meta = {
         "fetched_at": now_utc,
@@ -447,6 +470,10 @@ def build_snapshot(
         },
         "discount_plans": {s: asdict(p) for s, p in discount_plans.items()},
         "discount_picks": discount_picks,
+        "short_plans": {s: asdict(p) for s, p in short_plans.items()},  # trend shorts, by symbol
+        "short_picks": short_picks,
+        "day_short_plans": {s: asdict(p) | {"stale": short_stale[s]} for s, p in day_short_plans.items()},
+        "day_short_picks": day_short_picks,
         "plan_choice": plan_choice,  # each ranked name's best-fitting plan: {"style", "alternates", "note"}
         "headlines": {s: [_headline_to_json(h) for h in found] for s, found in headlines.items()},
         "earnings": {s: [d.isoformat() for d in dates] for s, dates in earnings.items()},

@@ -257,6 +257,96 @@ def run_trend(b: Bars, p: dict) -> list[Trade]:
     return trades
 
 
+# --- Trend short ----------------------------------------------------------------------------------------------
+
+BORROW_FEE = 0.005  # a year, on the entry value (tracker/config.py BORROW_FEE_RATE)
+# The market filter's days: the dates QQQ closed under its own 50-day average, a stand-in for the Mixed and Risk-off
+# moods the Rules account shorts on (the mood itself needs breadth history the price file doesn't hold).
+WEAK_DAYS: set = set()
+
+
+def set_weak_days(frames: dict[str, pd.DataFrame], benchmark: str = "QQQ") -> None:
+    WEAK_DAYS.clear()
+    g = frames.get(benchmark)
+    if g is None:
+        return
+    below = g["close"] < g["close"].rolling(50).mean()
+    WEAK_DAYS.update(g.index[below.to_numpy()].to_numpy())
+
+
+def _cover(price: float) -> float:
+    return price * (1 + SLIPPAGE)
+
+
+def run_short(b: Bars, p: dict) -> list[Trade]:
+    """The trend short, the mirror of the trend buy, for Downtrend and Breaking-down names (a name below its 50-day
+    average). Each close plans tomorrow's one order: within `rally_atr` ATRs under the 50-day, a sell-short limit at
+    the 50-day (a rally up to it, filled at the higher of the open and the limit); otherwise a sell-short trigger
+    `break_factor` × the 20-day low (a break below it, filled at the lower of the open and the trigger). The stop sits
+    `stop_atr` ATRs above the 50-day for the rally, one ATR above the entry for the break; a plan risking more than
+    `max_risk` waits. Target: "support" (the 20-day low when it is below the entry, else `target_r` R) or "R"
+    (`target_r` × the risk). With `trail`, after each close under the 50-day the stop comes down to the higher of
+    the 50-day + `stop_atr` ATR and the close + 1 ATR. The stop is checked first; the borrow fee is charged per
+    calendar day held. The return is the P&L over the short's entry value."""
+    trades, n = [], len(b.c)
+    pos, pending = None, None
+    for t in range(201, n):
+        if pos is None and pending is not None:
+            kind, level, stop, target = pending
+            fill = None
+            if kind == "limit" and b.h[t] >= level:
+                fill = max(b.o[t], level)
+            elif kind == "trigger" and b.l[t] <= level:
+                fill = min(b.o[t], level)
+            if fill is not None and stop > fill and (target is None or target < fill):
+                pos = {"entry": _sell(fill), "day": t, "stop": stop, "target": target}
+        pending = None
+        if pos is not None and t > pos["day"]:
+            out = None
+            if b.h[t] >= pos["stop"]:
+                out = (_cover(max(b.o[t], pos["stop"])), "stop")
+            elif pos["target"] is not None and b.l[t] <= pos["target"]:
+                out = (_cover(min(b.o[t], pos["target"])), "target")
+            if out is not None:
+                days = (b.dates[t] - b.dates[pos["day"]]) / np.timedelta64(1, "D")
+                ret = (pos["entry"] - out[0]) / pos["entry"] - BORROW_FEE * days / 365
+                trades.append(Trade(b.symbol, pos["day"], t, ret, out[1]))
+                pos = None
+        if not _ok(b.ma50[t], b.ma200[t], b.atr[t], b.ma50_prev[t], b.low20[t]):
+            continue
+        if pos is not None:
+            if p["trail"] and b.c[t] < b.ma50[t]:
+                new = max(b.ma50[t] + p["stop_atr"] * b.atr[t], b.c[t] + b.atr[t])
+                pos["stop"] = min(pos["stop"], new)
+            continue
+        setup = setup_label(b.c[t], b.ma50[t], b.ma200[t], b.ma50_prev[t])
+        if setup not in ("Downtrend", "BreakingDown") or not b.c[t] < b.ma50[t]:
+            continue
+        if p["market"] == "weak" and b.dates[t] not in WEAK_DAYS:
+            continue
+        rally = b.ma50[t] - b.c[t] <= p["rally_atr"] * b.atr[t]
+        if rally and p["mode"] != "break":
+            kind, entry = "limit", b.ma50[t]
+            stop = b.ma50[t] + p["stop_atr"] * b.atr[t]
+        elif p["mode"] != "rally":
+            kind, entry = "trigger", p["break_factor"] * b.low20[t]
+            stop = entry + b.atr[t]
+        else:
+            continue
+        if (stop - entry) / entry > p["max_risk"]:
+            continue
+        risk = stop - entry
+        target = entry - p["target_r"] * risk
+        if p["target"] == "support" and kind == "limit" and b.low20[t] < entry:
+            target = b.low20[t]
+        pending = (kind, entry, stop, target)
+    if pos is not None:
+        days = (b.dates[-1] - b.dates[pos["day"]]) / np.timedelta64(1, "D")
+        ret = (pos["entry"] - _cover(b.c[-1])) / pos["entry"] - BORROW_FEE * days / 365
+        trades.append(Trade(b.symbol, pos["day"], n - 1, ret, "open at end"))
+    return trades
+
+
 # --- Dip / rebound ----------------------------------------------------------------------------------------------
 
 
@@ -465,6 +555,13 @@ DISCOUNT_GRID = {
     "hold": [126, 252], "cooldown": [20, 60], "max_depth": [0.45, 0.60, 1.0], "knife": [False, True],
 }
 TREND_GRID = {"stop_ma50_atr": [0.5, 1.0], "on_deck": [False, True]}
+# The trend short; tracker/config.py holds the same numbers (SHORT_*).
+SHORT = {"market": "any", "mode": "both", "rally_atr": 1.0, "stop_atr": 0.5, "break_factor": 0.999, "max_risk": 0.10,
+         "target": "R", "target_r": 2.0, "trail": True}
+SHORT_GRID = {
+    "market": ["any", "weak"], "mode": ["both", "rally", "break"], "rally_atr": [0.5, 1.0, 2.0], "stop_atr": [0.25, 0.5, 1.0],
+    "target": ["support", "R"], "target_r": [1.5, 2.0, 3.0], "trail": [False, True], "max_risk": [0.06, 0.10, 0.15],
+}
 
 
 def _pct_of(values: list[float]) -> float | None:
@@ -497,6 +594,7 @@ def write_stats(path: Path, bars: list[Bars], first, last) -> dict:
             "trend": summary(run_all(bars, run_trend, TREND, "trend").trades),
             "dip": summary(run_all(bars, run_dip, REBOUND, "rebound").trades),
             "discount": summary(run_all(bars, run_discount, DISCOUNT, "discount").trades),
+            "short": summary(run_all(bars, run_short, SHORT, "short").trades),
         },
     }
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -556,10 +654,11 @@ def main(argv: list[str] | None = None) -> int:
     symbols = watchlist_symbols(args.watchlist)
     path = args.daily
     if args.fetch_years:
-        path = fetch_daily(symbols, args.fetch_years, args.cache or Path(f"daily_{args.fetch_years}y.parquet"))
+        path = fetch_daily([*symbols, "QQQ"], args.fetch_years, args.cache or Path(f"daily_{args.fetch_years}y.parquet"))
     frames = load_daily(path)
     if args.last_years:
         frames = last_years(frames, args.last_years)
+    set_weak_days(frames)
     bars = [indicators(s, frames[s]) for s in symbols if s in frames and len(frames[s]) > HIGH_DAYS + 20]
     first = min(b.dates[0] for b in bars)
     last = max(b.dates[-1] for b in bars)
@@ -569,12 +668,16 @@ def main(argv: list[str] | None = None) -> int:
         sensitivity(bars, run_trend, TREND, TREND_GRID, "Trend")
         sensitivity(bars, run_dip, REBOUND, REBOUND_GRID, "Dip (rebound)")
         sensitivity(bars, run_discount, DISCOUNT, DISCOUNT_GRID, "Discount")
+        sensitivity(bars, run_short, SHORT, SHORT_GRID, "Trend short")
     print("\n== Chosen settings ==")
     table({
         "Trend (unchanged)": run_all(bars, run_trend, TREND, "trend"),
         "Dip, old rule (A21)": run_all(bars, run_dip, DIP_OLD, "dip"),
         "Dip, new rebound rule": run_all(bars, run_dip, REBOUND, "rebound"),
         "Discount ladder": run_all(bars, run_discount, DISCOUNT, "discount"),
+        "Trend short": run_all(bars, run_short, SHORT, "short"),
+        "Trend short, rally only": run_all(bars, run_short, SHORT | {"mode": "rally"}, "short"),
+        "Trend short, break only": run_all(bars, run_short, SHORT | {"mode": "break"}, "short"),
     })
     if args.write_stats:
         write_stats(args.write_stats, bars, first, last)

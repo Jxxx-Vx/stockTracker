@@ -369,3 +369,71 @@ def test_an_old_database_gains_the_side_column_and_its_positions_stay_long(tmp_p
         assert row["shares"] == 10 and row["entry_price"] == 100.0  # untouched
     finally:
         conn.close()
+
+
+# --- Short plans ------------------------------------------------------------------
+
+from tracker.plans import Plan, choose_plan, day_short_levels, trend_short_plan  # noqa: E402
+
+
+def test_trend_short_on_a_rally_to_the_50_day():
+    plan = trend_short_plan("X", "Downtrend", price=95.0, ma50=97.0, atr=4.0, low_20d=90.0)
+    assert (plan.side, plan.kind, plan.order, plan.status) == ("short", "short_rally", "limit", "ok")
+    assert plan.entry == 97.0 and plan.stop == 99.0  # half a range above the 50-day
+    assert plan.target == pytest.approx(97.0 - 2 * 2.0)
+    assert plan.line == "Short a rally to $97.00 · stop $99.00 · cover at $93.00"
+    assert "sell short on a rally" in plan.rule
+
+
+def test_trend_short_on_a_break_below_the_20_day_low():
+    plan = trend_short_plan("X", "Breaking down", price=90.0, ma50=100.0, atr=3.0, low_20d=89.0)
+    assert (plan.kind, plan.order, plan.status) == ("short_break", "trigger", "ok")
+    assert plan.entry == pytest.approx(89.0 * 0.999)
+    assert plan.stop == pytest.approx(plan.entry + 3.0)
+    assert plan.target == pytest.approx(plan.entry - 6.0)
+    assert plan.headline.startswith("Short below $88.91")
+
+
+def test_no_trend_short_outside_the_short_setups_or_above_the_50_day():
+    assert trend_short_plan("X", "Uptrend", price=110.0, ma50=100.0, atr=3.0, low_20d=95.0).status == "no_buy"
+    assert trend_short_plan("X", "Breaking down", price=101.0, ma50=100.0, atr=3.0, low_20d=95.0).status == "no_buy"
+    assert trend_short_plan("X", "Downtrend", price=float("nan"), ma50=100.0, atr=3.0, low_20d=95.0).status == "no_plan"
+
+
+def test_a_trend_short_risking_too_much_waits():
+    plan = trend_short_plan("X", "Downtrend", price=20.0, ma50=30.0, atr=4.0, low_20d=19.0)
+    assert plan.status == "wait"
+
+
+def _day_short(**over):
+    values = dict(price=98.0, vwap=100.0, slope=-0.01, window_low=97.0, window_high=99.5, avg_abs_change=0.2,
+                  atr=3.0, prev_close=95.0, day_low=96.0)
+    return day_short_levels("X", **(values | over))
+
+
+def test_day_short_on_a_failed_vwap_retest():
+    plan = _day_short()
+    assert (plan.side, plan.kind, plan.order) == ("short", "short_vwap", "limit")
+    assert plan.entry == 99.5 and plan.stop == pytest.approx(100.0 + 0.05)  # above VWAP
+    assert plan.target == 96.0  # the session low, the nearest level below
+    assert plan.status == "ok" and "cover at $96.00" in plan.line
+
+
+def test_day_short_on_a_flat_stock_breaks_the_2_hour_low():
+    plan = _day_short(slope=0.0, price=98.0, vwap=98.2, window_low=97.5, window_high=98.6, day_low=90.0,
+                      prev_close=99.0)
+    assert (plan.kind, plan.order) == ("short_break", "trigger")
+    assert plan.entry == pytest.approx(97.5 * 0.999) and plan.stop == 98.6
+    assert plan.target == 90.0
+
+
+def test_no_day_short_on_a_rising_stock_above_vwap():
+    assert _day_short(slope=0.01, price=101.0).status == "no_buy"
+
+
+def test_choose_plan_picks_a_short_where_no_buy_fits_and_lists_both():
+    ok_short = Plan("X", "trend", "short_rally", "ok", side="short")
+    no_buy = Plan("X", "trend", "none", "no_buy")
+    ok_dip = Plan("X", "dip", "dip", "ok")
+    assert choose_plan({"trend": no_buy, "short": ok_short}) == {"style": "short", "alternates": []}
+    assert choose_plan({"trend": no_buy, "dip": ok_dip, "short": ok_short}) == {"style": "dip", "alternates": ["short"]}

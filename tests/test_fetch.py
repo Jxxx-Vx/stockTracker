@@ -645,8 +645,14 @@ def test_discount_plans_and_the_plan_choice(home):
     assert meta["discount_picks"] == []
     assert meta["plan_choice"]["UPCO"] == {"style": "trend", "alternates": [], "note": ""}
     choice = meta["plan_choice"]["DOWNCO"]
-    assert choice["style"] == "trend" and choice["note"].startswith("26% under its 52-week high ($101.00), but")
-    assert "LEVX" not in meta["plan_choice"]
+    # no buy fits a Downtrend name with no quality data, so its trend short is the best fit
+    assert choice == {"style": "short", "alternates": [], "note": ""}
+    short = meta["short_plans"]["DOWNCO"]
+    assert short["side"] == "short" and short["status"] == "ok" and short["stop"] > short["entry"] > short["target"]
+    assert meta["short_picks"] == ["DOWNCO"]
+    assert meta["short_plans"]["UPCO"]["status"] == "no_buy"  # an uptrend has no short
+    assert "LEVX" not in meta["plan_choice"] and "LEVX" not in meta["short_plans"]
+    assert "LEVX" not in meta["day_short_plans"]  # leveraged and inverse funds are never shorted
     json.dumps(meta, allow_nan=False)
 
 
@@ -656,8 +662,9 @@ def test_a_quality_name_well_off_its_high_gets_a_discount_ladder(home):
     plan = meta["discount_plans"]["DOWNCO"]
     assert plan["status"] == "ok" and plan["headline"] == "Discount buy: 1st tranche now, more at $70.70 and $60.60"
     assert [t["now"] for t in plan["ladder"]] == [True, False, False]
-    assert meta["plan_choice"]["DOWNCO"] == {"style": "discount", "alternates": [], "note": ""}
-    assert meta["discount_picks"] == ["DOWNCO"]
+    # the buy wins, and the short is listed beside it
+    assert meta["plan_choice"]["DOWNCO"] == {"style": "discount", "alternates": ["short"], "note": ""}
+    assert meta["discount_picks"] == ["DOWNCO"] and meta["short_picks"] == []
 
 
 def test_the_daily_download_is_five_years(home):

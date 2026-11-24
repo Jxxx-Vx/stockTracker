@@ -74,7 +74,7 @@ def test_write_stats_saves_trend_dip_and_discount_for_the_page(tmp_path):
     assert bp.main(["--daily", str(parquet), "--watchlist", str(watch), "--quick", "--write-stats", str(out)]) == 0
     import json
     saved = json.loads(out.read_text(encoding="utf-8"))
-    assert set(saved["plans"]) == {"trend", "dip", "discount"}
+    assert set(saved["plans"]) == {"trend", "dip", "discount", "short"}
     assert saved["symbols"] == 1 and saved["from"] < saved["to"]
     for stats in saved["plans"].values():
         assert set(stats) == {"trades", "win_rate_pct", "avg_win_pct", "avg_loss_pct", "avg_return_pct"}

@@ -1,8 +1,10 @@
 """Rule-based trade plans and which day trades are actionable picks (A10). Pure functions.
 
-Four kinds: day plans (A9), trend plans for uptrends and names near the 200-day (A9), dip plans that buy the
+Four kinds of buy: day plans (A9), trend plans for uptrends and names near the 200-day (A9), dip plans that buy the
 rebound after a sharp fall (A21, upgraded), and discount ladders for quality names well off their 52-week high.
-choose_plan picks the one that fits a ranked name best.
+Two kinds of short (side "short"): the trend short for Downtrend and Breaking-down names, and the day short, the
+mirror of the day plans. Shorts are cash-secured (tracker.accounts); leveraged and inverse funds are never shorted,
+and dip and discount plans stay long only. choose_plan picks the one that fits a ranked name best.
 """
 
 import math
@@ -44,13 +46,18 @@ from tracker.config import (
     PLAN_SLOPE_PER_HOUR,
     PLAN_UP_STOP_CHANGE_FRACTION,
     PLAN_WINDOW_MINUTES,
+    SHORT_BREAK_FACTOR,
+    SHORT_MAX_RISK,
+    SHORT_RALLY_ATR,
+    SHORT_STOP_ATR,
+    SHORT_TARGET_R,
     TREND_BUY_NOW_WITHIN,
     TREND_STOP_BELOW_MA50_ATR,
     TREND_STOP_MIN_ATR,
 )
 from tracker.market import ET, REGULAR_OPEN, regular_close, session_at
 from tracker.scoring import DayResult, day_picks
-from tracker.setups import ON_DECK_SETUPS, PICK_SETUPS
+from tracker.setups import ON_DECK_SETUPS, PICK_SETUPS, SHORT_SETUPS
 
 NO_VALID_PLAN = "No valid plan"
 POOR_REWARD = "Skip: poor reward vs risk"
@@ -83,6 +90,16 @@ DIP_INPUT_WORDS = {
     "ma20": f"the {DIP_MA_DAYS}-day average",
 }
 DISCOUNT_INPUT_WORDS = {"price": "the price", "high_52w": "the 52-week high", "atr": "the typical day's range"}
+SHORT_INPUT_WORDS = {
+    "price": "the price",
+    "ma50": "the 50-day average",
+    "atr": "the typical day's range",
+    "low_20d": f"the {ON_DECK_LOW_DAYS}-day low",
+}
+DAY_SHORT_INPUT_WORDS = {name: words for name, words in DAY_INPUT_WORDS.items() if name != "day_high"} | {
+    "day_low": "the session low"
+}
+NO_SHORT = "No short"
 
 
 @dataclass
@@ -103,6 +120,7 @@ class Plan:
     inputs: dict = field(default_factory=dict)  # the numbers the rule used
     for_next_session: bool = False
     ladder: list[dict] | None = None  # a discount plan's tranches: {"n", "below", "level", "now"}
+    side: Literal["long", "short"] = "long"  # "short": sell short at the entry, the stop above it, the target below
 
 
 def money(value: float) -> str:
@@ -130,13 +148,16 @@ def _missing_rule(values: Mapping[str, float | None], words: Mapping[str, str]) 
     return f"{names[0].upper()}{names[1:]} {verb} missing from the price data, so there is no valid plan."
 
 
-def _no_plan(symbol: str, style: str, rule: str, inputs: dict, kind: str = "none") -> Plan:
+def _no_plan(symbol: str, style: str, rule: str, inputs: dict, kind: str = "none", side: str = "long") -> Plan:
     """A plan with no levels: "No valid plan", and the rule saying why.
 
     Inputs that aren't finite are kept as None, so the snapshot stays strict JSON.
     """
     inputs = {name: None if isinstance(v, float) and not math.isfinite(v) else v for name, v in inputs.items()}
-    return Plan(symbol, style, kind, "no_plan", headline=NO_VALID_PLAN, line=NO_VALID_PLAN, rule=rule, inputs=inputs)
+    return Plan(
+        symbol, style, kind, "no_plan", headline=NO_VALID_PLAN, line=NO_VALID_PLAN, rule=rule, inputs=inputs,
+        side=side,
+    )
 
 
 # --- Trend plans ----------------------------------------------------------------
@@ -234,6 +255,67 @@ def _on_deck_plan(symbol: str, inputs: dict) -> Plan:
         line=line,
         rule=rule,
         inputs=inputs,
+    )
+
+
+# --- Trend shorts ----------------------------------------------------------------
+
+
+def trend_short_plan(symbol: str, setup: str, *, price: float, ma50: float, atr: float, low_20d: float) -> Plan:
+    """The trend short for a ranked name in a Downtrend or Breaking down, below its 50-day average.
+
+    Within SHORT_RALLY_ATR typical day's ranges under the 50-day: sell short on a rally up to it (a limit at the
+    50-day), the stop SHORT_STOP_ATR ranges above it. Further down: sell short on a break below the 20-day low (a
+    trigger at the low × SHORT_BREAK_FACTOR), the stop one range above the entry. The target is SHORT_TARGET_R times
+    the risk below the entry, where the shorts are covered. A plan risking more than SHORT_MAX_RISK waits. Any other
+    setup, or a price at or above the 50-day, has no short. No plan when an input is missing.
+    """
+    inputs = {"price": price, "ma50": ma50, "atr": atr, "low_20d": low_20d}
+    if rule := _missing_rule(inputs, SHORT_INPUT_WORDS):
+        return _no_plan(symbol, "trend", rule, inputs, side="short")
+    inputs = {name: float(value) for name, value in inputs.items()}
+    if setup not in SHORT_SETUPS or not price < ma50:
+        where = f"{setup}" if setup not in SHORT_SETUPS else f"at or above its 50-day average ({money(ma50)})"
+        rule = (
+            f"Shorts are for Downtrend and Breaking-down names under their 50-day average; this one is {where}, "
+            "so there is no short."
+        )
+        return Plan(symbol, "trend", "none", "no_buy", headline=NO_SHORT, line=NO_SHORT, rule=rule, inputs=inputs,
+                    side="short")
+    if ma50 - price <= SHORT_RALLY_ATR * atr + _EPS:
+        kind, order, entry = "short_rally", "limit", float(ma50)
+        stop = float(ma50 + SHORT_STOP_ATR * atr)
+        headline = f"Short a rally to {money(entry)}"
+        how = (
+            f"{setup}, {money(ma50 - price)} under its 50-day average ({money(ma50)}), within "
+            f"{_day_ranges(SHORT_RALLY_ATR)} ({money(atr)}), so sell short on a rally up to it. Stop at "
+            f"{money(stop)}, {_day_ranges(SHORT_STOP_ATR)} above the 50-day."
+        )
+    else:
+        kind, order, entry = "short_break", "trigger", float(low_20d * SHORT_BREAK_FACTOR)
+        stop = float(entry + atr)
+        headline = f"Short below {money(entry)}"
+        how = (
+            f"{setup}, more than {_day_ranges(SHORT_RALLY_ATR)} under its 50-day average ({money(ma50)}), so sell "
+            f"short on a break below the {ON_DECK_LOW_DAYS}-day low ({money(low_20d)}) at {money(entry)}. Stop at "
+            f"{money(stop)}, one typical day's range ({money(atr)}) above the entry."
+        )
+    target = float(entry - SHORT_TARGET_R * (stop - entry))
+    risk = (stop - entry) / entry
+    how += f" Cover at {money(target)}, {SHORT_TARGET_R:g}× the risk below the entry."
+    if target <= 0:
+        return _no_plan(symbol, "trend", f"The target ({money(target)}) would be at or under zero.", inputs, kind,
+                        side="short")
+    if risk > SHORT_MAX_RISK + _EPS:
+        status, line = "wait", f"{TOO_WIDE} ({risk:.1%}) · {headline.lower()}"
+        how += f" That risks {risk:.1%}, more than {SHORT_MAX_RISK:.0%}, so wait."
+        headline = TOO_WIDE
+    else:
+        status, line = "ok", f"{headline} · stop {money(stop)} · cover at {money(target)}"
+        how += f" That risks {risk:.1%}."
+    return Plan(
+        symbol, "trend", kind, status, order=order, entry=entry, stop=stop, target=target, risk_pct=risk,
+        reward_risk=SHORT_TARGET_R, headline=headline, line=line, rule=how, inputs=inputs, side="short",
     )
 
 
@@ -374,6 +456,81 @@ def _day_target(entry: float, stop: float, levels: Mapping[str, float]) -> tuple
     return target, words
 
 
+def day_short_levels(
+    symbol: str,
+    *,
+    price: float,
+    vwap: float,
+    slope: float,
+    window_low: float,
+    window_high: float,
+    avg_abs_change: float,
+    atr: float,
+    prev_close: float,
+    day_low: float,
+) -> Plan:
+    """The day short, the mirror of the day plans' table. Falling and below VWAP: sell short a failed retest of VWAP
+    (a limit at the lower of VWAP and the recent high), the stop a quarter of the average 5-minute move above the
+    higher of the two. Rising and above VWAP: no short. Otherwise (flat): sell short a breakdown below the 2-hour low
+    (a trigger), the stop at the recent high. The target is the nearest level below the entry (VWAP, the previous
+    close, the session low), else PLAN_FALLBACK_TARGET_R times the risk; under PLAN_MIN_REWARD_RISK it is a skip."""
+    inputs = {
+        "vwap": vwap, "slope": slope, "window_low": window_low, "window_high": window_high,
+        "avg_abs_change": avg_abs_change, "atr": atr, "prev_close": prev_close, "day_low": day_low,
+    }
+    if rule := _missing_rule({"price": price} | inputs, DAY_SHORT_INPUT_WORDS):
+        return _no_plan(symbol, "day", rule, inputs, side="short")
+    if slope > PLAN_SLOPE_PER_HOUR and price > vwap:
+        rule = f"Rising {slope:.1%} an hour and above VWAP ({money(vwap)}), so no short."
+        return Plan(symbol, "day", "none", "no_buy", headline=NO_SHORT, line=NO_SHORT, rule=rule, inputs=inputs,
+                    side="short")
+    if slope < -PLAN_SLOPE_PER_HOUR and price < vwap:
+        kind, order = "short_vwap", "limit"
+        entry = float(min(vwap, window_high))
+        stop = float(max(vwap, window_high) + PLAN_UP_STOP_CHANGE_FRACTION * avg_abs_change)
+        headline = f"Short a failed retest at {money(entry)}"
+        rule = (
+            f"Falling {-slope:.1%} an hour and below VWAP ({money(vwap)}), so sell short a failed retest at "
+            f"{money(entry)}, the lower of VWAP and the recent high ({money(window_high)}). Stop at {money(stop)}, "
+            f"{PLAN_UP_STOP_CHANGE_FRACTION:g}× the average 5-minute move ({money(avg_abs_change)}) above the higher "
+            "of the two"
+        )
+    else:
+        kind, order = "short_break", "trigger"
+        entry = float(window_low * (2 - PLAN_BREAKOUT_FACTOR))
+        stop = float(window_high)
+        headline = f"Short below {money(entry)}"
+        rule = (
+            f"No clear trend against VWAP (slope {slope:+.1%} an hour, VWAP {money(vwap)}), so sell short a breakdown "
+            f"at {money(entry)}, {PLAN_BREAKOUT_FACTOR - 1:.1%} below the recent low ({money(window_low)}). Stop at "
+            f"the recent high ({money(stop)})"
+        )
+    if stop <= entry:
+        rule = f"The stop ({money(stop)}) would not be above the entry ({money(entry)}), so there is no valid plan."
+        return _no_plan(symbol, "day", rule, inputs, kind, side="short")
+    levels = {"VWAP": vwap, "the previous close": prev_close, "the session low": day_low}
+    below = {name: float(level) for name, level in levels.items() if level < entry}
+    if below:
+        name = max(below, key=below.get)
+        target, target_rule = below[name], f"cover at the nearest level below the entry, {name} ({money(below[name])})"
+    else:
+        target = entry - PLAN_FALLBACK_TARGET_R * (stop - entry)
+        target_rule = (
+            f"nothing sits below the entry, so cover at {PLAN_FALLBACK_TARGET_R:g}× the risk below it ({money(target)})"
+        )
+    reward_risk = (entry - target) / (stop - entry)
+    if reward_risk < PLAN_MIN_REWARD_RISK - _EPS:
+        status, headline, line = "skip", POOR_REWARD, f"{POOR_REWARD} ({reward_risk:.2f})"
+        why = f" Reward:risk is {reward_risk:.2f}, under the {PLAN_MIN_REWARD_RISK:g} minimum, so skip."
+    else:
+        status, line, why = "ok", f"{headline} · stop {money(stop)} · cover at {money(target)}", ""
+    return Plan(
+        symbol, "day", kind, status, order=order, entry=entry, stop=stop, target=target,
+        risk_pct=(stop - entry) / entry, reward_risk=reward_risk, headline=headline, line=line,
+        rule=f"{rule}; {target_rule}.{why}", inputs=inputs, side="short",
+    )
+
+
 def _latest_session(intraday: pd.DataFrame) -> tuple[date, pd.DataFrame] | None:
     """The latest date that has regular-session bars, with those bars."""
     for session in sorted(set(intraday.index.tz_convert(ET).date), reverse=True):
@@ -383,8 +540,12 @@ def _latest_session(intraday: pd.DataFrame) -> tuple[date, pd.DataFrame] | None:
     return None
 
 
-def day_plan(symbol: str, intraday: pd.DataFrame, daily: pd.DataFrame, price: float, atr: float, now: datetime) -> Plan:
-    """A9's day-trade plan from the latest session with regular-session bars at or before `now`.
+def day_plan(
+    symbol: str, intraday: pd.DataFrame, daily: pd.DataFrame, price: float, atr: float, now: datetime,
+    short: bool = False,
+) -> Plan:
+    """A9's day-trade plan from the latest session with regular-session bars at or before `now`; with `short`, the
+    day short (day_short_levels) from the same bars.
 
     The window is that session's bars stamped in (latest bar - PLAN_WINDOW_MINUTES, latest bar], so two hours
     of 5-minute bars is 24 (fewer after a later open). Unless `now` is in that session's regular hours, the plan
@@ -393,31 +554,33 @@ def day_plan(symbol: str, intraday: pd.DataFrame, daily: pd.DataFrame, price: fl
     found = None if intraday.empty else _latest_session(intraday[intraday.index <= now])
     if found is None:
         session = None
-        plan = _no_plan(symbol, "day", "There are no regular-session 5-minute bars yet, so there is no plan.", {})
+        plan = _no_plan(symbol, "day", "There are no regular-session 5-minute bars yet, so there is no plan.", {},
+                        side="short" if short else "long")
     else:
         session, bars = found
-        plan = _session_plan(symbol, session, bars, daily, price, atr)
+        plan = _session_plan(symbol, session, bars, daily, price, atr, short)
     plan.for_next_session = not (session_at(now) == "regular" and now.astimezone(ET).date() == session)
     return plan
 
 
 def _session_plan(
-    symbol: str, session: date, bars: pd.DataFrame, daily: pd.DataFrame, price: float, atr: float
+    symbol: str, session: date, bars: pd.DataFrame, daily: pd.DataFrame, price: float, atr: float, short: bool = False
 ) -> Plan:
     """The plan from one session's regular bars, or no plan when they can't support one."""
     window = bars[bars.index > bars.index[-1] - timedelta(minutes=PLAN_WINDOW_MINUTES)]
     inputs = {"window_bars": len(window), "session": session.isoformat()}
     session_vwap = vwap(bars)
     earlier_closes = daily["close"][daily.index.date < session].dropna()
+    side = "short" if short else "long"
     if len(window) < PLAN_MIN_BARS:
         rule = f"A plan needs {PLAN_MIN_BARS} regular-session 5-minute bars and there are {len(window)}."
-        return _no_plan(symbol, "day", rule, inputs)
+        return _no_plan(symbol, "day", rule, inputs, side=side)
     if session_vwap is None:
-        return _no_plan(symbol, "day", "No regular-session volume to work out VWAP from, so there is no plan.", inputs)
+        return _no_plan(symbol, "day", "No regular-session volume to work out VWAP from, so there is no plan.", inputs,
+                        side=side)
     if earlier_closes.empty:
-        return _no_plan(symbol, "day", "There is no previous close to plan from.", inputs)
-    plan = day_levels(
-        symbol,
+        return _no_plan(symbol, "day", "There is no previous close to plan from.", inputs, side=side)
+    common = dict(
         price=price,
         vwap=session_vwap,
         slope=slope_per_hour(window["close"]),
@@ -426,8 +589,11 @@ def _session_plan(
         avg_abs_change=float(window["close"].diff().abs().mean()),
         atr=atr,
         prev_close=float(earlier_closes.iloc[-1]),
-        day_high=float(bars["high"].max()),
     )
+    if short:
+        plan = day_short_levels(symbol, **common, day_low=float(bars["low"].min()))
+    else:
+        plan = day_levels(symbol, **common, day_high=float(bars["high"].max()))
     plan.inputs |= inputs
     return plan
 
@@ -659,17 +825,18 @@ def _discount_no_buy(symbol: str, headline: str, rule: str, inputs: dict, ladder
 
 # --- The plan that fits best ----------------------------------------------------
 
-PLAN_STYLES = ("trend", "dip", "discount")  # choose_plan's order of preference among plans that are "ok"
+PLAN_STYLES = ("trend", "dip", "discount", "short")  # choose_plan's order of preference among plans that are "ok"
 
 
 def choose_plan(plans: Mapping[str, Plan | None]) -> dict:
-    """The plan that fits a ranked name best, from its plans by style ("trend", "dip", "discount"), and the others
-    worth listing beside it.
+    """The plan that fits a ranked name best, from its plans by style ("trend", "dip", "discount", "short" for the
+    trend short), and the others worth listing beside it.
 
     An "ok" plan wins, in PLAN_STYLES order: a trend buy (uptrend, pullback or on-deck trigger), then a dip
-    (rebound) buy, then a discount ladder. With none, the trend plan stands: its "No buy" or "Wait" says what would
-    change it. Alternates are the other plans that are "ok" or "wait". Returns {"style", "alternates"}; style is
-    None when there is no plan at all.
+    (rebound) buy, then a discount ladder, then the trend short (a Downtrend or Breaking-down name no buy fits).
+    With none, the trend plan stands: its "No buy" or "Wait" says what would change it. Alternates are the other
+    plans that are "ok" or "wait", so a name with both a buy and a short lists both. Returns {"style",
+    "alternates"}; style is None when there is no plan at all.
     """
     present = {style: plan for style, plan in plans.items() if plan is not None}
     ok = [style for style in PLAN_STYLES if style in present and present[style].status == "ok"]
