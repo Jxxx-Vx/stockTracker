@@ -1,71 +1,125 @@
-/* The News tab (addendum A5, A14): every headline that names its ticker from the last 72 hours, with ticker filter
-   chips. Rows come from /api/news (all tickers) or /api/news?symbol=X (one), fetched when the tab opens, when a
-   chip is chosen and on every refresh. Two columns: Top stories (research's key headlines, then the newest real
-   headline of each ticker) and Latest (the rest, in time groups, with fund-holdings filings folded into one row
-   per group; see newsgroup.js). Headline text is shown as text; a link is kept only when it is http(s). The
-   header's search narrows both columns to headlines holding every word (A22). */
+/* The News tab: a briefing. Every headline that names one of your tickers in the last 72 hours, from /api/news
+   (all tickers) or /api/news?symbol=X (one), fetched when the tab opens, when a ticker is chosen and on every
+   refresh.
+   - The ticker strip: each ticker with its news tone (a dot) and headline count; click to filter, All clears.
+   - Top stories (left): headlines about the same event are folded into one story, ranked by how many outlets
+     carry it (research's key headlines first); each story opens to show every source.
+   - Latest (right): a dense wire, one line per headline (time, tone, tickers, title, source) in time groups, with
+     the fund-holdings filings folded into one row per group (newsgroup.js). Time and tone filters sit in its head.
+   Headline text is shown as text; a link is kept only when it is http(s). The header's search narrows both. */
 
 import { searchFor, setFiltered, state } from '../app.js';
-import { groupOf, latestGroups, topStories } from './newsgroup.js';
+import { groupOf, isNoise, latestGroups } from './newsgroup.js';
 import { hasWords } from './tables.js';
-import { ago, api, changeTag, esc, safeLink } from './util.js';
+import { ago, api, esc, safeLink } from './util.js';
 
 const $ = id => document.getElementById(id);
 const TONES = { positive: ['pos', 'Positive'], negative: ['neg', 'Negative'], mixed: ['mix', 'Mixed'] };
 const EMPTY_ALL = 'No headlines naming your tickers in the last 72 hours.';
-
-// The rows shown and which filter they are for (undefined: none loaded yet), the per-ticker counts, the
-// All count from the last unfiltered load, the fetch in flight, and which groups' filings rows are open.
-const local = { rows: null, shownFor: undefined, counts: {}, allCount: null, error: null, seq: 0, open: new Set(), time: 'all', tone: 'all' };
+const STORIES_SHOWN = 12;
+const SAME_STORY = 0.34;   // word overlap (Jaccard) at which two titles count as the same story
+const STOP = new Set(('a an the of to in on for and or but is are was were be as at by with from its it this that '
+  + 'after amid over into than more says say said new why how what stock stocks shares here you your will can '
+  + 'could may today week up down').split(' '));
 const TIME_KEEP = { all: () => true, today: g => g === 'hour' || g === 'today', hour: g => g === 'hour' };
 
-/** The heat board: a tile per ticker, coloured by its news tone (the trend row's word) and sized by how many
-    headlines name it; the busiest get wider tiles. Clicking one filters the feed; All clears it. */
-function chips(data) {
+// The rows shown and which filter they are for (undefined: none loaded yet), the per-ticker counts, the All count
+// from the last unfiltered load, the fetch in flight, which filings rows and stories are open, and the filters.
+const local = {
+  rows: null, shownFor: undefined, counts: {}, allCount: null, error: null, seq: 0,
+  open: new Set(), openStories: new Set(), time: 'all', tone: 'all',
+};
+
+const toneOf = h => TONES[h.tone] ?? TONES.mixed;
+
+function strip(data) {
   const symbols = Object.keys(data.tickers ?? {});
   for (const symbol of Object.keys(local.counts)) if (!symbols.includes(symbol)) symbols.push(symbol);
-  const chosen = state.selected.news ?? null;
-  const rowOf = s => (data.trend ?? []).find(r => r.symbol === s) ?? {};
   const count = s => local.counts[s] ?? 0;
   symbols.sort((a, b) => count(b) - count(a) || a.localeCompare(b));
-  const max = Math.max(1, ...symbols.map(count));
-  const tile = s => {
-    const row = rowOf(s);
-    const n = count(s);
-    const [cls, word] = TONES[row.news_word] ?? (n ? TONES.mixed : ['none', 'No news']);
-    const size = n >= max * 0.6 ? 'big' : n >= max * 0.3 ? 'mid' : '';
-    const move = data.tickers?.[s]?.move ?? row.move;
-    const plural = n === 1 ? '' : 's';
-    return `<button class="ntile t-${cls} ${size}" type="button" data-chip="${esc(s)}" aria-pressed="${s === chosen}" title="${esc(`${s}: ${n} headline${plural}, ${word.toLowerCase()} tone`)}">`
-      + `<span class="ttk">${esc(s)}</span><span class="tn">${esc(n)}</span>`
-      + `<span class="tw">${esc(word)}${Number.isFinite(move) ? ` · ${changeTag(move)}` : ''}</span></button>`;
-  };
-  const all = `<button class="ntile all" type="button" data-chip="" aria-pressed="${chosen === null}"><span class="ttk">All</span>`
-    + `<span class="tn">${esc(local.allCount ?? '')}</span><span class="tw">every ticker</span></button>`;
-  $('n-chips').innerHTML = all + symbols.map(tile).join('');
+  const chosen = state.selected.news ?? null;
+  const word = s => (data.trend ?? []).find(r => r.symbol === s)?.news_word;
+  const chip = (value, label, n, tone) => `<button class="nchip" type="button" data-chip="${esc(value ?? '')}" aria-pressed="${value === chosen}">`
+    + `${tone ? `<i class="ndot t-${tone}"></i>` : ''}${esc(label)}${n != null ? `<small>${esc(n)}</small>` : ''}</button>`;
+  $('n-chips').innerHTML = chip(null, 'All', local.allCount, null)
+    + symbols.map(s => chip(s, s, count(s), (TONES[word(s)] ?? (count(s) ? TONES.mixed : ['none']))[0])).join('');
 }
 
-/** One headline card: the sentiment is the left border's colour (its word in the tooltip). */
-function card(h, nowIso, chosen) {
-  const [cls, word] = TONES[h.tone] ?? TONES.mixed;
+// --- stories: headlines folded by shared words ------------------------------------------------------------------
+
+function words(title) {
+  return new Set(String(title ?? '').toLowerCase().replace(/[^a-z0-9$%. ]+/g, ' ').split(/\s+/)
+    .map(w => w.replace(/\.$/, '')).filter(w => w.length > 2 && !STOP.has(w)));
+}
+
+function overlap(a, b) {
+  let shared = 0;
+  for (const w of a) if (b.has(w)) shared += 1;
+  return shared / (a.size + b.size - shared || 1);
+}
+
+/** Folds the headlines into stories: each joins the first story whose lead it overlaps enough with. Biggest first,
+    research's key headlines ahead of their size. */
+function stories(rows) {
+  const out = [];
+  const newest = [...rows].sort((a, b) => (Date.parse(b.published) || 0) - (Date.parse(a.published) || 0));
+  for (const h of newest) {
+    if (isNoise(h.title)) continue;
+    const w = words(h.title);
+    const home = out.find(s => overlap(s.words, w) >= SAME_STORY);
+    if (home) home.items.push(h);
+    else out.push({ words: w, items: [h] });
+  }
+  for (const s of out) {
+    s.lead = s.items.find(h => h.key) ?? s.items[0];
+    s.key = s.items.some(h => h.key);
+    s.tickers = [...new Set(s.items.flatMap(h => h.tickers ?? []))];
+    s.sources = new Set(s.items.map(h => h.source)).size;
+    const tally = { pos: 0, neg: 0, mix: 0 };
+    for (const h of s.items) tally[toneOf(h)[0]] += 1;
+    s.tone = tally.neg > tally.pos && tally.neg >= tally.mix ? 'neg' : tally.pos > tally.neg && tally.pos >= tally.mix ? 'pos' : 'mix';
+  }
+  return out.sort((a, b) => (b.key - a.key) || (b.items.length - a.items.length)).slice(0, STORIES_SHOWN);
+}
+
+function story(s, nowIso, chosen) {
+  const id = s.lead.url || s.lead.title;
+  const [, word] = Object.values(TONES).find(([c]) => c === s.tone);
+  const tickers = s.tickers.map(t => `<span class="${t === chosen ? 'named' : ''}">${esc(t)}</span>`).join('');
+  const more = s.items.length > 1
+    ? `<details class="nmore" data-story="${esc(id)}"${local.openStories.has(id) ? ' open' : ''}><summary>${esc(s.items.length)} headlines · ${esc(s.sources)} source${s.sources === 1 ? '' : 's'}</summary>`
+      + `<ul>${s.items.map(h => `<li><span class="nsrc">${esc(h.source)}</span>${safeLink(h.url, h.title)}<span class="nage">${esc(ago(h.published, nowIso))}</span></li>`).join('')}</ul></details>`
+    : '';
+  return `<article class="nstory t-${s.tone}" title="${esc(word)}"><span class="vh">${esc(word)}: </span>`
+    + `<div class="ntks">${s.key ? '<span class="badge key">Key</span>' : ''}${tickers}</div>`
+    + `<h3 class="ntitle">${safeLink(s.lead.url, s.lead.title)}</h3>`
+    + `<div class="nmeta"><span class="nsrc">${esc(s.lead.source)}</span> · ${esc(ago(s.lead.published, nowIso))}</div>${more}</article>`;
+}
+
+// --- the wire ---------------------------------------------------------------------------------------------------
+
+function clock(iso) {
+  const at = new Date(iso);
+  return Number.isNaN(at.getTime()) ? '' : at.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Los_Angeles' });
+}
+
+function line(h, nowIso, chosen) {
+  const [cls, word] = toneOf(h);
   const tickers = (h.tickers ?? []).map(t => `<span class="${t === chosen ? 'named' : ''}">${esc(t)}</span>`).join('');
-  const key = h.key ? '<span class="badge key">Key</span>' : '';
-  return `<article class="ncard t-${cls}" title="${esc(word)}"><span class="vh">${esc(word)}: </span>`
-    + `<div class="ntks">${key}${tickers}</div>`
-    + `<div class="ntitle">${safeLink(h.url, h.title)}</div>`
-    + `<div class="nmeta"><span class="nsrc">${esc(h.source)}</span> · ${esc(ago(h.published, nowIso))}</div></article>`;
+  return `<li class="nline t-${cls}" title="${esc(word)}"><span class="vh">${esc(word)}: </span><time>${esc(clock(h.published))}</time>`
+    + `<i class="ndot t-${cls}"></i><span class="ntks">${tickers}</span><span class="ntitle">${safeLink(h.url, h.title)}</span>`
+    + `<span class="nsrc">${esc(h.source)}</span><span class="nage">${esc(ago(h.published, nowIso))}</span></li>`;
 }
 
 function group(g, nowIso, chosen) {
-  const cards = g.stories.map(h => card(h, nowIso, chosen)).join('');
+  const lines = g.stories.map(h => line(h, nowIso, chosen)).join('');
   const noise = g.noise.length
     ? `<details class="noise" data-group="${esc(g.id)}"${local.open.has(g.id) ? ' open' : ''}>`
-      + `<summary>Fund holdings filings <small>(${esc(g.noise.length)})</small><span class="caret">▸</span></summary>`
-      + `<div class="ngrid">${g.noise.map(h => card(h, nowIso, chosen)).join('')}</div></details>`
+      + `<summary>Fund holdings filings <small>(${esc(g.noise.length)})</small></summary>`
+      + `<ul class="nwire">${g.noise.map(h => line(h, nowIso, chosen)).join('')}</ul></details>`
     : '';
-  const count = g.stories.length + g.noise.length;
-  return `<section class="ngroup"><h3>${esc(g.label)} <small>${esc(count)}</small></h3>`
-    + `${cards ? `<div class="ngrid">${cards}</div>` : ''}${noise}</section>`;
+  return `<section class="ngroup"><h4>${esc(g.label)} <small>${esc(g.stories.length + g.noise.length)}</small></h4>`
+    + `${lines ? `<ul class="nwire">${lines}</ul>` : ''}${noise}</section>`;
 }
 
 function message(html) {
@@ -92,24 +146,23 @@ function list(data) {
     && (local.tone === 'all' || (h.tone ?? 'mixed') === local.tone));
   setFiltered('news', rows.length, all.length);
   const plural = all.length === 1 ? '' : 's';
-  sub.textContent = `${all.length} headline${plural} naming ${chosen ?? 'your tickers'} from the last 72 hours; each opens in a new tab`;
+  sub.textContent = `${all.length} headline${plural} naming ${chosen ?? 'your tickers'} · last 72 hours`;
   if (!rows.length) {
     let empty = chosen ? `No headlines naming ${chosen} in the last 72 hours.` : EMPTY_ALL;
     if (all.length) empty = 'No headline matches the filters or the search.';
     message(`<div class="empty">${esc(empty)}</div>`);
     return;
   }
-  const top = topStories(rows);
-  $('n-top').innerHTML = top.length ? top.map(h => card(h, data.now, chosen)).join('')
+  const top = stories(rows);
+  $('n-top').innerHTML = top.length ? top.map(s => story(s, data.now, chosen)).join('')
     : '<div class="empty">Only fund holdings filings here.</div>';
-  const groups = latestGroups(rows, data.now, new Set(top));
-  $('n-list').innerHTML = groups.length ? groups.map(g => group(g, data.now, chosen)).join('')
-    : '<div class="empty">Every headline is in Top stories.</div>';
+  const groups = latestGroups(rows, data.now);
+  $('n-list').innerHTML = groups.map(g => group(g, data.now, chosen)).join('');
 }
 
 function draw() {
   if (!state.data) return;
-  chips(state.data);
+  strip(state.data);
   list(state.data);
 }
 
@@ -137,7 +190,7 @@ function render() {
   load();
 }
 
-/** Preselects a ticker's chip (an "All AAPL news" link). */
+/** Preselects a ticker (an "All AAPL news" link). */
 function select(symbol) {
   state.selected.news = symbol ?? null;
   draw();
@@ -151,12 +204,6 @@ $('n-chips').addEventListener('click', event => {
   if (chip) select(chip.dataset.chip || null);
 });
 
-// A filings row stays open or shut across refreshes ('toggle' doesn't bubble, so listen on the way down).
-$('n-list').addEventListener('toggle', event => {
-  const id = event.target.dataset?.group;
-  if (id) (event.target.open ? local.open.add(id) : local.open.delete(id));
-}, true);
-
 $('n-filters').addEventListener('click', event => {
   const button = event.target.closest('button[data-time], button[data-tone]');
   if (!button) return;
@@ -165,6 +212,16 @@ $('n-filters').addEventListener('click', event => {
   for (const b of button.parentElement.children) b.setAttribute('aria-pressed', String(b === button));
   if (state.data) list(state.data);
 });
+
+// Open filings rows and stories stay open across refreshes ('toggle' doesn't bubble, so listen on the way down).
+$('n-list').addEventListener('toggle', event => {
+  const id = event.target.dataset?.group;
+  if (id) (event.target.open ? local.open.add(id) : local.open.delete(id));
+}, true);
+$('n-top').addEventListener('toggle', event => {
+  const id = event.target.dataset?.story;
+  if (id) (event.target.open ? local.openStories.add(id) : local.openStories.delete(id));
+}, true);
 
 /** Draws the list again for the header's search. */
 function filter() {

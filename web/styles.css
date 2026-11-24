@@ -463,65 +463,76 @@ h2.sec-dip { --sc: var(--sec-dip); }
 .hl-list .hl a:hover { text-decoration: underline; }
 .badge.key { color: var(--acct-claude); border-color: color-mix(in srgb, var(--acct-claude) 55%, transparent); }
 
-/* ---------- News: a chips bar, Top stories (about a third) and Latest in time groups ---------- */
-#v-news { grid-template-columns: minmax(0, 35fr) minmax(0, 65fr); grid-template-rows: auto minmax(0, 1fr); }
+/* ---------- News: a ticker strip, Top stories (events folded into one) and the Latest wire ---------- */
+#v-news { grid-template-columns: minmax(0, 40fr) minmax(0, 60fr); grid-template-rows: auto minmax(0, 1fr); }
 #n-bar { grid-column: 1 / -1; }
-/* the heat board: tone is the tile's colour, news volume its width */
-.nboard { display: grid; grid-template-columns: repeat(auto-fill, minmax(6.4rem, 1fr)); grid-auto-flow: row dense; gap: .4rem; padding: .1rem .9rem .8rem; }
-.ntile { --tone: var(--ink-3); display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 0 .4rem; min-width: 0; text-align: left;
-  padding: .45rem .6rem .5rem; border-radius: 10px; cursor: pointer; color: var(--ink); font: inherit;
-  background: color-mix(in srgb, var(--tone) 13%, var(--raised)); border: 1px solid color-mix(in srgb, var(--tone) 38%, transparent); }
-.ntile:hover { background: color-mix(in srgb, var(--tone) 22%, var(--raised)); }
-.ntile[aria-pressed=true] { border-color: var(--chrome); box-shadow: 0 0 0 1px var(--chrome) inset; }
-.ntile.mid { grid-column: span 2; } .ntile.big { grid-column: span 3; }
-.ntile.t-pos { --tone: var(--up); } .ntile.t-neg { --tone: var(--down); } .ntile.t-mix { --tone: var(--sec-news); }
-.ntile.t-none { --tone: var(--line); color: var(--ink-3); } .ntile.all { --tone: var(--chrome); }
-.ntile .ttk { font-family: var(--display); font-weight: 700; font-size: 1rem; }
-.ntile .tn { font-family: var(--mono); font-size: .95rem; color: var(--ink-2); }
-.ntile.big .ttk { font-size: 1.15rem; } .ntile.big .tn { font-size: 1.1rem; color: var(--ink); }
-.ntile .tw { grid-column: 1 / -1; font-size: .74rem; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* the feed's time and tone filters */
+.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.ndot { display: inline-block; width: .5rem; height: .5rem; border-radius: 50%; background: var(--ink-3); flex: none; }
+.ndot.t-pos { background: var(--up); } .ndot.t-neg { background: var(--down); } .ndot.t-mix { background: var(--sec-news); } .ndot.t-none { background: var(--line); }
+/* the ticker strip */
+.nstrip { display: flex; gap: .35rem; overflow-x: auto; padding: 0 .9rem .7rem; scrollbar-width: thin; }
+.nchip { display: inline-flex; align-items: center; gap: .4rem; flex: none; padding: .22rem .6rem; font: inherit; font-family: var(--display);
+  font-weight: 600; font-size: .85rem; color: var(--ink-2); background: transparent; border: 1px solid var(--line); border-radius: 999px; cursor: pointer; }
+.nchip small { font-family: var(--mono); font-weight: 400; font-size: .76rem; color: var(--ink-3); }
+.nchip:hover { color: var(--ink); border-color: var(--ink-3); }
+.nchip[aria-pressed=true] { color: var(--bg); background: var(--chrome); border-color: var(--chrome); }
+.nchip[aria-pressed=true] small { color: var(--bg); }
+/* filters */
 .nfilters { display: flex; gap: .5rem; flex-wrap: wrap; }
 .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .seg button { padding: .15rem .6rem; font: inherit; font-size: .8rem; color: var(--ink-3); background: transparent; border: 0; cursor: pointer; }
 .seg button + button { border-left: 1px solid var(--line); }
 .seg button:hover { color: var(--ink); }
 .seg button[aria-pressed=true] { color: var(--bg); background: var(--chrome); font-weight: 600; }
-#n-top { display: flex; flex-direction: column; gap: .5rem; padding: .1rem .9rem .8rem; }
-#n-list { padding: 0 .9rem .8rem; container-type: inline-size; }
-.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-.ncard { --tone: var(--ink-3); position: relative; display: flex; flex-direction: column; gap: .2rem; min-width: 0;
-  padding: .45rem .7rem .5rem; background: var(--raised); border: 1px solid var(--line); border-left: 3px solid var(--tone); border-radius: 10px; }
-.ncard:hover { border-color: var(--ink-3); border-left-color: var(--tone); }
-.ncard.t-pos { --tone: var(--up); } .ncard.t-neg { --tone: var(--down); } .ncard.t-mix { --tone: var(--ink-3); }
-.ntks { display: flex; flex-wrap: wrap; gap: .3rem; align-items: center; }
-.ntks { min-height: 1.25rem; }
-.ntks span { font-family: var(--display); font-weight: 600; font-size: .76rem; border: 1px solid var(--line); border-radius: 6px; padding: 0 .3rem; color: var(--ink-2); }
-.ntks span.named { color: var(--chrome); border-color: rgba(var(--acc), .45); }
-.ntks .badge.key { font-size: .72rem; }
-.ntitle { color: var(--ink); line-height: 1.3; min-height: 2.6em; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
-.ntitle a { text-decoration: none; }
+/* shared pieces */
+.ntks { display: inline-flex; flex-wrap: wrap; gap: .25rem; align-items: center; }
+.ntks span { font-family: var(--display); font-weight: 600; font-size: .72rem; border: 1px solid var(--line); border-radius: 5px; padding: 0 .28rem; color: var(--ink-2); }
+.ntks span.named { color: var(--chrome); border-color: var(--ink-3); }
+.ntitle a { color: inherit; text-decoration: none; }
 .ntitle a:hover { text-decoration: underline; text-decoration-color: var(--ink-3); }
-.nmeta { margin-top: auto; color: var(--ink-3); font-size: .8rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-#n-top .ncard { padding: .55rem .8rem .6rem; }
-#n-top .ntitle { font-size: .98rem; font-weight: 600; }
-#n-top .ncard { height: 6.9rem; flex: none; }
-.ngroup + .ngroup { margin-top: .4rem; }
-.ngroup h3 { position: sticky; top: 0; z-index: 1; padding: .5rem 0 .35rem; font-family: var(--display); font-size: .8rem; font-weight: 700;
-  letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); background: var(--bg); }
-.ngroup h3 small { font-weight: 400; color: var(--ink-3); margin-left: .3rem; letter-spacing: 0; }
-.ngrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 6.5rem; gap: .45rem; }
-.ngrid .ncard { height: 100%; }
-@container (max-width: 40rem) { .ngrid { grid-template-columns: minmax(0, 1fr); } }
-.noise { margin-top: .45rem; border: 1px dashed var(--line); border-radius: 10px; }
-.noise summary { list-style: none; cursor: pointer; padding: .35rem .7rem; font-size: .85rem; color: var(--ink-3); }
+.nsrc { color: var(--ink-2); } .nage { color: var(--ink-3); }
+/* Top stories */
+#n-top { display: flex; flex-direction: column; padding: 0 .9rem .8rem; }
+.nstory { --tone: var(--ink-3); position: relative; padding: .75rem 0 .8rem 1rem; border-bottom: 1px solid var(--line); }
+.nstory::before { content: ""; position: absolute; left: 0; top: .85rem; bottom: .9rem; width: 3px; border-radius: 3px; background: var(--tone); }
+.nstory.t-pos { --tone: var(--up); } .nstory.t-neg { --tone: var(--down); } .nstory.t-mix { --tone: var(--sec-news); }
+.nstory .ntitle { margin: .3rem 0 .25rem; font-family: var(--display); font-size: 1.05rem; font-weight: 600; line-height: 1.3; color: var(--ink); }
+.nstory:first-child .ntitle { font-size: 1.25rem; }
+.nstory .nmeta { font-size: .8rem; color: var(--ink-3); }
+.nmore { margin-top: .35rem; }
+.nmore summary { cursor: pointer; font-size: .78rem; color: var(--ink-3); list-style: none; }
+.nmore summary::-webkit-details-marker { display: none; }
+.nmore summary::before { content: "▸ "; }
+.nmore[open] summary::before { content: "▾ "; }
+.nmore summary:hover { color: var(--ink-2); }
+.nmore ul { list-style: none; margin: .35rem 0 0; padding: 0 0 0 .2rem; display: flex; flex-direction: column; gap: .3rem; }
+.nmore li { display: grid; grid-template-columns: 7rem minmax(0, 1fr) auto; gap: .6rem; font-size: .84rem; color: var(--ink-2); }
+.nmore li .nsrc { color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nmore li a { color: var(--ink-2); text-decoration: none; } .nmore li a:hover { color: var(--ink); }
+.nmore li .nage { font-size: .76rem; }
+/* the Latest wire */
+#n-list { padding: 0 .9rem .8rem; }
+.ngroup h4 { position: sticky; top: 0; z-index: 1; margin: 0; padding: .55rem 0 .3rem; font-family: var(--display); font-size: .74rem; font-weight: 700;
+  letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); background: var(--bg); border-bottom: 1px solid var(--line); }
+.ngroup h4 small { font-weight: 400; margin-left: .3rem; letter-spacing: 0; }
+.nwire { list-style: none; margin: 0; padding: 0; }
+.nline { display: grid; grid-template-columns: 4.6rem .5rem auto minmax(0, 1fr) auto 3.6rem; align-items: center; gap: .6rem;
+  padding: .38rem .3rem; border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent); font-size: .9rem; }
+.nline:hover { background: var(--raised); }
+.nline time { font-family: var(--mono); font-size: .78rem; color: var(--ink-3); }
+.nline .ntitle { color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nline .nsrc { font-size: .78rem; max-width: 9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nline .nage { font-size: .76rem; text-align: right; }
+.noise { margin: .3rem 0; }
+.noise summary { list-style: none; cursor: pointer; padding: .35rem .3rem; font-size: .8rem; color: var(--ink-3); }
 .noise summary::-webkit-details-marker { display: none; }
+.noise summary::before { content: "▸ "; } .noise[open] summary::before { content: "▾ "; }
 .noise summary:hover { color: var(--ink-2); }
-.noise summary small { font-size: inherit; }
-.noise .caret { display: inline-block; margin-left: .35rem; transition: transform .15s; }
-.noise[open] .caret { transform: rotate(90deg); }
-.noise .ngrid { padding: 0 .45rem .45rem; }
-.pad { padding: .8rem 0; }
+.noise .nline { opacity: .75; }
+body.compact #n-sub, body.compact .nline .ntks, body.compact .nline .nsrc, body.compact .nstory .ntks { display: none; }
+body.compact .nline { grid-template-columns: 4.2rem .5rem minmax(0, 1fr) 3.4rem; padding: .28rem .3rem; }
+body.compact .nstory { padding: .5rem 0 .55rem 1rem; } body.compact .nstory .ntitle, body.compact .nstory:first-child .ntitle { font-size: 1rem; }
+/* ---------- end News */
 
 /* ---------- Accounts tab (approved mockup) ---------- */
 #v-accounts { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.3fr); grid-template-rows: auto minmax(0, .62fr) minmax(0, 1fr); }
@@ -736,12 +747,7 @@ body.compact .plan .foot, body.compact .pbody .sechead > .sub { display: none; }
 body.compact .hl-list .hl-row:nth-child(n+4) { display: none; }
 
 /* News: titles, with the source and the age (the border keeps the tone) */
-body.compact .ncard .ntks, body.compact #n-sub { display: none; }
-body.compact .ntile .tw { display: none; } body.compact .ntile { padding: .3rem .5rem; }
-body.compact .nboard { grid-template-columns: repeat(auto-fill, minmax(5.2rem, 1fr)); }
-body.compact .ncard, body.compact #n-top .ncard { padding: .3rem .6rem .35rem; gap: .1rem; }
 body.compact .ntitle { -webkit-line-clamp: 1; line-clamp: 1; }
-body.compact #n-top .ntitle { font-size: 1rem; }
 
 /* Accounts: value, today, total return and vs QQQ; one line per trade; the log's steps as headlines */
 body.compact .acct { grid-template-columns: minmax(0, 1fr); padding-bottom: .5rem; }
@@ -759,8 +765,6 @@ body.compact .dstep.open .dhead h3::after { content: " ▾"; }
 body.compact .dstep.pending .dhead h3::after { content: none; }
 body.compact #d-pane .split.cs > :last-child { order: -1; }  /* Claude's note right under the plan */
 @media (max-width: 1600px) { .cline .cwhy { max-width: 8.5rem; } }
-body.compact .ngrid { grid-auto-rows: 3.3rem; }
-body.compact #n-top .ncard { height: 3.5rem; }
 body.compact .ntitle { min-height: 1.3em; }
 
 /* ---------- Auto switches (header button + popover): the server's automatic research, price updates and model.
