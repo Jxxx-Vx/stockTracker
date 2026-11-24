@@ -138,14 +138,16 @@ The app keeps the old events file, and throws this one away, if it isn't valid T
 You trade a simulated account called "Claude", which started with $100,000. Its state is in `<claude_account>` above. A second account trades the rule plans mechanically, so the two records can be compared. Decide your trades with your own judgment, using the plans as one input, and write them to this file as a JSON list. Each entry is one of these:
 
 ```
-{symbol, action: "buy"|"sell", style: "day"|"trend"|"dip", order: "market"|"limit"|"trigger",
- price (limit/trigger), stop (required for buy), target (optional), expires: "today"|"gtc",
- reason (≤ 300 chars)}
+{symbol, action: "buy"|"sell"|"cover", side: "long"|"short" (optional, default "long"),
+ style: "day"|"trend"|"dip", order: "market"|"limit"|"trigger", price (limit/trigger),
+ stop (required for buy), target (optional), expires: "today"|"gtc", reason (≤ 300 chars)}
 ```
 
 - A buy opens a position. `market` buys at the next price, `limit` buys when the price falls to `price`, and `trigger` buys when it rises to `price`. The stop must be below the entry, and a target above it.
 - A sell closes a position the account holds: `{symbol, action: "sell", order: "market"|"limit", price (limit), reason}`.
-- `{symbol, action: "update_stop", stop, reason}` moves an open position's stop. It can only move up, and must stay below the current price.
+- A short is a buy entry with `"side": "short"`: it sells short. `market` sells at the next price, `limit` sells when the price rises to `price` (a rally), and `trigger` sells when it falls to `price` (a breakdown). The stop must be above the entry, and a target below it. Styles `day` and `trend` only: dip buys are long only, and leveraged or inverse funds (SQQQ and the like) are never shorted.
+- A cover buys a short back: `{symbol, action: "cover", order: "market"|"limit", price (limit), reason}`. A `sell` only closes a long, and a `cover` only a short.
+- `{symbol, action: "update_stop", stop, reason}` moves an open position's stop. A long's can only move up, and must stay below the current price; a short's can only move down, and must stay above it.
 
 For example (the symbols are made up):
 
@@ -158,14 +160,16 @@ For example (the symbols are made up):
 
 The limits are the same for both accounts:
 
-- Long only, cash only, whole shares. The app sizes every trade; you can't choose the number of shares.
-- At most 10 open positions, and at most 3 day positions at once. One position per ticker: no buy in a ticker the account already holds.
+- Cash only, no leverage, whole shares. The app sizes every trade; you can't choose the number of shares.
+- Shorts are cash-secured. Opening one sets aside cash equal to 100% of its value as a reserve, marked to market every cycle (it grows as the price rises); the sale's proceeds are held and can't be spent, and buying power never goes below zero. A short is sized like a buy: risk per share is the stop minus the entry, under the same 15% risk budget, position cap and cash (reserve) limit. It pays a borrow fee of 0.5% a year on its entry value, accrued per calendar day held, and 0.05% slippage against you on each side. Dividends on shorts are ignored. Equity is cash plus the longs, less the cost to cover the shorts.
+- The snapshot carries rule-based short plans beside the buys: `short_plans` and `short_picks` (trend shorts for Downtrend and Breaking-down names) and `day_short_plans` and `day_short_picks` (the mirror of the day plans). They are in the plans list above.
+- At most 10 open positions, and at most 3 day positions at once, shorts included. One position per ticker, long or short: no buy or short in a ticker the account already holds.
 - Buys only in watchlist tickers. Leveraged funds are day trades only.
-- Day positions are sold at 12:55 PM PT, the last bar before the close (earlier on an early-close day), and day orders expire at the close. Trend orders with `"expires": "gtc"` stay until they fill or you replace them.
+- Day positions, long or short, are closed at 12:55 PM PT, the last bar before the close (earlier on an early-close day), and day orders expire at the close. Trend orders with `"expires": "gtc"` stay until they fill or you replace them.
 - A `"dip"` buy is a dip trade against the trend: a trigger above today's high is usual. It is sold at the close after 10 trading days unless its stop or target hits first, and it is sized like any other trade.
 - Orders fill only in the regular session, 6:30 AM to 1:00 PM PT, so orders written before the open can first fill at the open.
 
-This file replaces all your unfilled orders. Write `[]` to cancel them and place none. Your stops don't trail automatically: raise them with `update_stop`.
+This file replaces all your unfilled orders. Write `[]` to cancel them and place none. Your stops don't trail automatically: move them with `update_stop` (up for a long, down for a short).
 
 Write `reason` in plain English, at most 300 characters, since I read it in the decision log. The app drops any entry that breaks these rules and records why. If the file is missing or isn't a JSON list, your previous orders stay as they are.
 

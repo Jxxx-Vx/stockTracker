@@ -1240,7 +1240,7 @@ def test_prompt_template_states_the_contract():
     for label in ("**Case for**", "**Case against**", "**Verdict**", "**My entry**", "**Key headlines**"):
         assert label in template
     assert "This file replaces all your unfilled orders. Write `[]` to cancel them and place none." in template
-    assert "Your stops don't trail automatically: raise them with `update_stop`." in template
+    assert "Your stops don't trail automatically: move them with `update_stop` (up for a long, down for a short)." in template
     assert "macro | earnings | ipo | company | other" in template
     assert "high | medium | low" in template
     assert "single source" in template

@@ -381,6 +381,15 @@ def summarize_plans(meta: dict | None) -> str:
         "Discount ladders (quality names 20%+ under their 52-week high, bought in three tranches with one stop; the "
         "Rules account trades these, your orders can't add tranches):",
         *_plan_lines({s: p for s, p in (meta.get("discount_plans") or {}).items() if p.get("status") == "ok"}),
+        "",
+        "Trend shorts (Downtrend and Breaking-down names: sell short with the stop above, cover at the target "
+        "below; only the valid ones):",
+        *_plan_lines({s: p for s, p in (meta.get("short_plans") or {}).items() if p.get("status") in ("ok", "wait")}),
+        f"Short picks (the Rules account's): {', '.join(meta.get('short_picks') or []) or 'none'}",
+        "",
+        "Day shorts (from 5-minute bars, for one session; only the valid ones):",
+        *_plan_lines({s: p for s, p in (meta.get("day_short_plans") or {}).items() if p.get("status") == "ok"}),
+        f"Day short picks: {', '.join(meta.get('day_short_picks') or []) or 'none'}",
     ])
 
 
@@ -408,9 +417,18 @@ def _position_line(position: dict) -> str:
     else:
         now = "now unknown (no current price)"
     return (
-        f"- {position['symbol']}{_style(position)}: {_shares(position['shares'])}, entry {money(position['entry'])}, "
+        f"- {position['symbol']}{_style(position)}{_short(position)}: {_shares(position['shares'])}, "
+        f"entry {money(position['entry'])}, "
         f"stop {money(position['stop'])}{target}, {now}, opened {_pt_day(position['entry_at'])}"
     )
+
+
+def _short(row: dict) -> str:
+    """ ", SHORT (cash reserve $X)" for a short position or trade; "" for a long."""
+    if row.get("side") != "short":
+        return ""
+    reserve = f" (cash reserve {money(row['reserve'])})" if row.get("reserve") is not None else ""
+    return f", SHORT{reserve}"
 
 
 def _order_line(order: dict) -> str:
@@ -427,7 +445,8 @@ def _order_line(order: dict) -> str:
 def _trade_line(trade: dict) -> str:
     change = f" ({trade['pnl_pct']:+.1%})" if trade.get("pnl_pct") is not None else ""
     return (
-        f"- {trade['symbol']}{_style(trade)}: {_shares(trade['shares'])}, entry {money(trade['entry_price'])}, "
+        f"- {trade['symbol']}{_style(trade)}{_short(trade)}: {_shares(trade['shares'])}, "
+        f"entry {money(trade['entry_price'])}, "
         f"exit {money(trade['exit_price'])} on {_pt_day(trade['exit_at'])} ({trade['exit_reason']}), "
         f"P&L {_signed_money(trade['pnl'])}{change}"
     )
@@ -707,12 +726,14 @@ def _hand_over_orders(
     raw = parse_orders_text(orders_next.read_bytes().decode("utf-8", errors="replace"))
     if raw is None:
         return _orders_status("kept", ORDERS_NOT_A_LIST)
-    held = {position["symbol"]: position["stop"] for position in (account or {}).get("positions", [])}
+    positions = (account or {}).get("positions", [])
+    held = {position["symbol"]: position["stop"] for position in positions}
+    shorts = {position["symbol"] for position in positions if position.get("side") == "short"}
     tickers = {ticker.symbol: ticker for ticker in settings.tickers}
-    valid, dropped = validate_orders(raw, tickers=tickers, held=held, prices=prices)
+    valid, dropped = validate_orders(raw, tickers=tickers, held=held, prices=prices, shorts=shorts)
     if handed is not None:
         handed.extend(valid)
-    plans = {style: (meta or {}).get(f"{style}_plans") or {} for style in STYLES}
+    plans = {style: (meta or {}).get(f"{style}_plans") or {} for style in (*STYLES, "short", "day_short")}
     write_pending(
         p.data, valid=valid, dropped=dropped, started_at=started, model=model,
         session_date=orders_session_date(started), plans=plans,

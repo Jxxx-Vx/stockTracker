@@ -70,9 +70,9 @@ def test_validate_orders_accepts_a_buy_a_sell_and_a_stop_update():
     valid, dropped = validate(GOOD)
     assert dropped == []
     assert valid == [
-        {"symbol": "UPCO", "action": "buy", "style": "trend", "order": "limit", "price": 99.0, "stop": 95.0,
+        {"symbol": "UPCO", "action": "buy", "side": "long", "style": "trend", "order": "limit", "price": 99.0, "stop": 95.0,
          "target": 110.0, "expires": "gtc", "reason": "pullback"},
-        {"symbol": "DOWNCO", "action": "sell", "style": None, "order": "market", "price": None, "stop": None,
+        {"symbol": "DOWNCO", "action": "sell", "side": "long", "style": None, "order": "market", "price": None, "stop": None,
          "target": None, "expires": "gtc", "reason": "thesis broken"},
         {"symbol": "DOWNCO", "action": "update_stop", "stop": 95.0, "reason": "lock in"},
     ]
@@ -80,7 +80,7 @@ def test_validate_orders_accepts_a_buy_a_sell_and_a_stop_update():
 
 @pytest.mark.parametrize("change, reason", [
     ({"symbol": "NOPE"}, "unknown symbol"),
-    ({"action": "short"}, "action must be buy, sell or update_stop"),
+    ({"action": "short"}, "action must be buy, sell, cover or update_stop"),
     ({"stop": None}, "stop is required for a buy"),
     ({"stop": 99.5}, "stop must be below the entry"),
     ({"price": "99"}, "price must be a positive number"),
@@ -611,3 +611,93 @@ def test_unreadable_pending_file_is_set_aside(conn, tmp_path, text):
     assert (tmp_path / "orders.pending.bad.json").read_text(encoding="utf-8") == text
     assert _order(conn, order_id)["status"] == "open"
     assert len(_claude_orders(conn)) == 1
+
+
+# --- Shorts -------------------------------------------------------------------------
+
+
+SHORT = {"symbol": "UPCO", "action": "buy", "side": "short", "style": "trend", "order": "limit", "price": 101,
+         "stop": 105, "target": 93, "expires": "gtc", "reason": "failed rally at the 50-day"}
+
+
+def test_a_short_entry_is_valid_with_its_stop_above_and_target_below():
+    valid, dropped = validate([SHORT])
+    assert dropped == []
+    assert valid[0]["side"] == "short" and valid[0]["stop"] == 105.0 and valid[0]["target"] == 93.0
+
+
+def test_an_entry_without_a_side_is_a_long():
+    valid, _ = validate([GOOD[0]])
+    assert valid[0]["side"] == "long"
+
+
+@pytest.mark.parametrize("change, reason", [
+    ({"stop": 99}, "a short's stop must be above the entry"),
+    ({"target": 102}, "a short's target must be below the entry"),
+    ({"style": "dip"}, "dip buys are long only"),
+    ({"symbol": "LEVX", "style": "day", "price": 50, "stop": 52, "target": 45},
+     "leveraged and inverse funds are never shorted"),
+    ({"side": "sideways"}, "side must be long or short"),
+])
+def test_bad_shorts_are_dropped(change, reason):
+    _, dropped = validate([SHORT | change])
+    assert reasons(dropped) == [reason]
+
+
+def test_cover_and_sell_must_match_the_position_side():
+    held, shorts = {"DOWNCO": 110.0}, {"DOWNCO"}
+    cover = {"symbol": "DOWNCO", "action": "cover", "order": "market", "reason": "covered"}
+    sell = {"symbol": "DOWNCO", "action": "sell", "order": "market", "reason": "x"}
+    valid, dropped = validate_orders([cover, sell], tickers=TICKERS, held=held, prices=PRICES, shorts=shorts)
+    assert [v["action"] for v in valid] == ["cover"] and valid[0]["side"] == "short"
+    assert reasons(dropped) == ["a sell closes a long; cover a short"]
+    _, dropped = validate([cover])  # DOWNCO is held long here
+    assert reasons(dropped) == ["no open short to cover"]
+
+
+def test_a_short_stop_update_only_moves_down_and_stays_above_the_price():
+    held, shorts = {"DOWNCO": 110.0}, {"DOWNCO"}
+    run = lambda stop: validate_orders([update_stop(stop=stop)], tickers=TICKERS, held=held, prices=PRICES,
+                                       shorts=shorts)
+    assert run(105.0)[0][0]["stop"] == 105.0
+    assert reasons(run(112.0)[1]) == ["a short's stop can only move down"]
+    assert reasons(run(99.0)[1]) == ["a short's stop must be above the current price"]
+
+
+def _hold_short(conn, stop=110.0):
+    position_id = hold(conn, stop=stop)
+    conn.execute("UPDATE positions SET side = 'short' WHERE id = ?", (position_id,))
+    conn.commit()
+    return position_id
+
+
+def test_applying_a_short_places_a_sell_short_order(conn, tmp_path):
+    ensure_started(conn, pt(6, 0))
+    [valid], _ = validate([SHORT])
+    pending(tmp_path, [valid], plans={"short": {"UPCO": {"line": "Short a rally", "status": "ok", "entry": 101.0,
+                                                          "stop": 105.0}}})
+    apply_pending(conn, tmp_path, pt(6, 20), PRICES)
+    [order] = live_orders(conn, "claude")
+    assert order["side"] == "short" and order["stop"] == 105.0 and order["target"] == 93.0
+    log = json.loads(order["log"])[0]["lines"]
+    assert "Claude followed the rule plan" in log
+
+
+def test_applying_a_cover_and_a_lowered_stop_on_a_short(conn, tmp_path):
+    position_id = _hold_short(conn)
+    cover = {"symbol": "DOWNCO", "action": "cover", "side": "short", "style": None, "order": "market",
+             "price": None, "stop": None, "target": None, "expires": "gtc", "reason": "covered"}
+    pending(tmp_path, [update_stop(stop=104.0), cover])
+    apply_pending(conn, tmp_path, pt(6, 20), PRICES)
+    row = conn.execute("SELECT stop, log FROM positions WHERE id = ?", (position_id,)).fetchone()
+    assert row["stop"] == 104.0 and "stop lowered" in row["log"]
+    [order] = live_orders(conn, "claude")
+    assert order["side"] == "cover"
+
+
+def test_applying_a_sell_on_a_short_is_rejected(conn, tmp_path):
+    _hold_short(conn)
+    pending(tmp_path, [sell("DOWNCO")])
+    apply_pending(conn, tmp_path, pt(6, 20), PRICES)
+    row = conn.execute("SELECT status, status_reason FROM orders").fetchone()
+    assert (row["status"], row["status_reason"]) == ("rejected", "a sell closes a long; cover a short")
