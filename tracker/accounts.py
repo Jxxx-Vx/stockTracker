@@ -25,6 +25,7 @@ from tracker.config import (
     ACCOUNT_REJECTED_SHOWN,
     ACCOUNT_RISK_FRACTION,
     ACCOUNT_START_CASH,
+    BORROW_FEE_RATE,
     DISCOUNT_PART_SOLD,
     EQUITY_GAP_MINUTES,
     HEAT_CAP,
@@ -51,7 +52,10 @@ ACCOUNTS = ("rules", "claude")
 PERSONA_PREFIX = "persona:"  # a Traders persona's account: "persona:<id>", beside the two above
 DB_FILE = "accounts.db"
 LABELS = {"rules": "Rules", "claude": "Claude"}
-SIDES = ("buy", "sell")
+SIDES = ("buy", "sell", "short", "cover")  # buy and sell a long; sell short and buy to cover a short
+ENTRY_SIDES = ("buy", "short")
+EXIT_SIDES = ("sell", "cover")
+POSITION_SIDES = ("long", "short")
 STYLES = ("day", "trend", "dip", "discount")
 ORDER_TYPES = ("market", "limit", "trigger", "close_above")
 EXPIRES = ("today", "gtc")
@@ -60,6 +64,7 @@ LIVE_STATUSES = ("open", "armed")
 NOT_FILLED_STATUSES = ("rejected", "expired", "cancelled")
 EXIT_REASONS = (
     "stop", "target", "end of day", "end of day (late)", "trend stop", "sell order", "time stop", "part sale",
+    "cover order",
 )
 STEP_TITLES = {
     1: "Why this trade",
@@ -188,6 +193,7 @@ class Sizing:
     position_cap: float = ACCOUNT_POSITION_CAP
     heat: dict | None = None  # under a heat cap: {"cap", "used", "room"} in dollars of risk (portfolio_heat)
     heat_shares: int | None = None  # the shares the heat cap's room allows
+    side: str = "long"  # "short": a sell-short entry, its risk the stop above the entry
 
     @property
     def uncapped_shares(self) -> int:
@@ -223,6 +229,58 @@ def _shares(count: int) -> str:
 def _signed(value: float, text: str) -> str:
     """`text` (already unsigned) with + or the minus sign shown to the user."""
     return f"{_MINUS if value < 0 else '+'}{text}"
+
+
+def side_of(position: Mapping) -> str:
+    """A position's side: "long", or "short" for a short sale. A row from before shorting is a long."""
+    side = position["side"] if "side" in position.keys() else None
+    return side if side in POSITION_SIDES else "long"
+
+
+def is_short(position: Mapping) -> bool:
+    return side_of(position) == "short"
+
+
+def opens(order_side: str) -> str:
+    """The position side an entry order opens: "short" for a sell-short order, else "long"."""
+    return "short" if order_side == "short" else "long"
+
+
+def borrow_fee(shares: float, entry: float, entry_at: str | datetime, now: datetime | None) -> float:
+    """A short's borrow fee so far: BORROW_FEE_RATE a year on its entry value, per calendar day held (none on the
+    day it opened), in dollars."""
+    if now is None:
+        now = datetime.now(ET)
+    opened = datetime.fromisoformat(entry_at) if isinstance(entry_at, str) else entry_at
+    days = max((now.astimezone(ET).date() - opened.astimezone(ET).date()).days, 0)
+    return round(shares * entry * BORROW_FEE_RATE * days / 365, 2)
+
+
+def position_pnl(position: Mapping, price: float, now: datetime | None = None) -> float:
+    """An open position's P&L at `price`: a long gains as it rises, a short as it falls, less its borrow fee."""
+    shares, entry = position["shares"], position["entry_price"]
+    if is_short(position):
+        return round((entry - price) * shares - borrow_fee(shares, entry, position["entry_at"], now), 2)
+    return round((price - entry) * shares, 2)
+
+
+def position_value(position: Mapping, price: float, now: datetime | None = None) -> float:
+    """What an open position adds to equity at `price`. A long is its market value. A short gave up its entry
+    value in cash as the reserve when it opened, so it is that back plus its P&L: the reserve and the held
+    proceeds less the cost to cover it now, less the borrow fee."""
+    if is_short(position):
+        return position["shares"] * position["entry_price"] + position_pnl(position, price, now)
+    return position["shares"] * price
+
+
+def exit_slipped(price: float, side: str) -> tuple[float, str]:
+    """Closing a position at `price` after slippage against us, rounded to cents, with its slippage line: a long
+    sells lower, a short buys back higher."""
+    if side == "short":
+        fill = round(price * (1 + SLIPPAGE), 2)
+        return fill, f"slippage +{SLIPPAGE:.2%} = {money(fill - price)} → {money(fill)}"
+    fill = round(price * (1 - SLIPPAGE), 2)
+    return fill, f"slippage {_MINUS}{SLIPPAGE:.2%} = {money(price - fill)} → {money(fill)}"
 
 
 def _held(delta: timedelta) -> str:
@@ -278,6 +336,8 @@ _ADDED_COLUMNS = (
     ("orders", "ladder", "TEXT"),
     ("accounts", "position_cap", "REAL"),
     ("accounts", "max_positions", "INTEGER"),
+    ("positions", "side", "TEXT NOT NULL DEFAULT 'long'"),  # every position from before shorting is a long
+    ("positions", "borrow_fee", "REAL"),                     # a closed short's borrow fee, in dollars
 )
 
 
@@ -493,7 +553,7 @@ def _whole(amount: float, per_share: float) -> int:
 
 def size_position(
     equity: float, cash: float, entry: float, stop: float, risk_fraction: float = ACCOUNT_RISK_FRACTION,
-    position_cap: float = ACCOUNT_POSITION_CAP, heat: dict | None = None,
+    position_cap: float = ACCOUNT_POSITION_CAP, heat: dict | None = None, side: str = "long",
 ) -> Sizing:
     """A11's sizing: the fewest shares allowed by the risk budget, the position cap and the cash, and under a
     portfolio heat cap (`heat`, from portfolio_heat with a cap) the shares its room leaves.
@@ -502,9 +562,12 @@ def size_position(
     regime-scaled buy (tracker.regime) or a persona's own risk. `position_cap` is the most of equity one position
     may take; a persona's may be less. On a tie the binding limit is cash, then the position cap, then the heat
     cap, then risk.
+
+    A short (`side` "short") risks the stop above the entry, stop − entry a share, and its cash limit is the
+    buying power: the short reserves cash equal to 100% of its value, so no short ever uses leverage.
     """
     risk_budget = risk_fraction * equity
-    risk_per_share = entry - stop
+    risk_per_share = stop - entry if side == "short" else entry - stop
     limits = {
         "cash": _whole(cash, entry),
         "position cap": _whole(position_cap * equity, entry),
@@ -531,6 +594,7 @@ def size_position(
         position_cap=position_cap,
         heat=heat,
         heat_shares=limits.get("heat cap"),
+        side=side,
     )
 
 
@@ -548,18 +612,40 @@ def heat_line(s: Sizing) -> str | None:
 def sizing_lines(s: Sizing, entry: float, stop: float) -> list[str]:
     """Step 3 of the decision log: the sizing worked through, naming the binding limit."""
     heat = heat_line(s)
-    return [
+    if s.side == "short":
+        per_share = (
+            f"risk per share = stop {_MINUS} entry = {money(stop)} {_MINUS} {money(entry)} = "
+            f"{money(s.risk_per_share)} (a short loses as the price rises) → the risk limit allows "
+            f"{_shares(s.risk_shares)}"
+        )
+        cash = (
+            f"cash available: {money(s.cash)}; a short reserves 100% of its value in cash, so it allows "
+            f"{_shares(s.cash_shares)}"
+        )
+    else:
+        per_share = (
+            f"risk per share = entry {_MINUS} stop = {money(entry)} {_MINUS} {money(stop)} = "
+            f"{money(s.risk_per_share)} → the risk limit allows {_shares(s.risk_shares)}"
+        )
+        cash = f"cash available: {money(s.cash)} → {_shares(s.cash_shares)}"
+    lines = [
         f"equity at the time: {money(s.equity)}",
         f"risk budget: {round(s.risk_fraction * 100, 2):g}% = {money(s.risk_budget)}",
-        f"risk per share = entry {_MINUS} stop = {money(entry)} {_MINUS} {money(stop)} = {money(s.risk_per_share)} "
-        f"→ the risk limit allows {_shares(s.risk_shares)}",
+        per_share,
         f"position cap: {s.position_cap:.0%} of equity = {money(s.position_cap * s.equity)} "
         f"→ {_shares(s.cap_shares)}",
-        f"cash available: {money(s.cash)} → {_shares(s.cash_shares)}",
+        cash,
         *([heat] if heat else []),
         f"chosen: {_shares(s.shares)}, limited by {_BINDING_WORDS[s.binding]}",
         f"at risk: {money(s.dollars_at_risk)} ({s.pct_at_risk:.1%} of the account)",
     ]
+    if s.side == "short" and s.shares:
+        reserve = s.shares * entry
+        lines.append(
+            f"short {_shares(s.shares)}: {money(reserve)} of cash is set aside as the reserve (100% of the value, "
+            "marked to market each cycle); the sale's proceeds are held and can't be spent"
+        )
+    return lines
 
 
 def heat_too_small(s: Sizing) -> str | None:
@@ -619,9 +705,46 @@ def sell_fill(order_type: str, level: float | None, bar: Bar) -> tuple[float, li
     raise ValueError(f"unknown sell order type {order_type!r}")
 
 
-def exit_fill(stop: float, target: float | None, bar: Bar) -> tuple[str, float, list[str]] | None:
+def short_fill(order_type: str, level: float | None, bar: Bar) -> tuple[float, list[str]] | None:
+    """A sell-short order's fill on a bar, or None when it doesn't fill. A limit sells a rally up to its level,
+    a trigger a fall through it; both get the worse of the level and the close, and slippage lowers the sale."""
+    if order_type == "limit":
+        if not bar.high >= level:
+            return None
+        return _slipped(max(level, bar.close), "sell", "short limit reached; fill = max(limit, bar close)")
+    if order_type == "trigger":
+        if not bar.low <= level:
+            return None
+        return _slipped(min(level, bar.close), "sell", "short trigger crossed; fill = min(trigger, bar close)")
+    if order_type == "market":
+        return _slipped(bar.close, "sell", "sell-short market order; fill = bar close")
+    raise ValueError(f"unknown sell-short order type {order_type!r}")
+
+
+def cover_fill(order_type: str, level: float | None, bar: Bar) -> tuple[float, list[str]] | None:
+    """A buy-to-cover order's fill on a bar, or None when it doesn't fill."""
+    if order_type == "limit":
+        if not bar.low <= level:
+            return None
+        return _slipped(min(level, bar.close), "buy", "cover limit reached; fill = min(limit, bar close)")
+    if order_type == "market":
+        return _slipped(bar.close, "buy", "buy-to-cover market order; fill = bar close")
+    raise ValueError(f"unknown buy-to-cover order type {order_type!r}")
+
+
+def exit_fill(
+    stop: float, target: float | None, bar: Bar, side: str = "long"
+) -> tuple[str, float, list[str]] | None:
     """A position's stop or target on a bar: ("stop" | "target", fill, lines). The stop is checked first,
-    so a bar that crosses both is a stop."""
+    so a bar that crosses both is a stop. A short's stop sits above it and its target below; it buys to cover."""
+    if side == "short":
+        if bar.high >= stop:
+            fill, lines = _slipped(max(stop, bar.close), "buy", "stop hit; bought to cover at max(stop, bar close)")
+            return "stop", fill, lines
+        if target is not None and bar.low <= target:
+            fill, lines = _slipped(min(target, bar.close), "buy", "target hit; bought to cover at min(target, bar close)")
+            return "target", fill, lines
+        return None
     if bar.low <= stop:
         fill, lines = _slipped(min(stop, bar.close), "sell", "stop hit; fill = min(stop, bar close)")
         return "stop", fill, lines
@@ -673,9 +796,12 @@ def place_order(
     `position_cap` caps this buy below the account's own cap (a discount tranche takes its share of the name cap).
     `ladder` is a discount tranche's ladder record: the levels, the shared stop and target and its tranche number.
     A discount buy may add a tranche to a name the account already holds in discount tranches.
+
+    `side` "short" sells short (market, limit above the price or trigger below it) with its stop above the entry
+    and its target below; "cover" buys a short back (market or limit), as "sell" closes a long.
     """
     _require(is_account(account), f"unknown account {account!r}")
-    _require(side in SIDES, f"side must be buy or sell, got {side!r}")
+    _require(side in SIDES, f"side must be buy, sell, short or cover, got {side!r}")
     _require(style in STYLES, f"style must be day, trend, dip or discount, got {style!r}")
     _require(position_cap is None or (_number(position_cap) is not None and position_cap <= 1),
              f"bad position cap {position_cap!r}")
@@ -688,8 +814,12 @@ def place_order(
     if side == "buy":
         _require(type in ORDER_TYPES, f"unknown order type {type!r}")
         _require(stop is not None, "a buy needs a stop")
+    elif side == "short":
+        _require(type in ("market", "limit", "trigger"), f"a short is market, limit or trigger, got {type!r}")
+        _require(stop is not None, "a short needs a stop")
+        _require(style != "discount" and ladder is None, "discount ladders are long only")
     else:
-        _require(type in ("market", "limit"), f"a sell is market or limit, got {type!r}")
+        _require(type in ("market", "limit"), f"a {side} is market or limit, got {type!r}")
     _require(type == "market" or price is not None, f"a {type} order needs a price")
     _require(cap is None or (side == "buy" and type == "market"), "only a buy market order takes a cap")
     with conn:
@@ -805,22 +935,26 @@ def session_orders(conn: sqlite3.Connection, account: str, session: date) -> lis
 
 
 def _orders(
-    conn: sqlite3.Connection, account: str | Iterable[str] | None, statuses: tuple[str, ...], side: str | None = None
+    conn: sqlite3.Connection, account: str | Iterable[str] | None, statuses: tuple[str, ...],
+    side: str | tuple[str, ...] | None = None,
 ) -> list[sqlite3.Row]:
     where, names = _scope(account)
     sql = f"SELECT * FROM orders WHERE status IN ({', '.join('?' * len(statuses))}) AND {where}"
     params: list = [*statuses, *names]
     if side is not None:
-        sql += " AND side = ?"
-        params.append(side)
+        sides = (side,) if isinstance(side, str) else tuple(side)
+        sql += f" AND side IN ({', '.join('?' * len(sides))})"
+        params.extend(sides)
     return conn.execute(sql + " ORDER BY id", params).fetchall()
 
 
 def _order_line(order: sqlite3.Row) -> str:
-    """Step 2's first line: the order type and its level ("trigger order at $286.95", "market order")."""
+    """Step 2's first line: the order type and its level ("trigger order at $286.95", "market order"); a short's
+    says "sell-short", a cover's "buy-to-cover"."""
+    kind = {"short": "sell-short ", "cover": "buy-to-cover "}.get(order["side"], "")
     if order["type"] == "market":
-        return "market order" if order["cap"] is None else f"market order, up to {money(order['cap'])}"
-    return f"{order['type']} order at {money(order['price'])}"
+        return f"{kind}market order" if order["cap"] is None else f"{kind}market order, up to {money(order['cap'])}"
+    return f"{kind}{order['type']} order at {money(order['price'])}"
 
 
 # --- Positions --------------------------------------------------------------------
@@ -849,20 +983,38 @@ def _on_entry_bar(position: sqlite3.Row, bar: Bar) -> bool:
 def _close(
     conn: sqlite3.Connection, position: sqlite3.Row, fill: float, exit_reason: str, lines: list[str], now: datetime
 ) -> None:
-    """Sell the position at `fill` and log step 5: the given lines, then the result."""
+    """Sell the position at `fill` (buy a short back) and log step 5: the given lines, then the result.
+
+    A short gets back its cash reserve (its entry value) plus its P&L, (entry − fill) × shares less the borrow fee.
+    """
     shares, entry = position["shares"], position["entry_price"]
-    pnl = round((fill - entry) * shares, 2)
-    change = (fill - entry) / entry
-    result = [f"P&L {_signed(pnl, money(abs(pnl)))} ({_signed(round(change, 3), f'{abs(change):.1%}')})"]
-    risk = entry - position["initial_stop"]
+    short = is_short(position)
+    fee = borrow_fee(shares, entry, position["entry_at"], now) if short else 0.0
+    gain = (entry - fill) if short else (fill - entry)
+    pnl = round(gain * shares - fee, 2)
+    change = pnl / (entry * shares) if short else (fill - entry) / entry
+    result = []
+    if short:
+        days = max((now.astimezone(ET).date() - datetime.fromisoformat(position["entry_at"]).astimezone(ET).date()).days, 0)
+        result.append(
+            f"short {_shares(shares)} bought back to cover at {money(fill)}; the {money(shares * entry)} cash reserve "
+            "is released"
+        )
+        result.append(
+            f"borrow fee: {BORROW_FEE_RATE:.1%} a year on {money(shares * entry)} for {days} day"
+            f"{'' if days == 1 else 's'} = {money(fee)}"
+        )
+    result.append(f"P&L {_signed(pnl, money(abs(pnl)))} ({_signed(round(change, 3), f'{abs(change):.1%}')})")
+    risk = (position["initial_stop"] - entry) if short else (entry - position["initial_stop"])
     if risk > 0:
-        r_multiple = (fill - entry) / risk
+        r_multiple = gain / risk
         result.append(f"{_signed(round(r_multiple, 1), f'{abs(r_multiple):.1f}R')} against the planned risk")
     result.append(_held(now - datetime.fromisoformat(position["entry_at"])))
-    _add_cash(conn, position["account"], shares * fill)
+    _add_cash(conn, position["account"], shares * entry + pnl if short else shares * fill)
     conn.execute(
-        "UPDATE positions SET status = 'closed', exit_price = ?, exit_at = ?, exit_reason = ?, pnl = ? WHERE id = ?",
-        (fill, _iso(now), exit_reason, pnl, position["id"]),
+        "UPDATE positions SET status = 'closed', exit_price = ?, exit_at = ?, exit_reason = ?, pnl = ?, "
+        "borrow_fee = ? WHERE id = ?",
+        (fill, _iso(now), exit_reason, pnl, fee if short else None, position["id"]),
     )
     _append(conn, "positions", position["id"], [_entry(5, [*lines, *result], now)])
 
@@ -879,12 +1031,12 @@ def _sell_part(conn: sqlite3.Connection, position: sqlite3.Row, fill: float, lin
         return
     cursor = conn.execute(
         "INSERT INTO positions (account, symbol, style, shares, entry_price, entry_at, entry_bar_ts, stop, "
-        "initial_stop, target, status, entry_reason, order_id, log) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)",
+        "initial_stop, target, status, entry_reason, order_id, log, side) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)",
         (
             position["account"], position["symbol"], position["style"], sold, position["entry_price"],
             position["entry_at"], position["entry_bar_ts"], position["stop"], position["initial_stop"],
-            position["target"], position["entry_reason"], position["order_id"], position["log"],
+            position["target"], position["entry_reason"], position["order_id"], position["log"], side_of(position),
         ),
     )
     part = _position(conn, cursor.lastrowid)
@@ -916,14 +1068,21 @@ def close_position(
 
 
 def raise_stop(conn: sqlite3.Connection, position_id: int, new_stop: float, why: str, now: datetime) -> bool:
-    """Move an open position's stop up, logging `why` as step 4. False, and nothing changes, unless it is higher."""
+    """Tighten an open position's stop, logging `why` as step 4: a long's moves up, a short's (above the price)
+    moves down. False, and nothing changes, unless the new stop is tighter."""
     with conn:
         position = _position(conn, position_id)
-        if position is None or position["status"] != "open" or not new_stop > position["stop"]:
+        if position is None or position["status"] != "open":
+            return False
+        tighter = new_stop < position["stop"] if is_short(position) else new_stop > position["stop"]
+        if not tighter:
             return False
         conn.execute("UPDATE positions SET stop = ? WHERE id = ?", (float(new_stop), position_id))
         _append(conn, "positions", position_id, [_entry(4, [why], now)])
     return True
+
+
+tighten_stop = raise_stop  # the side-neutral name
 
 
 # --- Fills ------------------------------------------------------------------------
@@ -963,12 +1122,13 @@ def process_fills(
     with conn:
         _exits(conn, now, bars, accounts)
         _sell_orders(conn, now, bars, accounts)
-        for order in _orders(conn, accounts, ("open",), side="buy"):
+        for order in _orders(conn, accounts, ("open",), side=ENTRY_SIDES):
             bar = bars.get(order["symbol"])
             if order["type"] == "close_above" or bar is None:
                 continue
             judged, note = _as_seen(bar, order["created_at"], "the order")
-            filled = buy_fill(order["type"], order["price"], judged)
+            fill_rule = short_fill if order["side"] == "short" else buy_fill
+            filled = fill_rule(order["type"], order["price"], judged)
             if filled is not None:
                 _buy(conn, order, bar, note, *filled, prices, now)
 
@@ -980,7 +1140,7 @@ def _exits(conn: sqlite3.Connection, now: datetime, bars: Mapping[str, Bar], acc
         if bar is None or _on_entry_bar(position, bar):
             continue
         judged, note = _as_seen(bar, position["entry_at"], "the position opened")
-        hit = exit_fill(position["stop"], position["target"], judged)
+        hit = exit_fill(position["stop"], position["target"], judged, side_of(position))
         if hit is None:
             continue
         kind, fill, lines = hit
@@ -995,11 +1155,16 @@ def _exits(conn: sqlite3.Connection, now: datetime, bars: Mapping[str, Bar], acc
 
 
 def _sell_orders(conn: sqlite3.Connection, now: datetime, bars: Mapping[str, Bar], accounts=None) -> None:
-    """Open sell orders; one whose position has already closed (say, stopped out) is cancelled."""
-    for order in _orders(conn, accounts, ("open",), side="sell"):
-        held = [p for p in open_positions(conn, order["account"]) if p["symbol"] == order["symbol"]]
+    """Open sell orders (and buy-to-cover orders for shorts); one whose position has already closed (say, stopped
+    out) is cancelled."""
+    for order in _orders(conn, accounts, ("open",), side=EXIT_SIDES):
+        want = "short" if order["side"] == "cover" else "long"
+        held = [
+            p for p in open_positions(conn, order["account"]) if p["symbol"] == order["symbol"] and side_of(p) == want
+        ]
         if not held:
-            _set_status(conn, order["id"], "cancelled", "no open position to sell", now)
+            what = "no open short to cover" if want == "short" else "no open position to sell"
+            _set_status(conn, order["id"], "cancelled", what, now)
             continue
         position, bar = held[0], bars.get(order["symbol"])
         if bar is None or _on_entry_bar(position, bar):
@@ -1007,27 +1172,57 @@ def _sell_orders(conn: sqlite3.Connection, now: datetime, bars: Mapping[str, Bar
         judged, note = _as_seen(bar, order["created_at"], "the order")
         if not note:
             judged, note = _as_seen(bar, position["entry_at"], "the position opened")
-        filled = sell_fill(order["type"], order["price"], judged)
+        filled = (cover_fill if want == "short" else sell_fill)(order["type"], order["price"], judged)
         if filled is None:
             continue
         fill, fill_lines = filled
         why = [line for entry in json.loads(order["log"]) if entry["step"] == 1 for line in entry["lines"]]
         lines = [*why, _order_line(order), *json.loads(order["where_lines"]), _bar_line(bar), *note, *fill_lines]
-        _close(conn, position, fill, "sell order", lines, now)
+        _close(conn, position, fill, "cover order" if want == "short" else "sell order", lines, now)
         _set_status(conn, order["id"], "filled", "", now, position_id=position["id"])
 
 
-def _equity(conn: sqlite3.Connection, account: str, prices: Mapping[str, float]) -> float:
+def _equity(conn: sqlite3.Connection, account: str, prices: Mapping[str, float], now: datetime | None = None) -> float:
+    """Cash plus the longs at their prices, less the cost to cover the shorts (each short's reserve and held
+    proceeds count, less its borrow fee so far)."""
     value = _cash(conn, account)
     for position in open_positions(conn, account):
         price = _number(prices.get(position["symbol"])) or position["entry_price"]
-        value += position["shares"] * price
+        value += position_value(position, price, now)
+    return value
+
+
+def short_reserve(conn: sqlite3.Connection, account: str, prices: Mapping[str, float]) -> float:
+    """The cash the account's open shorts hold as their reserve: 100% of each one's value at its latest price."""
+    return sum(
+        p["shares"] * (_number(prices.get(p["symbol"])) or p["entry_price"])
+        for p in open_positions(conn, account) if is_short(p)
+    )
+
+
+def buying_power(
+    conn: sqlite3.Connection, account: str, prices: Mapping[str, float], now: datetime | None = None
+) -> float:
+    """The cash a new buy or short may use: the cash, plus what each short's marked-to-market reserve frees as it
+    falls (or less what it takes as it rises), less the borrow fees owed. With no shorts it is the cash."""
+    value = _cash(conn, account)
+    for position in open_positions(conn, account):
+        if is_short(position):
+            price = _number(prices.get(position["symbol"])) or position["entry_price"]
+            value += position_pnl(position, price, now)
     return value
 
 
 def _price_of(order: Mapping, prices: Mapping[str, float]) -> float | None:
     """The price a live buy would fill near: its level, else (a market order) the latest price, else its cap."""
     return _number(order["price"]) or _number(prices.get(order["symbol"])) or _number(order["cap"])
+
+
+def _open_risk(position: Mapping) -> float:
+    """A position's open risk in dollars: (entry − stop) × shares for a long, (stop − entry) × shares for a short;
+    a stop that has locked in the entry risks nothing."""
+    gap = position["stop"] - position["entry_price"] if is_short(position) else position["entry_price"] - position["stop"]
+    return max(gap, 0.0) * position["shares"]
 
 
 def portfolio_heat(
@@ -1041,16 +1236,19 @@ def portfolio_heat(
     as the fill would size it, oldest first, each on the cash the ones before it left. `exclude_order` leaves one
     order out (the one being filled). With `cap`, the dollars of risk under the cap are `cap` and `room`.
     """
-    equity, cash = _equity(conn, account, prices), _cash(conn, account)
+    equity, cash = _equity(conn, account, prices), buying_power(conn, account, prices)
     position_cap = _limits(conn, account)[0]
-    open_risk = sum(max(p["entry_price"] - p["stop"], 0.0) * p["shares"] for p in open_positions(conn, account))
+    open_risk = sum(_open_risk(p) for p in open_positions(conn, account))
     pending = 0.0
-    for order in _orders(conn, account, LIVE_STATUSES, side="buy"):
+    for order in _orders(conn, account, LIVE_STATUSES, side=ENTRY_SIDES):
         price, stop = _price_of(order, prices), _number(order["stop"])
-        if order["id"] == exclude_order or price is None or stop is None or not stop < price or cash <= 0:
+        side = opens(order["side"])
+        if order["id"] == exclude_order or price is None or stop is None or cash <= 0:
+            continue
+        if not (stop > price if side == "short" else stop < price):
             continue
         fraction = order["risk_fraction"] if order["risk_fraction"] is not None else ACCOUNT_RISK_FRACTION
-        sized = size_position(equity, cash, price, stop, fraction, _order_cap(order, position_cap))
+        sized = size_position(equity, cash, price, stop, fraction, _order_cap(order, position_cap), side=side)
         pending += sized.dollars_at_risk
         cash -= sized.shares * price
     used = open_risk + pending
@@ -1066,17 +1264,18 @@ def portfolio_heat(
 
 def heat_skip(
     conn: sqlite3.Connection, account: str, prices: Mapping[str, float], *, price: float | None, stop: float,
-    risk_fraction: float, cap: float = HEAT_CAP,
+    risk_fraction: float, cap: float = HEAT_CAP, side: str = "long",
 ) -> str | None:
     """Why a new buy at `price` (None: a market order, at the latest price) is skipped before it is placed: under
     the heat cap, with the open and pending risk already there, what would fit is under HEAT_MIN_FIT of what it
     would otherwise get. None when it may be placed (the fill sizes it under the cap again)."""
     price = _number(price)
-    if price is None or not stop < price:
+    if price is None or not (stop > price if side == "short" else stop < price):
         return None
     heat = portfolio_heat(conn, account, prices, cap)
     sized = size_position(
-        heat["equity"], _cash(conn, account), price, stop, risk_fraction, _limits(conn, account)[0], heat
+        heat["equity"], buying_power(conn, account, prices), price, stop, risk_fraction, _limits(conn, account)[0],
+        heat, side=side,
     )
     return heat_too_small(sized)
 
@@ -1111,6 +1310,7 @@ def _buy(
     `note` says when the bar was judged on its close only.
     """
     account, symbol, stop, target = order["account"], order["symbol"], order["stop"], order["target"]
+    side = opens(order["side"])
     held = open_positions(conn, account)
     position_cap, max_open, max_day = _limits(conn, account)
     sizing = None
@@ -1120,24 +1320,30 @@ def _buy(
         detail = [_bar_line(bar), *note, *fill_lines]
         same = [p for p in held if p["symbol"] == symbol]
         names = {p["symbol"] for p in held}
-        if same and not adds_tranche(order, same):
+        if same and (side == "short" or any(is_short(p) for p in same)):
+            problem = "already held" if all(side_of(p) == side for p in same) else "held on the other side"
+        elif same and not adds_tranche(order, same):
             problem = "already held"
         elif not same and len(names) >= max_open:
             problem = f"{max_open} positions already open"
         elif order["style"] == "day" and sum(p["style"] == "day" for p in held) >= max_day:
             problem = f"{max_day} day positions already open"
-        elif not stop < fill:
+        elif side == "long" and not stop < fill:
             problem = "stop is not below the fill price"
-        elif target is not None and not fill < target:
+        elif side == "long" and target is not None and not fill < target:
             problem = "fill is at or above the target"
+        elif side == "short" and not stop > fill:
+            problem = "stop is not above the short's fill price"
+        elif side == "short" and target is not None and not fill > target:
+            problem = "short fill is at or below the target"
         else:
             fraction = order["risk_fraction"] if order["risk_fraction"] is not None else ACCOUNT_RISK_FRACTION
             heat = None
             if order["heat_cap"] is not None:
                 heat = portfolio_heat(conn, account, prices, order["heat_cap"], exclude_order=order["id"])
             sizing = size_position(
-                _equity(conn, account, prices), _cash(conn, account), fill, stop, fraction,
-                _order_cap(order, position_cap), heat,
+                _equity(conn, account, prices, now), buying_power(conn, account, prices, now), fill, stop, fraction,
+                _order_cap(order, position_cap), heat, side=side,
             )
             problem = heat_too_small(sizing)
             if problem is not None:
@@ -1148,7 +1354,7 @@ def _buy(
     if problem is not None:
         _set_status(conn, order["id"], "rejected", problem, now, lines=[problem, *detail])
         return
-    _add_cash(conn, account, -sizing.shares * fill)
+    _add_cash(conn, account, -sizing.shares * fill)  # a long's cost, or a short's cash reserve
     log = json.loads(order["log"]) + [
         _entry(2, [_order_line(order), *json.loads(order["where_lines"]), _bar_line(bar), *note, *fill_lines], now),
         _entry(3, sizing_lines(sizing, fill, stop), now),
@@ -1156,11 +1362,11 @@ def _buy(
     ]
     cursor = conn.execute(
         "INSERT INTO positions (account, symbol, style, shares, entry_price, entry_at, entry_bar_ts, stop, "
-        "initial_stop, target, status, entry_reason, order_id, log) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)",
+        "initial_stop, target, status, entry_reason, order_id, log, side) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)",
         (
             account, symbol, order["style"], sizing.shares, fill, _iso(now), _iso(bar.ts), stop, stop, target,
-            order["reason"], order["id"], json.dumps(log, ensure_ascii=False),
+            order["reason"], order["id"], json.dumps(log, ensure_ascii=False), side,
         ),
     )
     _set_status(conn, order["id"], "filled", "", now, position_id=cursor.lastrowid)
@@ -1169,9 +1375,12 @@ def _buy(
 # --- Equity and the Accounts tab -------------------------------------------------
 
 
-def equity_of(conn: sqlite3.Connection, account: str, prices: Mapping[str, float]) -> float:
-    """Cash plus each open position at its latest price (its entry price when there is none)."""
-    return _equity(conn, account, prices)
+def equity_of(
+    conn: sqlite3.Connection, account: str, prices: Mapping[str, float], now: datetime | None = None
+) -> float:
+    """Cash plus each open long at its latest price (its entry price when there is none), less the cost to cover
+    each short."""
+    return _equity(conn, account, prices, now)
 
 
 def record_equity(
@@ -1184,7 +1393,7 @@ def record_equity(
             if _account(conn, account) is not None:
                 conn.execute(
                     "INSERT INTO equity (account, ts, equity, cash, qqq) VALUES (?, ?, ?, ?, ?)",
-                    (account, _iso(now), _equity(conn, account, prices), _cash(conn, account), qqq),
+                    (account, _iso(now), _equity(conn, account, prices, now), _cash(conn, account), qqq),
                 )
 
 
@@ -1224,14 +1433,34 @@ def tracker_fields(position: Mapping, price: float, now: datetime | None) -> dic
     the R multiple against the initial risk, the distance to the stop and to the target as fractions of the
     price, the 2R level standing in for a missing target, and the time held so far."""
     entry, stop, initial, target = position["entry_price"], position["stop"], position["initial_stop"], position["target"]
+    if is_short(position):  # the mirror: the stop above, the target below, gains as the price falls
+        risk = initial - entry
+        return {
+            "side": "short",
+            "r_multiple": (entry - price) / risk if risk > 0 else None,
+            "to_stop": (stop - price) / price if price > 0 else None,
+            "to_target": (price - target) / price if target is not None and price > 0 else None,
+            "two_r": entry - 2 * (stop - entry) if target is None and stop > entry else None,
+            "held": None if now is None else _held(now - datetime.fromisoformat(position["entry_at"]))[5:],
+        }
     risk = entry - initial
     return {
+        "side": "long",
         "r_multiple": (price - entry) / risk if risk > 0 else None,
         "to_stop": (price - stop) / price if price > 0 else None,
         "to_target": (target - price) / price if target is not None and price > 0 else None,
         "two_r": entry + 2 * (entry - stop) if target is None and entry > stop else None,
         "held": None if now is None else _held(now - datetime.fromisoformat(position["entry_at"]))[5:],
     }
+
+
+def _trade_pct(trade: Mapping) -> float | None:
+    """A closed trade's return: a long's on its price, a short's P&L (after its borrow fee) over its entry value."""
+    if not trade["exit_price"]:
+        return None
+    if is_short(trade):
+        return trade["pnl"] / (trade["entry_price"] * trade["shares"]) if trade["pnl"] is not None else None
+    return trade["exit_price"] / trade["entry_price"] - 1
 
 
 def account_view(
@@ -1242,7 +1471,7 @@ def account_view(
     row = _account(conn, account)
     started = None if row is None else datetime.fromisoformat(row["started_at"]).astimezone(ET).date()
     cash = ACCOUNT_START_CASH if row is None else row["cash"]
-    equity = ACCOUNT_START_CASH if row is None else _equity(conn, account, prices)
+    equity = ACCOUNT_START_CASH if row is None else _equity(conn, account, prices, now)
     total_return = equity / ACCOUNT_START_CASH - 1
     rows = conn.execute("SELECT * FROM equity WHERE account = ? ORDER BY ts, rowid", (account,)).fetchall()
 
@@ -1251,14 +1480,19 @@ def account_view(
         entry = position["entry_price"]
         latest = _number(prices.get(position["symbol"]))
         price = latest or entry
-        pnl = round((price - entry) * position["shares"], 2)
+        pnl = position_pnl(position, price, now)
+        short = is_short(position)
+        extra = {"reserve": round(position["shares"] * price, 2),
+                 "borrow_fee": borrow_fee(position["shares"], entry, position["entry_at"], now)} if short else {}
         positions.append(
             _dict(position)
-            | {"entry": entry, "price": price, "priced": latest is not None, "pnl": pnl, "pnl_pct": price / entry - 1}
+            | {"side": side_of(position), "entry": entry, "price": price, "priced": latest is not None, "pnl": pnl,
+               "pnl_pct": (entry - price) / entry if short else price / entry - 1}
+            | extra
             | tracker_fields(position, price, now)
         )
     trades = [
-        _dict(trade) | {"pnl_pct": trade["exit_price"] / trade["entry_price"] - 1 if trade["exit_price"] else None}
+        _dict(trade) | {"side": side_of(trade), "pnl_pct": _trade_pct(trade)}
         for trade in conn.execute(
             "SELECT * FROM positions WHERE account = ? AND status = 'closed' ORDER BY exit_at DESC, id DESC", (account,)
         )
@@ -1280,7 +1514,10 @@ def account_view(
         "stats": {
             "all": _stats(trades),
             **{style: _stats([t for t in trades if t["style"] == style]) for style in STYLES},
+            "short": _stats([t for t in trades if t["side"] == "short"]),
         },
+        "buying_power": ACCOUNT_START_CASH if row is None else buying_power(conn, account, prices, now),
+        "short_reserve": 0.0 if row is None else short_reserve(conn, account, prices),
         "heat": portfolio_heat(conn, account, prices) if row is not None else None,
         "positions": positions,
         "orders": [_dict(order) for order in live_orders(conn, account)],

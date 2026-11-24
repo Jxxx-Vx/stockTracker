@@ -39,7 +39,6 @@ from tracker.config import (
     RULES_DAY_ORDERS_FROM_ET,
     RULES_DAY_ORDERS_STOP_BEFORE_CLOSE_MINUTES,
     RULES_DAY_ORDERS_UNTIL_ET,
-    SLIPPAGE,
     paths,
 )
 from tracker.market import (
@@ -64,7 +63,6 @@ EXPIRED_AT_CLOSE = "expired at the close"
 SESSION_MISSED = "the next session was missed"
 NO_DAY_ENTRIES_ON_LAST_BAR = "no new day entries on the session's last bar"
 OHLC = ["open", "high", "low", "close"]
-_MINUS = "−"  # the minus sign shown to the user
 
 
 @dataclass
@@ -204,10 +202,10 @@ def run_from_snapshot(conn: Connection, now: datetime, loaded: Loaded) -> None:
     run(conn, now, loaded.meta, market_view(loaded, now))
 
 
-def _sold(price: float) -> tuple[float, str]:
-    """A sale at `price` after slippage against us, rounded to cents, with its slippage line."""
-    fill = round(price * (1 - SLIPPAGE), 2)
-    return fill, f"slippage {_MINUS}{SLIPPAGE:.2%} = {money(price - fill)} → {money(fill)}"
+def _sold(price: float, side: str = "long") -> tuple[float, str]:
+    """Closing at `price` after slippage against us, rounded to cents, with its slippage line: a long's sale lower,
+    a short's buy to cover higher."""
+    return accounts.exit_slipped(price, side)
 
 
 Scope = str | Iterable[str] | None  # one account, a list of them, or None: the two accounts
@@ -239,7 +237,7 @@ def _close_missed_day_exits(conn: Connection, now: datetime, market: MarketView,
         else:
             log.warning("%s: day position %s missed its exit and has no usable price yet", symbol, position["id"])
             continue
-        fill, slippage = _sold(price)
+        fill, slippage = _sold(price, accounts.side_of(position))
         close_position(conn, position["id"], fill, "end of day (late)", [line, slippage], now)
 
 
@@ -258,12 +256,13 @@ def _expire_day_buys(conn: Connection, now: datetime, scope: Scope = None) -> No
     """Expire every live day buy, in both accounts, before the fill pass on the session's last regular bar:
     a day position opened there would be sold on the same bar."""
     for order in live_orders(conn, scope):
-        if order["side"] == "buy" and order["style"] == "day":
+        if order["side"] in accounts.ENTRY_SIDES and order["style"] == "day":
             set_order_status(conn, order["id"], "expired", NO_DAY_ENTRIES_ON_LAST_BAR, now)
 
 
 def _day_exits(conn: Connection, now: datetime, bars: dict[str, Bar], scope: Scope = None) -> None:
-    """Sell every open day position, in both accounts, at its bar's close: the day's last regular bar.
+    """Sell every open day position (buy every day short back), in both accounts, at its bar's close: the day's
+    last regular bar.
 
     One with no usable bar now is left for the late exit after the close.
     """
@@ -275,8 +274,9 @@ def _day_exits(conn: Connection, now: datetime, bars: dict[str, Bar], scope: Sco
         if close is None:
             log.warning("%s: no usable bar for the end-of-day exit; left for the late exit", position["symbol"])
             continue
-        fill, slippage = _sold(close)
-        line = f"end of day: sold on the {format_pt_time(bar.ts)} PT bar, close {money(close)}"
+        fill, slippage = _sold(close, accounts.side_of(position))
+        done = "bought to cover" if accounts.is_short(position) else "sold"
+        line = f"end of day: {done} on the {format_pt_time(bar.ts)} PT bar, close {money(close)}"
         close_position(conn, position["id"], fill, "end of day", [line, slippage], now)
 
 
@@ -318,7 +318,7 @@ def _time_stops(
         if close is None:
             log.warning("%s: no usable bar for the position's time stop; it waits", position["symbol"])
             continue
-        fill, slippage = _sold(close)
+        fill, slippage = _sold(close, accounts.side_of(position))
         line = (
             f"time stop: {days} trading days since the entry on {entered.isoformat()}; "
             f"sold on the {format_pt_time(bar.ts)} PT bar, close {money(close)}"

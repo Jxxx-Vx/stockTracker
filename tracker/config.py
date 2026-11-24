@@ -113,6 +113,13 @@ VOLATILITY_RISK_FACTORS = {"Low": 1.0, "Normal": 1.0, "High": 0.7, "Extreme": 0.
 HEAT_CAP = 0.30        # a new buy is sized down to stay under it
 HEAT_MIN_FIT = 0.25    # ... and skipped when what fits is under a quarter of the shares it would otherwise get
 
+# Short selling: cash-secured, no leverage. Opening a short reserves cash equal to 100% of its current value (marked
+# to market); the proceeds are held, never spendable. Dividends owed on a short are ignored.
+BORROW_FEE_RATE = 0.005    # the borrow fee, a year's rate on the short's entry value, accrued per calendar day held
+# The Rules account's shorts by the adjusted mood: full size on Risk-off days, smaller on Mixed, none on Risk-on.
+SHORT_REGIME_FACTORS = {"Risk-on": 0.0, "Mixed": 0.6, "Risk-off": 1.0}   # Unknown: 0 (no shorts without a mood)
+INVALIDATE_HEADLINE_POSITIVE = 0.5     # a fresh headline naming the ticker this positive or better cancels a short
+
 # Best buys: one combined 0-100 ranking. Each component is 0-100; the total reweights over the ones with data.
 BEST_WEIGHTS = {"trend": 0.25, "value": 0.25, "quality": 0.15, "analysts": 0.15, "resilience": 0.10, "news": 0.10}
 BEST_MIN_COMPONENTS = 3; BEST_PICKS = 5

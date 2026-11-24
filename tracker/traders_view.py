@@ -20,7 +20,7 @@ from collections.abc import Iterable
 from datetime import date, datetime, timedelta
 from sqlite3 import Connection
 
-from tracker.accounts import PERSONA_PREFIX, _max_drawdown, account_view
+from tracker.accounts import PERSONA_PREFIX, _max_drawdown, account_view, position_value
 from tracker.config import (
     ACCOUNT_START_CASH,
     EQUITY_GAP_MINUTES,
@@ -92,10 +92,15 @@ def _load(conn: Connection | None) -> dict:
     ):
         data["equity"][row["account"]].append((datetime.fromisoformat(row["ts"]).astimezone(ET), row["equity"],
                                                row["qqq"]))
-    for row in conn.execute(
-        "SELECT account, symbol, shares, entry_price, entry_at, exit_at, pnl, status FROM positions "
-        "WHERE account LIKE ? ORDER BY id", _like()
-    ):
+    columns = "account, symbol, style, side, shares, entry_price, entry_at, exit_at, pnl, status"
+    try:
+        rows = conn.execute(f"SELECT {columns} FROM positions WHERE account LIKE ? ORDER BY id", _like()).fetchall()
+    except sqlite3.OperationalError:  # a database from before shorting, opened read-only: every position is long
+        rows = conn.execute(
+            f"SELECT {columns.replace('side, ', chr(39) + 'long' + chr(39) + ' AS side, ')} FROM positions "
+            "WHERE account LIKE ? ORDER BY id", _like()
+        ).fetchall()
+    for row in rows:
         data["open" if row["status"] == "open" else "closed"][row["account"]].append(row)
     try:
         for row in conn.execute("SELECT session, account, rank FROM trader_ranks WHERE account LIKE ?", _like()):
@@ -177,7 +182,7 @@ def trader_row(p: Persona, data: dict, prices: dict, session: date) -> dict:
     held = data["open"].get(account, [])
     closed = data["closed"].get(account, [])
     cash = data["accounts"][account]["cash"] if started else ACCOUNT_START_CASH
-    equity = cash + sum(r["shares"] * (_number(prices.get(r["symbol"])) or r["entry_price"]) for r in held)
+    equity = cash + sum(position_value(r, _number(prices.get(r["symbol"])) or r["entry_price"]) for r in held)
     row = {
         "id": p.id, "name": p.name, "bio": p.bio, "strategy": p.strategy, "strategies": list(p.strategies),
         "label": p.label, "risk_fraction": p.risk_fraction, "risk_band": risk_band(p.risk_fraction),
