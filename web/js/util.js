@@ -284,6 +284,19 @@ export function mineBlock(mine) {
     + `${table}${expected}</div>${compact}`;
 }
 
+/** The side chip shown on a short (position, order, trade or plan): "Short", '' for a long. Every place that lists
+    positions, orders or trades puts it beside the symbol, so a short never reads as a buy. */
+export function sideChip(side) {
+  if (side !== 'short') return '';
+  return '<span class="tag side-short" title="Sold short: cash-secured, 100% of its value held as a reserve">Short</span>';
+}
+
+/** Whether a row (position, order or trade) is a short: a position or trade with side "short", or a sell-short
+    or buy-to-cover order. */
+export function isShort(row) {
+  return row?.side === 'short' || row?.side === 'cover';
+}
+
 const FOOTNOTE = 'Rule-based levels from price data, not a guarantee.';
 const VOL_CLASSES = { Low: 'vol-low', Normal: 'vol-normal', High: 'vol-high', Extreme: 'vol-extreme' };
 

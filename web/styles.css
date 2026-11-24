@@ -30,6 +30,7 @@
   --style-trend: #9ea35a;            /* trend trades: olive */
   --style-dip: #d7966a;              /* dip buys, against the trend: apricot */
   --style-discount: #c9a54a;         /* discount ladders, quality names off their high: gold */
+  --side-short: #b5735a;             /* a short (sold short, cash-secured): rust, on its chip and short plan cards */
   --setup-uptrend: #9ea35a;          /* setup tags: olive = trend intact, sand/wheat = on deck, clay/taupe = broken */
   --setup-pullback: #b7b77c;
   --setup-near200: #d2bf8e;
@@ -1080,3 +1081,8 @@ body.compact .j-hl { -webkit-line-clamp: 1; line-clamp: 1; font-size: .86rem; }
 body.compact .j-chips .j-chip, body.compact .j-lede, body.compact #j-sub { display: none; }
 body.compact .j-take { padding: .4rem .65rem; }
 /* ---------- end Journal */
+
+/* ---------- Short selling: the side chip on positions, orders, trades and plans */
+.tag.side-short { color: var(--side-short); border: 1px solid color-mix(in srgb, var(--side-short) 55%, transparent);
+  background: color-mix(in srgb, var(--side-short) 12%, transparent); font-weight: 600; }
+body.compact .tag.side-short { padding: 0 .3rem; font-size: .7rem; }
