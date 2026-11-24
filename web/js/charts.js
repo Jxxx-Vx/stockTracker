@@ -376,6 +376,8 @@ export function equityChart(el, legendEl, bandsEl, rows, lines) {
     (skip, wait, no plan) is drawn grey; a "no buy" draws only the level it becomes a candidate above. */
 export function planLines(plan, buyTitle = 'Buy') {
   if (!plan) return [];
+  const short = plan.side === 'short';  // a short: sold at the entry, the stop above, covered at the target below
+  if (short) buyTitle = 'Short';
   const tint = name => css(plan.status === 'ok' ? name : '--ink-3');
   const lines = [];
   const entry = plan.order === 'market' && plan.inputs?.cap != null ? plan.inputs.cap : plan.entry;
@@ -390,6 +392,6 @@ export function planLines(plan, buyTitle = 'Buy') {
     if (plan.target != null) lines.push({ price: plan.target, title: 'Sell half', color: tint('--plan-wait'), style: LINE_DASHED });
     return lines;
   }
-  if (plan.target != null) lines.push({ price: plan.target, title: 'Target', color: tint('--plan-wait'), style: LINE_DASHED });
+  if (plan.target != null) lines.push({ price: plan.target, title: short ? 'Cover' : 'Target', color: tint('--plan-wait'), style: LINE_DASHED });
   return lines;
 }

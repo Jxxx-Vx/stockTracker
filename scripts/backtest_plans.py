@@ -1,4 +1,5 @@
-"""Backtest the trade plans on real daily prices: trend, dip (rebound) and discount, over a small parameter grid.
+"""Backtest the trade plans on real daily prices: trend, dip (rebound), discount and the trend short, over a small
+parameter grid.
 
     python scripts/backtest_plans.py                              # data/daily.parquet of the home folder
     python scripts/backtest_plans.py --daily path/to/daily.parquet

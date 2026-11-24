@@ -11,7 +11,7 @@ A personal dashboard, running locally on this PC, for narrowing a watchlist of s
 - **Market mood:** a banner, plus an events calendar for the Fed, jobs, CPI and earnings.
 - **News:** headlines for every ticker, with tone markers.
 - **Claude's analysis:** written research covering the stories behind the news, and a case for and against each ticker.
-- **Two simulated $100,000 accounts:** one trades the rules, the other trades on Claude's research. Every trade is logged with its reasoning, so you can see whether the picks are any good.
+- **Two simulated $100,000 accounts:** one trades the rules, the other trades on Claude's research, long and (cash-secured) short. Every trade is logged with its reasoning, so you can see whether the picks are any good.
 - **Traders:** 100 rule-based personas, each with its own $100,000, competing on a leaderboard. No Claude.
 - **Journal:** every research run's analysis kept for good, so you can read what Claude thought on any day and how its view of each ticker changed.
 
@@ -147,10 +147,11 @@ Seven tabs. Everything fits on one screen; long panels scroll inside themselves.
   - value
   - **today's change**, e.g. "▲ +$280.25 today (+0.3%)", or the last session's change on a weekend
   - total return and return vs QQQ
-  - max drawdown, win rate, average win and loss, overall and split by day, trend and dip
+  - max drawdown, win rate, average win and loss, overall and split by day, trend, dip and **shorts**
+  - **Short reserve** when the account holds shorts: the cash its shorts hold back, 100% of their value now
   - **heat** on the Rules card: "Heat 5.0% of a 30% cap", the risk open now if every stop is hit (hover for open positions and pending buys). It turns amber from 80% of the cap.
 - **One chart:** both accounts and QQQ, each rebased to $100,000 at the start. Times the PC was off show as hatched gaps, never joined up.
-- **Lists:** open positions, open orders, trade history, and orders that never filled (with reasons).
+- **Lists:** open positions, open orders, trade history, and orders that never filled (with reasons). A short carries a rust **Short** chip everywhere it appears (positions, orders, trades, decision logs, the Traders tab); its orders read "Sell short" and "Buy to cover".
 - **Click any trade, position or order** to open its **decision log:**
   1. **Why this trade:** the plan or rule it followed and each check ✓/✗. For Claude, its reason word for word and whether it followed the rule plan.
   2. **Why this price:** where the level came from, which 5-minute bar triggered it, the fill rule and the slippage.
@@ -160,6 +161,7 @@ Seven tabs. Everything fits on one screen; long panels scroll inside themselves.
   6. **Never filled:** expired, rejected, or not enough cash.
 
 - **Position tracker:** an open position's log starts with a bar from its stop (red) to its target (green), with the entry and the current price placed on it to scale. The part between entry and price is green above the entry and red below. With no target (trend trades trail their stop) the right end reads "No target (trailing)" and the bar runs to the 2R level. A raised stop shows the initial stop as a faint tick. Under the bar: unrealised P&L, R multiple, distance to the stop and target, and time held. The Traders tab shows the same bar.
+  - **A short's bar is turned round so it still reads bad-to-good, left to right:** the stop sits on the left in red, labelled "Stop loss ▲ above" because it is above the price, and the cover target on the right, "Cover at ▼ below". A falling price moves the marker right, towards the target, and the fill turns green once the short is in profit. Under it: the cash reserve and the borrow fee so far.
 
 ### Journal
 
@@ -313,6 +315,22 @@ Every pick gets a rule-based plan, recomputed on every refresh. Each plan always
 - **Long horizon:** anything still held after 252 trading days (a year) is sold at the close.
 - Example, META today: 28% under its $779.82 high, so tranche 1 ($623.86) is buyable now and tranches 2 and 3 wait at $545.87 and $467.89. Planned average $524.87, stop $393.65, sell half at $652.34.
 
+**Short plans** (side "short"; see [Short selling](#short-selling) for how the accounts hold them). Each card reads "Short below $X · stop $Y · cover at $Z": the stop sits **above** the entry and the target **below** it.
+- **Trend short,** for Downtrend and Breaking-down names under their 50-day average:
+  - within one typical day's range under the 50-day: **short a rally up to the 50-day** (a limit), stop half a range above the 50-day;
+  - further down: **short a break below the 20-day low** (a trigger at the low × 0.999), stop one range above the entry;
+  - **cover at 2× the risk below the entry.** A plan risking more than 10% says "Wait". After each close under the 50-day the stop trails down to the higher of the 50-day + half a range and the close + one range; it never moves up.
+- **Day short,** the mirror of the day plans, from the same 2 hours of bars and VWAP:
+
+| Case | Short plan |
+|---|---|
+| **Falling**, price below VWAP | Short a failed retest of VWAP: a limit at the lower of VWAP and the 2-hour high, stop just above the higher of the two |
+| **Rising**, price above VWAP | No short |
+| **Flat** | Short a breakdown just below the 2-hour low, stop at the 2-hour high |
+
+  The cover target is the nearest level below the entry (VWAP, the previous close or today's low), else 1.5× the risk; under 1.5 reward:risk it is a skip. The **day short picks** are the in-play names with a short plan within reach, never a name that is already a day buy pick.
+- **Never shorted:** leveraged and inverse funds (SQQQ, AGQ, UGL) stay day longs only. **Dip and discount plans stay long only.**
+
 ### Your position
 
 Every plan card with levels (trend, on deck, dip, discount ladder and day plans) has a **Your position** block: how many shares to buy with your own money and what happens at each level. It stays a one-line hint ("Set your account size in Auto to see shares") until you enter your account size.
@@ -332,6 +350,8 @@ Set it under **Auto → My position sizing**. These numbers are about your real 
 
 Compact mode shows it as one line: "Yours: 3 now + 2 at $295.99 · worst −$376 · exp +$78".
 
+**A short plan's block** sizes the short the same way, with the risk per share the stop minus the entry, and the cash it holds back as its limit: "Short 70 below $320.63 · reserve ~$22,444 (100% of the value, cash)". It shows the **shares to short**, the **cash reserve**, the break-even (a little under the entry, after slippage both ways), and the P&L **at the stop** (a loss: the price rose to it) and **covered at the target** (a gain). With Scale for market on it uses the short factors (Risk-off 1.0×, Mixed 0.6×, Risk-on 0, so no short). Its past results are the trend short's backtest; day shorts have none.
+
 Example, AVGO today with a $140,000 account and the defaults: a Risk-off day and Extreme volatility scale it by 0.4 × 0.4 = 0.16, so the $2,800 risk budget becomes $448. That buys **5 shares**: 1 now (~$304), 2 now (~$609) and 2 at $295.99 (~$592), about $1,505 in all. Average cost $301.04, break-even $301.34. At the stop ($226.20) you'd lose $376 (25% of the position, 0.27% of the account); selling 2 at $397.46 banks $192, with the other 3 worth $1,192 there (+$481 in all); the rest sold at the old high ($493.32) makes +$768. Reward:risk 1.28. Past results: discount ladders won 61% of the time, avg win +21.1%, avg loss −19.5%, so about +$78 expected on this position. With **Scale for market** off it's 37 shares (12 · 12 · 13), worst case −$2,794 (2% of the account).
 
 To refresh the stats after changing a plan: `python scripts/backtest_plans.py --quick --last-years 2 --write-stats tracker/plan_stats.json`.
@@ -343,9 +363,10 @@ Each ranked stock gets the plan that fits it best, in this order:
 1. a **trend buy** that's a go (uptrend, pullback or on-deck trigger);
 2. a **dip buy** that's a go (it qualifies and the plan isn't a skip);
 3. a **discount ladder** that's a go;
-4. otherwise the **trend plan's "No buy" or "Wait"**, which says what would change it, with the discount ladder's reason beside it ("59% under its 52-week high, but quality is 33, under 60, so no discount ladder").
+4. a **trend short** that's a go (a Downtrend or Breaking-down name no buy fits);
+5. otherwise the **trend plan's "No buy" or "Wait"**, which says what would change it, with the discount ladder's reason beside it ("59% under its 52-week high, but quality is 33, under 60, so no discount ladder").
 
-The other plans that are a go (or "Wait") are listed as alternates. Best buys on the Overview, the Trend tab, the compact lines and the API (`plan_choice`, `discount_plans` and `discount_picks` in `/api/dashboard`; `plan_choice` and `discount_plan` in `/api/ticker/<sym>`) all show the chosen plan.
+The other plans that are a go (or "Wait") are listed as alternates, so a name with both a buy and a short shows both. The Rules account shorts only names whose chosen plan is the short (`short_picks`: the five weakest by trend score). Best buys on the Overview, the Trend tab, the compact lines and the API (`plan_choice`, `discount_plans` and `discount_picks` in `/api/dashboard`; `plan_choice` and `discount_plan` in `/api/ticker/<sym>`) all show the chosen plan. The short plans are in `short_plans`, `short_picks`, `day_short_plans` and `day_short_picks`.
 
 ### How the plans were tested
 
@@ -366,11 +387,24 @@ Each setting was moved one step at a time around the chosen one (`--daily` point
 | Dip, new rebound rule | 28 | 61% | +1.6% | +3.2% | 6 | −22.4% |
 | Discount ladder | 46 | 61% | +5.2% | +3.0% | 43 | −29.5% |
 
+**Trend short** (`run_short`; borrow fee 0.5% a year charged per calendar day, slippage on the sale and on the cover):
+
+| Trend short | Trades | Win rate | Average | Median | Avg hold (days) | Worst |
+|---|---:|---:|---:|---:|---:|---:|
+| 10 years, chosen settings | 787 | 37% | −0.3% | −2.0% | 3 | −20.7% |
+| 10 years, rally only | 256 | 21% | −0.6% | −1.7% | 3 | −13.8% |
+| 10 years, break only | 522 | 37% | −0.4% | −2.9% | 5 | −20.7% |
+| 5 years (the live price file), chosen | 359 | 35% | −0.7% | −2.2% | 3 | −20.7% |
+| 2 years, chosen | 118 | 41% | +0.1% | −1.9% | 3 | −14.9% |
+
+- **The grid** (one setting at a time; 5 and 10 years agree on each): both entries (rally and break) rather than one; a rally zone of one ATR under the 50-day (0.5 and 2 about the same); a stop half an ATR above the 50-day (0.25 a touch better on average, 1.0 worse; half is the plateau's middle and less noise-prone); **target 2R** rather than the 20-day low as support (−0.3% against −0.5% over 10 years, −0.7% against −1.1% over 5; 1.5R about the same, 3R worse); trailing on (a hair better than off); a 10% risk limit (6% about the same, 15% worse). Only shorting when QQQ is under its own 50-day (a stand-in for Mixed and Risk-off) changed little: −0.4% over 10 years.
+- **What it says:** no setting made money over 5 or 10 years; the chosen one roughly breaks even over the last 2. On a watchlist of names that survived and grew, shorting them is a headwind, so the Rules account shorts at **half size** (7.5% risk) and only on Mixed and Risk-off days (see [Short selling](#short-selling)). Day shorts can't be tested on daily bars, like the day buys.
+
 **What the grid showed, and the choices:**
 - **Rebound:** a fall of 3 ATRs (2.5 was worse, 4 about the same) or 12% (10–15% about the same), armed for 5 sessions (0 was clearly worse); target 50% of the fall (61.8% lost money; 38.2% did well but on 3–19 trades); minimum reward:risk 1.25 (1.0 let in poor trades, 1.5 halved the count for nothing); 10-day time stop (5 was worse, 15 about the same); the long-term check kept (it helped over 10 years).
 - **Discount:** levels 20/30/40% (15/25/35 bought too early; 25/35/45 traded rarely, with a negative median over 2 years); stop 25% (20% was stopped out more; 30% was better over 10 years but worse over 2); sell half at 50% of the way back (a third left gains on the table; three quarters had a −8% median over 2 years); stop to the entry after the part sale (a higher win rate both times); trail 3.5 ATRs (2.5 cut winners; 5 was mixed); 252-day horizon and a 20-session cool-down after a ladder ends. The 60% depth limit made little difference in the test; it is there to keep out the deepest fallers, along with the quality check. A "still making new lows on heavy volume" pause was tried and dropped: it didn't help.
 - **Trend:** unchanged. A wider stop (1 ATR under the 50-day) did a little better on average but won less often; not clearly better.
-- **Caveats:** the watchlist is today's, so every name in it survived (survivorship bias flatters dip and discount buying over 10 years). The ladders' worst trades (−30% to −38%) are the stop doing its job on names that kept falling. The test sizes nothing: in the accounts a ladder risks a third of the regime-scaled budget per tranche, under a 25% cap per name.
+- **Caveats:** the watchlist is today's, so every name in it survived (which works against every short in the test) (survivorship bias flatters dip and discount buying over 10 years). The ladders' worst trades (−30% to −38%) are the stop doing its job on names that kept falling. The test sizes nothing: in the accounts a ladder risks a third of the regime-scaled budget per tranche, under a 25% cap per name.
 
 ## Claude's research
 
@@ -417,7 +451,7 @@ The menu shows the last run's model, duration and cost.
 ## The simulated accounts
 
 - **Rules** and **Claude**, each started with **$100,000** at **Thursday Nov 19, 2026's close**. QQQ's close that day is the benchmark baseline.
-- **Long only, cash only:** no margin, no shorting, whole shares, no commissions.
+- **Cash only:** no margin and no leverage, whole shares, no commissions. Shorts are allowed, cash-secured (see [Short selling](#short-selling)).
 
 **Fills:**
 - 0.05% slippage against you on every fill.
@@ -428,9 +462,9 @@ The menu shows the last run's model, duration and cost.
   - When one bar hits both the stop and the target, the stop wins.
 
 **Sizing** (aggressive, by your choice). Each trade gets the smallest of:
-- **risk budget** ÷ (entry − stop). The budget is 15% of equity (**7.5% for dip trades**; a discount tranche gets a third of 15%).
+- **risk budget** ÷ (entry − stop), or (stop − entry) for a short. The budget is 15% of equity (**7.5% for dip trades and the Rules account's shorts**; a discount tranche gets a third of 15%).
 - **100% of equity** ÷ entry.
-- **available cash** ÷ entry.
+- **available cash** ÷ entry; for a short this is the cash it must hold back as its reserve.
 
 Example: risking 15% allows 4,310 shares, but the cash only covers 348, so it buys **348 shares, limited by cash**.
 
@@ -442,7 +476,8 @@ The Rules account scales that budget for the market first and adds a fourth limi
 - **Discount ladders add to a held name:** each tranche is its own position, with the ladder's shared stop and part-sale target, and a record of the ladder (its levels, stop, target and tranche number) kept on its order. A tranche can only add to discount tranches of the same name, and none is added once the ladder has sold its part. The tranches of one name count once against the most positions.
 - **Each tranche takes at most a third of 25% of equity**, so a full ladder is about a quarter of the account at most.
 - **The part sale:** when a tranche reaches its target, half its shares (rounded down) are sold and recorded as their own closed trade, "part sale"; the rest stays open with no target and its stop at the entry (a 1-share tranche is sold whole). After each close the rest trails 3.5 ATRs under the close, and its stop never moves down.
-- A buy whose fill is already at or above its target is rejected.
+- A buy whose fill is already at or above its target is rejected (a short whose fill is at or below its target, too).
+- **Day shorts** are bought back on the last bar before the close like day buys, and a missed one is covered late at that session's last close.
 
 **Rules account:**
 - **Day orders:** places the day picks' plans between 7:00 AM and 12:00 PM PT (9:00 AM on half days), once per ticker per day. Levels stay fixed until the order fills, expires or is cancelled. Each plan becomes a real order at its own price:
@@ -456,17 +491,36 @@ The Rules account scales that budget for the market first and adds a fourth limi
 - **Dip buys:** traded at 7.5% risk before the market's scaling, Risk-off days included.
 - **Discount ladders:** from 7:00 AM to 12:00 PM PT, for the 5 discount picks and every name it already holds tranches of, each tranche still to buy gets its own order for the session: at market when its level is at or above the price, else a limit at its level (cancelled by a −0.5 headline like a trend limit). A held ladder keeps its own levels, stop and target, whatever today's plan says; a new one can't start in a name within 20 trading days of a ladder there ending. Allowed on Risk-off days, at the mood's smaller size: buying weakness is the point.
 - **Sized for the market:** every buy follows [Regime sizing](#regime-sizing), with the factor and the reason in its decision log.
-- **Trailing stops:** trend stops only move up, starting once the close is above the 50-day. Discount tranches that have sold their part trail too (above).
+- **Trailing stops:** trend stops only move up, starting once the close is above the 50-day. Discount tranches that have sold their part trail too (above). A trend short's stop only moves down, after a close under the 50-day.
+- **Shorts:** at the open, the short picks' trend shorts (a limit at the 50-day or a trigger under the 20-day low); from 7:00 AM to 12:00 PM PT, the day short picks' day shorts, once per ticker per day. Only on **Mixed (0.6×) and Risk-off (1.0×)** days, at half size (7.5% risk before the mood and volatility); none on Risk-on days or when the mood is unknown, noted for the day. Never a name it holds or has an order for, on either side.
+- **Unfilled shorts are re-checked the mirror way:** cancelled when the latest close rallies to or through the stop, when a day short's plan has turned to the Up case, when RVOL dried up for one in play on volume alone, or when a headline naming the ticker scores **+0.5 or better** (a strongly negative one helps a short and leaves it alone). Trend shorts get the stop and headline checks too.
 
 **Claude account:**
 - Trades **only** the orders its research runs write.
 - **A new research run replaces Claude's unfilled orders.** An empty list cancels them.
 - Manages its own stops with "raise stop" orders. They don't trail automatically.
+- **May sell short** (`"side": "short"` on a day or trend entry, the stop above and the target below) and **cover** (`"action": "cover"`); `update_stop` on a short can only lower its stop, as on a long it can only raise it. No shorts on leveraged or inverse funds, and dip buys stay long. The research prompt explains the cash reserve, the borrow fee and the sizing.
 - **Orders are checked before use:** invalid entries are dropped with a reason. If the account can't be read, the previous orders are kept.
 
 **General rules:**
 - **No trading while the PC is off or asleep, and none is filled in afterwards.** Missed time shows as a gap.
 - **Every trade keeps a decision log** written at the moment it happens (see [Accounts](#accounts)).
+
+### Short selling
+
+Every account may sell short, **cash-secured and with no leverage** (you chose cash only, no borrowing):
+- **The reserve:** opening a short sets aside cash equal to **100% of its value**. The sale's proceeds are held and can't be spent. The reserve is **marked to market**: as the price rises the short ties up more cash, as it falls it frees some. A new buy or short can only use what's left (the buying power), so a short can never push it below zero.
+- **Equity** = cash + the longs at their prices − the cost to cover the shorts now. Drawdown, returns and the charts all use it.
+- **Borrow fee:** **0.5% a year** on the short's entry value (`BORROW_FEE_RATE` in `tracker/config.py`), accrued per calendar day held (none on a short opened and covered the same day) and charged when it is covered. It shows on the open position and in its closing log.
+- **Slippage:** 0.05% against you, on the sale (lower) and on the cover (higher).
+- **Dividends are ignored:** a real short owes the dividends paid while it's open; the simulation doesn't charge them.
+- **Exits mirror a long's:** the stop sits above and the target below; when one bar touches both, the stop wins; no exit on the bar it opened; day shorts are covered before the close. Shorts count against the most positions and the heat cap, with (stop − entry) × shares as their open risk. An account never holds both sides of one name.
+- **Decision logs** say it in words: "sell-short trigger order at $X", "$Y of cash is set aside as the reserve (100% of the value, marked to market each cycle); the sale's proceeds are held and can't be spent", "short 40 shares bought back to cover at $Z; the reserve is released", "borrow fee: 0.5% a year on $Y for 4 days = $W".
+- **When each account shorts:**
+  - **Rules:** its short picks and day short picks, on Mixed and Risk-off days only (above).
+  - **Claude:** whenever its research run writes a short order.
+  - **Traders:** the 25 that can short (below), from the same short plans.
+- Positions from before shorting existed are all longs and were left exactly as they were.
 
 ### Regime sizing
 
@@ -482,6 +536,8 @@ The Rules account, and the regime-aware Traders, size every buy for the market (
 | Unknown (no index data) | 1.0× | 1.5 | 1.25 |
 
 Discount ladders have no reward:risk minimum: their stop is wide on purpose and their target is half the way back to the high.
+
+- **Shorts turn the mood round** (`SHORT_REGIME_FACTORS`): Risk-off **1.0×**, Mixed **0.6×**, Risk-on **0** (no shorts), Unknown 0. A weak market is when shorts work best; even then the backtest found no edge, hence the Rules account's half size and nothing at all on Risk-on days. Volatility scales them like buys: a Risk-off short on an Extreme name is 7.5% × 1.0 × 0.4 = **3%** risk.
 
 - **Volatility** is ATR(14) as a percent of the price, from the completed daily bars:
 
@@ -508,20 +564,21 @@ Discount ladders have no reward:risk minimum: their stop is wide on purpose and 
 100 simulated traders, each a different rule-based persona, compete from $100,000 each. **They use no Claude at all:** each one is a handful of parameters applied to the same rule plans the Rules account trades, run by plain Python on every 5-minute cycle, after the Rules and Claude accounts.
 
 - **Personas** live in `personas.toml`, which you can edit by hand. `python scripts/make_personas.py` writes the 100 again from a fixed seed. Each has a name, a one-line bio and:
-  - a **strategy:** trend picks, the top Best buys, dip buys (the rebound plan), day picks, on-deck breakouts, **value: discount ladders, cheapest first by the value score** (it bought trend plans before Nov 20), the most resilient, leveraged day trades (SQQQ, AGQ, UGL), or a mix
+  - a **strategy:** trend picks, the top Best buys, dip buys (the rebound plan), day picks, on-deck breakouts, **value: discount ladders, cheapest first by the value score** (it bought trend plans before Nov 20), the most resilient, leveraged day trades (SQQQ, AGQ, UGL), **short trend** (the trend shorts), or a mix
   - a value trader buys every tranche of a ladder, each with a third of its risk and of its position cap; its stop multiple applies to the ladder's stop distance under the planned average, the part-sale target is always the plan's, and a ladder it holds keeps buying its tranches after the name leaves the top of the list. Its own time limit, if it has one, applies to the tranches too.
   - **risk** per trade (0.5%–15%), the most in one position (10%–100%), the most positions (1–10)
   - a **stop** at 0.5×, 1× or 1.5× the plan's distance, a **target** (the plan's, none, or a multiple of the risk), a **time limit** (none, 5, 10 or 20 trading days)
   - whether it **sits out Risk-off days**, its **universe** (all, no leveraged, tech only, leveraged only) and how far down a ranked list it buys (`top_n`)
   - whether it is **regime-aware** (`regime_aware = true`; false when left out). Exactly 50 are, half of each strategy, spread across the risk range. A regime-aware trader sizes the [Regime sizing](#regime-sizing) way: its own risk × the mood's factor × the volatility factor, under the 30% heat cap, and its decision log says so. The others trade their risk as written, whatever the market.
+  - **Shorting:** 25 personas **can short** (`can_short = true`), 8 of them on the **short_trend** strategy (the short picks, the weakest names first). The others that can short trade the trend shorts beside their own strategy, and day traders among them the day shorts too. A short mirrors the trader's own stop and target style: its stop multiple widens or tightens the distance above the entry, and an R target sits below it. A regime-aware trader sizes a short by the short factors (none on Risk-on days); sitting out Risk-off days stops new buys only, shorts still go on. Never a leveraged or inverse fund.
   - A bad entry is skipped and listed on the tab; the rest still trade. The bands for the risk levels are in `tracker/config.py`.
 - **Accounts:** each trader is its own account (`persona:<id>`) in `accounts.db`, on the same engine: the same fills, slippage, sizing and decision logs, never backfilled, day trades sold before the close. A trader starts the first trading day the loop sees it, so one you add later starts then. The first 100 were started on Nov 20 after the close, so their first trades are on Monday, Nov 23. The Rules and Claude accounts are never touched. A cycle for all 100 takes well under a second.
 - **The tab:**
   - **Highlights:** best and worst today, the biggest winning trade, the longest win streak, the most active today. Click one to open that trader.
-  - **Strategies:** per strategy, the number of traders, average and median return, the share in profit, and the best and worst member. Under them, the same numbers for **Regime-aware** against **Not regime-aware**, to see whether sizing for the market pays. Click a row to show only that strategy or group.
+  - **Strategies:** per strategy, the number of traders, average and median return, the share in profit, and the best and worst member. Under them, the same numbers for **Regime-aware** against **Not regime-aware**, to see whether sizing for the market pays, and a **Longs / Shorts** split: each side's trades, win rate and P&L. Click a row to show only that strategy or group.
   - **Crowd:** the tickers the traders hold now, "held by 34 · bought today by 5". Click a ticker to show its holders; Trend and Day open its pane.
   - **Leaderboard:** sortable by any column (return, best first, by default) and searchable from the header box. Return and rank follow the period: **Today**, **This week** or **Since start**. Columns: rank, movement since the last close's rank (▲/▼), return, today, vs QQQ, win rate, max drawdown, a Sharpe-like ratio (mean daily return ÷ its standard deviation × √252, n/a under 5 days), profit factor (gross wins ÷ gross losses, n/a with no loss), trades and value.
-  - **Group by** strategy, risk level (Cautious <1%, Moderate 1–5%, Aggressive 5–10%, Reckless >10%), universe or regime-aware; groups collapse and show their count, average and best member. **Filters:** strategy, risk and regime-aware chips, "Holding positions now", "Traded today". The header says "Filtered: N of 100".
+  - **Group by** strategy, risk level (Cautious <1%, Moderate 1–5%, Aggressive 5–10%, Reckless >10%), universe or regime-aware; groups collapse and show their count, average and best member. **Filters:** strategy, risk and regime-aware chips, **Shorts** (the traders that can short), "Holding positions now", "Traded today". The header says "Filtered: N of 100".
   - **☆ pins** keep your favourites at the top (saved in this browser). **Compare:** tick 2–4 traders and press Compare for their curves against QQQ.
   - **The trader:** bio, a "Regime-aware" tag when it is, rules in plain English, stats, rank at each close, value against QQQ, and positions, orders and trades. Click one to read its decision log, which names the persona and the rule that picked it.
 - **Compact** keeps the highlights, the leaderboard's rank, name, return and today, and a short detail.
