@@ -8,6 +8,11 @@ open one is cancelled when, on the current snapshot:
 3. (a day order in play on volume alone) RVOL has fallen under INVALIDATE_RVOL_BELOW;
 4. a headline naming the ticker, published after the order, scores INVALIDATE_HEADLINE_COMPOUND or worse.
 
+A sell-short order is the mirror: cancelled when the latest close rallies to or through its stop (above the
+entry), when a day short's plan has turned to the Up case, when its volume dried up, or when a headline naming the
+ticker scores INVALIDATE_HEADLINE_POSITIVE or better. Every unfilled short, trend ones included, gets the stop and
+headline checks.
+
 One still open ORDER_STALE_MINUTES after it was placed expires (rules_account may then order the pick again).
 An unfilled trend limit or discount tranche limit gets check 4 only; close-above triggers and Claude's orders are never touched. A check
 whose input isn't a finite number is skipped and logged, never a reason to cancel.
@@ -21,6 +26,7 @@ from sqlite3 import Connection, Row
 from tracker.accounts import Bar, live_orders, set_order_status
 from tracker.config import (
     INVALIDATE_HEADLINE_COMPOUND,
+    INVALIDATE_HEADLINE_POSITIVE,
     INVALIDATE_RVOL_BELOW,
     ORDER_STALE_MINUTES,
     PLAN_SLOPE_PER_HOUR,
@@ -68,6 +74,36 @@ def _below_stop(order: Row, bars: Mapping[str, Bar]) -> Found:
     return reason, [reason, detail]
 
 
+def _above_stop(order: Row, bars: Mapping[str, Bar]) -> Found:
+    """Check 1 for a short: the latest regular bar closed at or above the short's stop."""
+    bar, stop = bars.get(order["symbol"]), _finite(order["stop"])
+    if bar is None:
+        return None
+    price = _finite(bar.close)
+    if price is None or stop is None:
+        log.warning("%s: short %s's stop check skipped, its price or stop isn't a number", order["symbol"], order["id"])
+        return None
+    if price < stop:
+        return None
+    reason = f"invalidated: price {money(price)} rallied to/through the short's stop {money(stop)} before filling"
+    detail = f"the {format_pt_time(bar.ts)} PT bar closed at {money(price)}, at or above the stop {money(stop)}"
+    return reason, [reason, detail]
+
+
+def _vwap_turned_up(order: Row, meta: dict) -> Found:
+    """Check 2 for a day short at a limit (a failed VWAP retest): the day plan is now the Up case."""
+    if order["style"] != "day" or order["type"] != "limit":
+        return None
+    raw = (meta.get("day_plans") or {}).get(order["symbol"])
+    if not isinstance(raw, dict) or raw.get("stale") or raw.get("kind") != "up":
+        return None
+    slope = _finite((raw.get("inputs") or {}).get("slope"))
+    if slope is None or not slope > PLAN_SLOPE_PER_HOUR:
+        return None
+    reason = f"invalidated: VWAP trend turned up (slope {_signed_pct(slope)}/h)"
+    return reason, [reason, f"the day plan is now the Up case: slope {_signed_pct(slope)}/h and above VWAP"]
+
+
 def _vwap_reversed(order: Row, meta: dict) -> Found:
     """Check 2, for an Up-case pullback limit: the day plan is now the Down case (slope and price below VWAP)."""
     if order["style"] != "day" or order["type"] != "limit":
@@ -107,9 +143,11 @@ def _volume_dried_up(order: Row, meta: dict) -> Found:
     return reason, [reason, f"in play on volume alone; RVOL now {_number(rvol)}, under {INVALIDATE_RVOL_BELOW:.1f}"]
 
 
-def _negative_headline(order: Row, meta: dict, ticker: Ticker) -> Found:
-    """Check 4: the most negative headline naming the ticker, published after the order, at or under the cutoff."""
+def _negative_headline(order: Row, meta: dict, ticker: Ticker, positive: bool = False) -> Found:
+    """Check 4: the most negative headline naming the ticker, published after the order, at or under the cutoff;
+    with `positive` (a short), the most positive one at or over INVALIDATE_HEADLINE_POSITIVE."""
     created = datetime.fromisoformat(order["created_at"])
+    sign = -1 if positive else 1  # judge a short's headlines turned round
     worst = None
     for raw in (meta.get("headlines") or {}).get(order["symbol"]) or []:
         if not isinstance(raw, dict) or not isinstance(raw.get("title"), str):
@@ -125,16 +163,18 @@ def _negative_headline(order: Row, meta: dict, ticker: Ticker) -> Found:
         if compound is None:
             log.warning("%s: headline %r skipped, its sentiment isn't a number", order["symbol"], raw["title"])
             continue
-        if compound <= INVALIDATE_HEADLINE_COMPOUND and (worst is None or compound < worst[0]):
+        cutoff = -INVALIDATE_HEADLINE_POSITIVE if positive else INVALIDATE_HEADLINE_COMPOUND
+        if sign * compound <= cutoff and (worst is None or sign * compound < sign * worst[0]):
             worst = (compound, published, raw)
     if worst is None:
         return None
     compound, published, raw = worst
-    reason = f"invalidated: negative headline '{raw['title']}'"
+    reason = f"invalidated: {'positive' if positive else 'negative'} headline '{raw['title']}'"
     source = raw.get("source") if isinstance(raw.get("source"), str) and raw.get("source") else "a headline"
     detail = (
         f"{source}, published {format_pt_time(published)} PT, after the order; sentiment {_number(compound)}, "
-        f"at or under {_number(INVALIDATE_HEADLINE_COMPOUND, 1)}"
+        + (f"at or over {_number(INVALIDATE_HEADLINE_POSITIVE, 1)}" if positive
+           else f"at or under {_number(INVALIDATE_HEADLINE_COMPOUND, 1)}")
     )
     return reason, [reason, detail]
 
@@ -157,7 +197,12 @@ def _ticker(tickers: Mapping[str, Ticker], symbol: str) -> Ticker:
 
 def _verdict(order: Row, meta: dict, bars: Mapping[str, Bar], ticker: Ticker) -> Found:
     """The first check that cancels the order, in rule order; a check that raises is logged and passes."""
-    if order["style"] in ("trend", "discount"):
+    if order["side"] == "short":
+        checks = [lambda: _above_stop(order, bars)]
+        if order["style"] == "day":
+            checks += [lambda: _vwap_turned_up(order, meta), lambda: _volume_dried_up(order, meta)]
+        checks.append(lambda: _negative_headline(order, meta, ticker, positive=True))
+    elif order["style"] in ("trend", "discount"):
         checks = [lambda: _negative_headline(order, meta, ticker)]
     else:
         checks = [
@@ -179,8 +224,10 @@ def _verdict(order: Row, meta: dict, bars: Mapping[str, Bar], ticker: Ticker) ->
 
 def _reviewed(order: Row) -> bool:
     """Whether the review looks at the order: an open Rules buy, day or dip at a trigger or limit, or a trend limit."""
-    if order["status"] != "open" or order["side"] != "buy":
+    if order["status"] != "open" or order["side"] not in ("buy", "short"):
         return False
+    if order["side"] == "short":
+        return order["type"] in ("trigger", "limit")
     if order["style"] in ("day", "dip"):
         return order["type"] in ("trigger", "limit")
     return order["style"] in ("trend", "discount") and order["type"] == "limit"

@@ -10,6 +10,11 @@ Every buy is sized for the market (tracker.regime): its risk per trade is scaled
 Risk-off days a day or dip plan needs a better reward:risk. Every buy is also sized under the portfolio heat cap
 (HEAT_CAP) when it fills, and one that would barely fit under it is skipped before it is placed. A skipped buy is
 recorded as rejected, with its reason, so it isn't tried again that session.
+
+It also sells short (place_short_orders, place_day_short_orders): the trend shorts of the short picks and the day
+shorts of the day short picks, cash-secured, at half the shared risk (SHORT_RISK_FRACTION) turned round by the mood
+(SHORT_REGIME_FACTORS: Risk-off 1.0×, Mixed 0.6×, Risk-on none) and scaled by volatility, under the same heat cap.
+Its trend shorts trail down after each close under the 50-day.
 """
 
 import json
@@ -23,6 +28,7 @@ from sqlite3 import Connection
 from tracker import regime
 from tracker.accounts import (
     heat_skip,
+    is_short,
     live_orders,
     open_positions,
     place_order,
@@ -58,6 +64,8 @@ from tracker.config import (
     PLAN_REACHABLE_ATR,
     PLAN_UP_STOP_CHANGE_FRACTION,
     PLAN_WINDOW_MINUTES,
+    SHORT_RISK_FRACTION,
+    SHORT_STOP_ATR,
     TREND_BUY_NOW_WITHIN,
     TREND_STOP_BELOW_MA50_ATR,
     TREND_STOP_MIN_ATR,
@@ -142,17 +150,20 @@ def _reward_risk_short(meta: dict, plan: Plan) -> str | None:
 def _skipped(
     conn: Connection, now: datetime, plan: Plan, fraction: float, prices: Mapping[str, float], why_not: str | None
 ) -> bool:
-    """Record the buy as rejected, and say so, when `why_not` (the mood's reward:risk) or the portfolio heat cap
-    rules it out; False when it may be placed. A buy-now market order is judged at its plan's cap."""
+    """Record the buy (or short) as rejected, and say so, when `why_not` (the mood's reward:risk) or the portfolio
+    heat cap rules it out; False when it may be placed. A buy-now market order is judged at its plan's cap."""
+    side = getattr(plan, "side", "long")
     if why_not is None:
         price = plan.inputs.get("cap") if plan.order == "market" else plan.entry
-        why_not = heat_skip(conn, ACCOUNT, prices, price=price, stop=plan.stop, risk_fraction=fraction, cap=HEAT_CAP)
+        why_not = heat_skip(
+            conn, ACCOUNT, prices, price=price, stop=plan.stop, risk_fraction=fraction, cap=HEAT_CAP, side=side
+        )
     if why_not is None:
         return False
     entry = {"order": plan.order, "price": plan.entry, "stop": plan.stop, "target": plan.target, "expires": "today"}
     record_rejected(
         conn, ACCOUNT, symbol=plan.symbol, reason=plan.rule, source=SOURCE, why_not=why_not, now=now,
-        style=plan.style, entry=entry,
+        style=plan.style, entry=entry, side="short" if side == "short" else "buy",
     )
     return True
 
@@ -705,6 +716,133 @@ def _discount_orders(
         )
 
 
+# --- Shorts -----------------------------------------------------------------------
+
+SHORT_SKIPPED_NOTE = "shorts_skipped"  # the day's reason no shorts were placed (a Risk-on or unknown mood)
+
+
+def _short_scale(conn: Connection, now: datetime, meta: dict, symbol: str):
+    """The short's risk scale (tracker.regime.short_risk_scale) on SHORT_RISK_FRACTION; None, with the day's note
+    set, when the mood allows no shorts."""
+    scale = regime.short_risk_scale(meta, symbol, SHORT_RISK_FRACTION)
+    if scale.fraction <= 0:
+        set_note(conn, SHORT_SKIPPED_NOTE, f"{now.astimezone(ET).date().isoformat()}: no shorts, {scale.line}")
+        return None
+    return scale
+
+
+def _short_why(meta: dict, plan: Plan, scale, what: str) -> list[str]:
+    """Step 1 of a Rules short: the plan, the context, the mood's short factor and the cash-secured terms."""
+    return [
+        f"{what}, {plan.headline}",
+        _context_line(meta, plan.symbol),
+        f"Short at half size: {round(SHORT_RISK_FRACTION * 100, 2):g}% risk per short before the market's scaling; "
+        "cash-secured (100% of its value held as a reserve), no leverage",
+        scale.line,
+    ]
+
+
+def place_short_orders(
+    conn: Connection, now: datetime, meta: dict, prices: Mapping[str, float] | None = None
+) -> None:
+    """The trend shorts of the day's first regular cycle: each short pick (a Downtrend or Breaking-down name whose
+    best plan is the short) the account neither holds nor has a live order for gets its plan's sell-short order,
+    a limit at the 50-day or a trigger under the 20-day low, valid today. Placed only when the mood allows shorts
+    (Mixed or Risk-off); one with no room under the heat cap is recorded as rejected."""
+    today = now.astimezone(ET).date()
+    skip = {position["symbol"] for position in open_positions(conn, ACCOUNT)}
+    skip |= {order["symbol"] for order in live_orders(conn, ACCOUNT)}
+    set_note(conn, SHORT_SKIPPED_NOTE, "")
+    place = partial(_short_order, prices=prices, source_key="short_plans", style="trend")
+    for symbol in meta.get("short_picks") or []:
+        if symbol not in skip and _placed(place, conn, now, meta, symbol, today):
+            skip.add(symbol)
+
+
+def place_day_short_orders(
+    conn: Connection, now: datetime, meta: dict, prices: Mapping[str, float] | None = None
+) -> None:
+    """Order each day short pick's plan, once per ticker per session (re-placed after a stale expiry like the day
+    buys), when the mood allows shorts. Never a name held or with a live order."""
+    today = now.astimezone(ET).date()
+    skip = {position["symbol"] for position in open_positions(conn, ACCOUNT)}
+    skip |= {order["symbol"] for order in live_orders(conn, ACCOUNT)}
+    skip |= _ordered_this_session(conn, now, "day")
+    place = partial(_short_order, prices=prices, source_key="day_short_plans", style="day")
+    for symbol in meta.get("day_short_picks") or []:
+        if symbol not in skip and _placed(place, conn, now, meta, symbol, today):
+            skip.add(symbol)
+
+
+def _short_order(
+    conn: Connection, now: datetime, meta: dict, symbol: str, today: date, prices: Mapping[str, float] | None = None,
+    source_key: str = "short_plans", style: str = "trend",
+) -> bool:
+    """Place the symbol's short plan as a sell-short order, or record why it was skipped; False when it has no
+    short the account may trade."""
+    raw = (meta.get(source_key) or {}).get(symbol)
+    plan = _plan(raw)
+    if plan is None or plan.status != "ok" or plan.side != "short" or raw.get("stale"):
+        return False
+    scale = _short_scale(conn, now, meta, symbol)
+    if scale is None:
+        return False
+    if _skipped(conn, now, plan, scale.fraction, prices or {}, None):
+        return True
+    day = style == "day"
+    where = _day_short_where(plan) if day else (
+        f"limit = the 50-day {money(plan.inputs['ma50'])}: a rally up to it" if plan.kind == "short_rally"
+        else f"trigger = the {ON_DECK_LOW_DAYS}-day low {money(plan.inputs['low_20d'])} × 0.999: a break below it"
+    )
+    place_order(
+        conn,
+        ACCOUNT,
+        symbol=symbol,
+        side="short",
+        style=style,
+        type=plan.order,
+        price=plan.entry,
+        stop=plan.stop,
+        target=plan.target,
+        expires="today",
+        session_date=today,
+        reason=plan.rule,
+        source=SOURCE,
+        why=_short_why(meta, plan, scale, "Day short" if day else "Trend short"),
+        where=[where],
+        now=now,
+        risk_fraction=scale.fraction,
+        levels=_short_levels(plan),
+        in_play=_in_play(_row(meta.get("day"), symbol)) if day else None,
+        heat_cap=HEAT_CAP,
+    )
+    return True
+
+
+def _day_short_where(plan: Plan) -> str:
+    inputs, window = plan.inputs, _span(_window_minutes(plan), adjective=True)
+    if plan.kind == "short_vwap":
+        return f"limit = the lower of VWAP {money(inputs['vwap'])} and the {window} high {money(inputs['window_high'])}"
+    return f"trigger = the {window} low {money(inputs['window_low'])} × {2 - PLAN_BREAKOUT_FACTOR:g}"
+
+
+def _short_levels(plan: Plan) -> list[str]:
+    """Where a short's stop (above) and cover target (below) came from, for step 4 at the fill."""
+    inputs = plan.inputs
+    if plan.kind == "short_rally":
+        stop = _known(lambda: f"the 50-day {money(inputs['ma50'])} + {SHORT_STOP_ATR:g} × ATR {money(inputs['atr'])}")
+    elif plan.kind == "short_break" and plan.style == "trend":
+        stop = _known(lambda: f"the entry {money(plan.entry)} + one ATR {money(inputs['atr'])}")
+    elif plan.kind == "short_vwap":
+        stop = _known(lambda: (
+            f"the higher of VWAP {money(inputs['vwap'])} and the recent high {money(inputs['window_high'])} + "
+            f"{PLAN_UP_STOP_CHANGE_FRACTION:g} × the average move {money(inputs['avg_abs_change'])}"
+        ))
+    else:
+        stop = _known(lambda: f"the recent high {money(inputs['window_high'])}")
+    return [stop, "the cover target below the entry, from the plan"]
+
+
 # --- Trailing stops ---------------------------------------------------------------
 
 
@@ -723,6 +861,22 @@ def _trail_discount(conn: Connection, now: datetime, meta: dict, session: date, 
     raise_stop(conn, position["id"], max(position["stop"], stop), why, now)
 
 
+def _trail_short(conn: Connection, now: datetime, meta: dict, session: date, close_on, position) -> None:
+    """A trend short's mirror of the trend trail: after a close under the 50-day, the stop comes down to the higher of
+    the 50-day plus SHORT_STOP_ATR typical day's ranges and the close plus one; a short's stop never moves up."""
+    row = _row(meta.get("trend"), position["symbol"])
+    close = _positive(close_on(position["symbol"], session))
+    ma50, atr = _positive(row.get("ma50")), _positive(row.get("atr"))
+    if close is None or ma50 is None or atr is None or not close < ma50:
+        return
+    stop = max(ma50 + SHORT_STOP_ATR * atr, close + TREND_STOP_MIN_ATR * atr)
+    why = (
+        f"{session.isoformat()}: short stop trailed down to {money(stop)} = the higher of the 50-day {money(ma50)} + "
+        f"{_ranges(SHORT_STOP_ATR)} and the close {money(close)} + {_ranges(TREND_STOP_MIN_ATR)} {money(atr)}"
+    )
+    raise_stop(conn, position["id"], min(position["stop"], stop), why, now)
+
+
 def trail_stops(
     conn: Connection, now: datetime, meta: dict, session: date, close_on: Callable[[str, date], float | None],
     account: str = ACCOUNT,
@@ -739,6 +893,9 @@ def trail_stops(
             _trail_discount(conn, now, meta, session, close_on, position)
             continue
         if position["style"] != "trend":
+            continue
+        if is_short(position):
+            _trail_short(conn, now, meta, session, close_on, position)
             continue
         row = _row(trend, position["symbol"])
         close = _positive(close_on(position["symbol"], session))

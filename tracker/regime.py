@@ -10,6 +10,9 @@ and the regime-aware Traders personas. Claude's orders keep their own sizing.
   Extreme (VOLATILITY_BANDS). High scales the risk by 0.7× and Extreme by 0.4×, on top of the mood's factor
   (VOLATILITY_RISK_FACTORS). A ticker without enough bars has no label and keeps its risk.
 
+- Shorts turn the mood round (SHORT_REGIME_FACTORS): Risk-off 1.0×, Mixed 0.6×, Risk-on 0 (no shorts), and an
+  Unknown mood 0 too; the volatility factor applies as it does to buys (short_risk_scale).
+
 The portfolio heat cap belongs to the sizing, in tracker.accounts.
 """
 
@@ -27,6 +30,7 @@ from tracker.config import (
     PLAN_MIN_REWARD_RISK,
     REGIME_MIN_REWARD_RISK,
     REGIME_RISK_FACTORS,
+    SHORT_REGIME_FACTORS,
     VOLATILITY_BANDS,
     VOLATILITY_RISK_FACTORS,
 )
@@ -138,4 +142,19 @@ def risk_scale(meta: Mapping, symbol: str, base: float) -> RiskScale:
     head = f"Market mood unknown: risk {by_mood:.1f}×" if mood == UNKNOWN else f"{mood} market: risk {by_mood:.1f}×"
     result = f"{_pct(fraction)} risk per trade" if factor == 1 else f"{_pct(base)} × {factor:g} = {_pct(fraction)} risk per trade"
     line = f"{head} · {volatility_words(vol)}: risk {by_vol:.1f}× → {result}"
+    return RiskScale(base, mood, by_mood, vol, fraction, line)
+
+
+def short_risk_scale(meta: Mapping, symbol: str, base: float) -> RiskScale:
+    """A short's risk per trade: `base` × the mood's short factor (SHORT_REGIME_FACTORS: Risk-off 1.0×, Mixed 0.6×,
+    Risk-on 0, Unknown 0) × the volatility factor, with its log line. A fraction of 0 means no short today."""
+    mood = mood_of(meta)
+    by_mood = SHORT_REGIME_FACTORS.get(mood, 0.0)
+    vol = (meta.get("volatility") or {}).get(symbol)
+    vol = vol if isinstance(vol, dict) and vol.get("label") in VOLATILITY_RISK_FACTORS else None
+    by_vol = VOLATILITY_RISK_FACTORS[vol["label"]] if vol else 1.0
+    factor = round(by_mood * by_vol, 4)
+    fraction = round(base * factor, 6)
+    head = f"{mood} market: shorts {by_mood:.1f}×" if mood != UNKNOWN else "Market mood unknown: no shorts"
+    line = f"{head} · {volatility_words(vol)}: risk {by_vol:.1f}× → {_pct(base)} × {factor:g} = {_pct(fraction)} risk per short"
     return RiskScale(base, mood, by_mood, vol, fraction, line)

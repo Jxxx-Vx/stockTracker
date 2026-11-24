@@ -437,3 +437,105 @@ def test_choose_plan_picks_a_short_where_no_buy_fits_and_lists_both():
     ok_dip = Plan("X", "dip", "dip", "ok")
     assert choose_plan({"trend": no_buy, "short": ok_short}) == {"style": "short", "alternates": []}
     assert choose_plan({"trend": no_buy, "dip": ok_dip, "short": ok_short}) == {"style": "dip", "alternates": ["short"]}
+
+
+# --- The Rules account's shorts ----------------------------------------------------
+
+from dataclasses import asdict  # noqa: E402
+
+from tracker import rules_account  # noqa: E402
+from tracker.accounts import get_note, set_order_status  # noqa: E402
+from tracker.invalidation import review_orders  # noqa: E402
+
+
+def _meta(mood="Risk-off", **over):
+    plan = trend_short_plan("XYZ", "Downtrend", price=95.0, ma50=97.0, atr=4.0, low_20d=90.0)
+    meta = {
+        "mood": {"mood": mood, "line": f"Market: {mood}"},
+        "trend": [{"symbol": "XYZ", "status": "ranked", "setup": "Downtrend", "total": 20.0, "ma50": 97.0,
+                   "atr": 4.0}],
+        "short_plans": {"XYZ": asdict(plan)},
+        "short_picks": ["XYZ"],
+    }
+    return meta | over
+
+
+def _rules_orders(conn):
+    return conn.execute("SELECT * FROM orders WHERE account = 'rules' ORDER BY id").fetchall()
+
+
+def test_rules_shorts_its_short_picks_on_a_risk_off_day(conn):
+    ensure_started(conn, NOW)
+    rules_account.place_short_orders(conn, NOW, _meta("Risk-off"), {"XYZ": 95.0})
+    [order] = _rules_orders(conn)
+    assert (order["side"], order["style"], order["type"]) == ("short", "trend", "limit")
+    assert order["price"] == 97.0 and order["stop"] == 99.0 and order["target"] == 93.0
+    assert order["risk_fraction"] == pytest.approx(0.075)  # half size × Risk-off 1.0
+    why = _lines(_log(order), 1)
+    assert any("cash-secured" in line for line in why)
+    assert any("Risk-off market: shorts 1.0×" in line for line in why)
+
+
+def test_rules_shorts_smaller_on_a_mixed_day_and_not_at_all_on_risk_on(conn):
+    ensure_started(conn, NOW)
+    rules_account.place_short_orders(conn, NOW, _meta("Mixed"), {"XYZ": 95.0})
+    [order] = _rules_orders(conn)
+    assert order["risk_fraction"] == pytest.approx(0.075 * 0.6)
+    set_order_status(conn, order["id"], "cancelled", "test", NOW)
+    rules_account.place_short_orders(conn, NOW, _meta("Risk-on"), {"XYZ": 95.0})
+    assert len(_rules_orders(conn)) == 1
+    assert "no shorts" in get_note(conn, rules_account.SHORT_SKIPPED_NOTE)
+
+
+def test_rules_never_shorts_a_name_it_holds_or_a_plan_that_is_not_ok(conn):
+    ensure_started(conn, NOW)
+    meta = _meta()
+    meta["short_plans"]["XYZ"]["status"] = "wait"
+    rules_account.place_short_orders(conn, NOW, meta, {"XYZ": 95.0})
+    assert _rules_orders(conn) == []
+
+
+def test_rules_day_shorts_follow_the_day_short_picks(conn):
+    ensure_started(conn, NOW)
+    plan = _day_short()
+    meta = _meta() | {"day_short_plans": {"XYZ": asdict(plan) | {"stale": False}}, "day_short_picks": ["XYZ"]}
+    rules_account.place_day_short_orders(conn, NOW, meta, {"XYZ": 98.0})
+    [order] = _rules_orders(conn)
+    assert (order["side"], order["style"], order["type"]) == ("short", "day", "limit")
+    rules_account.place_day_short_orders(conn, NOW, meta, {"XYZ": 98.0})
+    assert len(_rules_orders(conn)) == 1  # once per session
+
+
+def test_a_trend_short_stop_trails_down_and_never_up(conn):
+    position = _filled(conn, style="trend", target=None, stop=104.0)
+    meta = {"trend": [{"symbol": "XYZ", "ma50": 98.0, "atr": 2.0}]}
+    rules_account.trail_stops(conn, NOW, meta, NOW.date(), lambda s, d: 95.0)
+    stop = open_positions(conn)[0]["stop"]
+    assert stop == pytest.approx(max(98.0 + 0.5 * 2.0, 95.0 + 2.0))  # 99.0, down from 104
+    rules_account.trail_stops(conn, NOW, meta, NOW.date(), lambda s, d: 97.5)  # higher: no move up
+    assert open_positions(conn)[0]["stop"] == stop
+    assert position["side"] == "short"
+
+
+def test_an_unfilled_short_is_cancelled_when_the_price_rallies_through_its_stop(conn):
+    ensure_started(conn, NOW)
+    rules_account.place_short_orders(conn, NOW, _meta(), {"XYZ": 95.0})
+    later = et(10, 5)
+    review_orders(conn, later, _meta(), {"XYZ": Bar(later, 98, 99.5, 97.5, 99.2)}, tickers={})
+    [order] = _rules_orders(conn)
+    assert order["status"] == "cancelled" and "rallied" in order["status_reason"]
+
+
+def test_an_unfilled_short_is_cancelled_by_a_strongly_positive_headline(conn):
+    ensure_started(conn, NOW)
+    rules_account.place_short_orders(conn, NOW, _meta(), {"XYZ": 95.0})
+    later = et(10, 5)
+    good = {"title": "XYZ wins a huge contract", "published": later.isoformat(), "compound": 0.8, "source": "Wire"}
+    bad = {"title": "XYZ slumps", "published": later.isoformat(), "compound": -0.9, "source": "Wire"}
+    meta = _meta() | {"headlines": {"XYZ": [bad]}}
+    review_orders(conn, later, meta, {"XYZ": Bar(later, 95, 95.5, 94.5, 95.0)}, tickers={})
+    assert _rules_orders(conn)[0]["status"] == "open"  # a negative headline helps a short
+    meta = _meta() | {"headlines": {"XYZ": [good]}}
+    review_orders(conn, later, meta, {"XYZ": Bar(later, 95, 95.5, 94.5, 95.0)}, tickers={})
+    [order] = _rules_orders(conn)
+    assert order["status"] == "cancelled" and "positive headline" in order["status_reason"]

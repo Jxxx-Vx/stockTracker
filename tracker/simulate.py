@@ -133,10 +133,12 @@ def run(conn: Connection, now: datetime, meta: dict, market: MarketView) -> None
     - apply the Claude account's orders a research run handed over (data/orders.pending.json), if any
     - close day positions whose end-of-day exit was missed ("end of day (late)")
     - expire live orders left over from an earlier session
-    - with fresh regular-session bars: the Rules trend orders (the day's first such cycle only), the review of
+    - with fresh regular-session bars: the Rules trend orders and trend shorts (the day's first such cycle only),
+      the review of
       the Rules account's unfilled buys (setups that broke are cancelled, stale ones expire; after the last-bar
       expiry of day buys below), the fill pass,
-      the Rules day and dip orders from 7:00 AM to 12:00 PM PT (an hour before an early close), and the dip
+      the Rules day, dip, discount and day-short orders from 7:00 AM to 12:00 PM PT (an hour before an early
+      close), and the dip
       positions' time stop; on the day's last regular bar, day buys expire before the fill pass and the end-of-day
       exit runs after it
     - once after the close on a trading day: expire today's orders, judge close-above triggers, trail the stops
@@ -159,6 +161,7 @@ def run(conn: Connection, now: datetime, meta: dict, market: MarketView) -> None
     if fills_ran:
         if get_note(conn, TREND_DONE_NOTE) != today.isoformat():
             rules_account.place_trend_orders(conn, now, meta, market.prices)
+            rules_account.place_short_orders(conn, now, meta, market.prices)
             set_note(conn, TREND_DONE_NOTE, today.isoformat())
         if clock >= last_regular_bar_start(today):
             _expire_day_buys(conn, now)
@@ -171,6 +174,7 @@ def run(conn: Connection, now: datetime, meta: dict, market: MarketView) -> None
             rules_account.place_day_orders(conn, now, meta, market.prices)
             rules_account.place_dip_orders(conn, now, meta, market.prices)
             rules_account.place_discount_orders(conn, now, meta, market.prices)
+            rules_account.place_day_short_orders(conn, now, meta, market.prices)
         if clock >= last_regular_bar_start(today):
             _day_exits(conn, now, market.bars)
         _time_stops(conn, now, market.bars, today, clock)
