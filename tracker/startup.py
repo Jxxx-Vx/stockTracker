@@ -1,7 +1,8 @@
 """What the server does once at start (addendum A20, "Catch-up at logon"), on a background thread:
 
 1. catch up the morning research: start a run if none has finished since the most recent weekday 6:10 AM PT,
-   at most once a day, unless auto research is off (data/settings.json); the research lock keeps it from
+   at most once a day, unless auto research is off (data/settings.json) or the chosen research provider isn't
+   usable (Claude Code not installed, or no API key; tracker.providers); the research lock keeps it from
    overlapping the 6:10 task;
 2. open the page in the default browser once the server answers; the tab closes itself if the tracker is
    already open in another tab (web/js/singletab.js).
@@ -11,7 +12,6 @@ Neither ever stops the server: every outcome, failures included, is logged to lo
 """
 
 import logging
-import shutil
 import threading
 import time
 import urllib.request
@@ -20,7 +20,7 @@ from collections.abc import Callable
 from datetime import date, datetime
 from pathlib import Path
 
-from tracker import loop, research, settings
+from tracker import loop, providers, research, settings
 from tracker.config import BROWSER_WAIT_SECONDS, RESEARCH_SCHEDULE_PT, SERVER_HOST, SERVER_PORT, paths
 from tracker.market import PT, format_pt_time, is_trading_day, previous_trading_day
 from tracker.snapshot import atomic_write_text
@@ -79,8 +79,10 @@ def catch_up(now: datetime | None = None) -> str:
     try:
         now = now or datetime.now(PT)
         data = paths().data
-        if shutil.which("claude") is None:
-            result = "skipped: the claude command isn't installed (research is optional)"
+        provider = settings.research_provider()
+        ready, why = providers.usable(provider)
+        if not ready:
+            result = f"skipped: {providers.provider_label(provider)} isn't usable: {why} (research is optional)"
             with loop.server_logging():
                 log.info("catch-up research: %s", result)
             return result

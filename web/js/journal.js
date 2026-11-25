@@ -150,10 +150,11 @@ function drawControls() {
 
 function metaChips(e) {
   const parts = [
+    e.provider_label ? `<span class="j-chip">${esc(e.provider_label.split(' (')[0])}</span>` : '',
     `<span class="j-chip">${esc(e.model_label ?? e.model ?? 'model unknown')}</span>`,
     moodChip(e.mood),
     e.session ? `<span class="j-chip">${esc(SESSION_WORDS[e.session] ?? e.session)}</span>` : '',
-    e.cost_usd == null ? '' : `<span class="j-chip" title="What the run's tokens would cost at API prices">${esc(money(e.cost_usd))}</span>`,
+    e.cost_usd == null ? (e.provider && e.provider !== 'claude-cli' ? '<span class="j-chip j-dim" title="No price for this model in tracker/providers/prices.toml">cost unknown</span>' : '') : `<span class="j-chip" title="What the run's tokens would cost at API prices">${esc(money(e.cost_usd))}</span>`,
     e.duration_seconds == null ? '' : `<span class="j-chip">${esc(duration(e.duration_seconds))}</span>`,
     e.orders?.state == null ? '' : `<span class="j-chip">${esc(orderWords(e.orders))}</span>`,
     e.source === 'backfill' ? '<span class="j-chip j-dim" title="Rebuilt from the research logs after the run">from the logs</span>' : '',
@@ -166,7 +167,7 @@ function changeRows(e) {
   if (!e.previous) return '<p class="empty">The first finished run in the journal: nothing to compare with.</p>';
   if (!rows.length) return '<p class="empty">No ticker\'s lean moved since the previous run.</p>';
   return `<div class="j-changes">${rows.map(c => `<div class="j-crow k-${esc(c.kind)}">`
-    + `<button class="symlink" type="button" data-jticker="${esc(c.symbol)}" title="Claude's takes on ${esc(c.symbol)} across runs">${esc(c.symbol)}</button>`
+    + `<button class="symlink" type="button" data-jticker="${esc(c.symbol)}" title="The AI's takes on ${esc(c.symbol)} across runs">${esc(c.symbol)}</button>`
     + `<span class="j-before">${c.kind === 'new' ? '<span class="muted">not covered</span>' : leanChip(c.before)}</span>`
     + '<span class="j-arrow" aria-hidden="true">→</span>'
     + `<span class="j-after">${c.kind === 'dropped' ? '<span class="muted">not covered</span>' : leanChip(c.after)}</span>`
@@ -251,7 +252,7 @@ function takeCard(r) {
 function tickerPane(symbol) {
   const data = local.tickers.get(symbol);
   const head = `<div class="j-phead"><div class="j-ptop"><h2 class="sec sec-journal">${esc(symbol)}</h2>`
-    + `<span class="sub">${esc(data ? `Claude's takes across ${data.rows.length} run${data.rows.length === 1 ? '' : 's'}, newest first` : '')}</span>`
+    + `<span class="sub">${esc(data ? `The AI's takes across ${data.rows.length} run${data.rows.length === 1 ? '' : 's'}, newest first` : '')}</span>`
     + '<span class="spacer"></span><button class="btn mini" type="button" data-go="trend" data-sym="' + esc(symbol) + '">Open in Trend</button></div></div>';
   if (local.failed.has(`t:${symbol}`)) return `${head}<p class="why warn j-pad">Couldn't load: ${esc(local.failed.get(`t:${symbol}`))}</p>`;
   if (!data) return `${head}<p class="empty">Loading…</p>`;

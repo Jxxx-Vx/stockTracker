@@ -20,7 +20,7 @@ from sqlite3 import Connection
 
 import numpy as np
 
-from tracker import mysize, research
+from tracker import mysize, providers, research
 from tracker import settings as user_settings  # the Auto switches; `settings` here is the watchlist
 from tracker.accounts import (
     ACCOUNTS,
@@ -171,19 +171,28 @@ def dashboard(now: datetime) -> dict:
 
 
 def settings_payload(settings: Settings | None = None) -> dict:
-    """The Auto switches, the research model in use (the chosen one, else watchlist.toml's) and the choices.
+    """The Auto switches, the research provider and model in use (the chosen model, else the provider's default or
+    for the Claude Code CLI watchlist.toml's), each provider's readiness and the model suggestions.
     `settings` is the loaded watchlist when the caller has it; None reads it (an unreadable one means the first
     model)."""
     if settings is None:
         settings, _ = _settings()
     configured = settings.research_model if settings is not None else user_settings.MODEL_IDS[0]
     chosen = user_settings.load()
+    provider = chosen["research_provider"] or providers.CLI
+    default = configured if provider == providers.CLI else providers.default_model(provider)
+    rows = providers.status(provider)  # usable or not and why; never a key or URL
+    ready = next(row for row in rows if row["id"] == provider)
     return {
-        "claude": shutil.which("claude") is not None,  # no Claude Code: research is off and its controls say why
+        "claude": shutil.which("claude") is not None,  # whether Claude Code is installed
+        "research_provider": provider,
+        "research_ready": ready["usable"],  # not usable: research is off and its controls say why
+        "research_note": f"{ready['label']}: {ready['note']}",
+        "providers": rows,
         "auto_research": chosen["auto_research"],
         "auto_refresh": chosen["auto_refresh"],
-        "research_model": chosen["research_model"] or configured,
-        "models": [{"id": model, "label": label} for model, label in user_settings.MODELS],
+        "research_model": chosen["research_model"] or default,
+        "models": ready["models"],
         **user_settings.sizing(),  # My position sizing: account_size (None until set), max per stock, risk, scaling
     }
 

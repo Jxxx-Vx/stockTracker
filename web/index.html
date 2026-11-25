@@ -34,9 +34,14 @@
     <button class="btn" type="button" id="auto" aria-haspopup="true" aria-expanded="false" aria-controls="auto-pop" title="Automatic research and price updates">Auto: On</button>
     <div class="autopop" id="auto-pop" role="dialog" aria-label="Automatic updates" hidden>
       <label class="aswitch"><input type="checkbox" role="switch" id="auto-research"><span class="sw-track" aria-hidden="true"></span><span class="sw-text">Auto research (6:10 AM + catch-up at login)</span></label>
-      <p class="sw-note" id="auto-noclaude" hidden>Claude Code isn't installed, so research is off. Everything else works without it.</p>
+      <p class="sw-note" id="auto-noclaude" hidden></p>
       <label class="aswitch"><input type="checkbox" role="switch" id="auto-refresh"><span class="sw-track" aria-hidden="true"></span><span class="sw-text">Auto price updates &amp; trading (every 5 min)<small>Off = the simulated accounts don’t trade.</small></span></label>
-      <label class="model"><span>Research model</span><select id="auto-model"></select></label>
+      <div class="model">
+        <label class="mrow"><span>Research by</span><select id="auto-provider" aria-describedby="auto-providers"></select></label>
+        <ul class="pstat" id="auto-providers" aria-label="Which providers are set up"></ul>
+        <label class="mrow"><span>Model</span><select id="auto-model"></select></label>
+        <input type="text" id="auto-model-other" placeholder="Type a model name, then Enter" aria-label="Other model name" maxlength="100" spellcheck="false" autocomplete="off" hidden>
+      </div>
       <div class="lastrun" id="auto-lastrun"></div>
       <fieldset class="mysize" id="auto-mysize">
         <legend>My position sizing<small>Your real money, for “Your position” on the plan cards. The simulated accounts keep their own.</small></legend>
@@ -87,7 +92,7 @@
   </div>
   <div class="col">
     <section class="panel fill">
-      <div class="head"><h2 class="sec sec-analysis">Claude's take</h2><span class="sub" id="o-take-sub"></span><div class="spacer"></div><button class="btn" type="button" id="refresh-analysis">Refresh analysis</button></div>
+      <div class="head"><h2 class="sec sec-analysis">AI take</h2><span class="sub" id="o-take-sub"></span><div class="spacer"></div><button class="btn" type="button" id="refresh-analysis">Refresh analysis</button></div>
       <div class="scroll take" id="o-take"></div>
     </section>
   </div>
@@ -199,7 +204,7 @@
   <section class="panel" id="j-runs">
     <div class="head"><h2 class="sec sec-journal">Research journal</h2><span class="sub" id="j-sub"></span></div>
     <div class="j-controls">
-      <label class="j-pick">Ticker <select id="j-ticker" aria-label="Claude's takes on one ticker across runs"><option value="">All tickers</option></select></label>
+      <label class="j-pick">Ticker <select id="j-ticker" aria-label="The AI's takes on one ticker across runs"><option value="">All tickers</option></select></label>
       <button class="btn mini" type="button" id="j-clear" hidden>All runs</button>
     </div>
     <div class="scroll" id="j-list"></div>

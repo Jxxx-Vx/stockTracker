@@ -802,6 +802,18 @@ header { z-index: 10; min-width: 0; }  /* the long status line truncates rather 
   border-radius: .45rem; padding: .3rem .45rem;
 }
 .autopop select:focus-visible { outline: 2px solid var(--chrome); outline-offset: 1px; border-color: var(--chrome); }
+.autopop .mrow { display: grid; gap: .3rem; }
+.autopop #auto-model-other {
+  font: inherit; font-size: .88rem; color: var(--ink); background: var(--bg); border: 1px solid var(--line);
+  border-radius: .45rem; padding: .3rem .45rem;
+}
+.autopop #auto-model-other[hidden] { display: none; }
+.autopop #auto-model-other:focus-visible { outline: 2px solid var(--chrome); outline-offset: 1px; border-color: var(--chrome); }
+/* Which providers are set up: a quiet list, the usable ones in plain ink, the rest dimmed. Never a key. */
+.pstat { overflow-wrap: anywhere; list-style: none; margin: 0 0 .2rem; padding: 0; display: grid; gap: .1rem; font-size: .76rem; color: var(--ink-3); }
+.pstat li span { color: var(--ink-2); }
+.pstat li.ok span { color: var(--ink); }
+.pstat li.chosen::before { content: '› '; color: var(--chrome); }
 .lastrun { font-size: .8rem; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .lastrun:empty, .autoerr[hidden] { display: none; }
 .autoerr { font-size: .82rem; color: var(--warn); }

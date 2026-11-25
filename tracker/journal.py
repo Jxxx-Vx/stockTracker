@@ -22,9 +22,9 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
+from tracker import providers
 from tracker.market import PT
 from tracker.notes import ticker_notes
-from tracker.settings import MODELS
 
 JOURNAL_DIR = "journal"
 ID_PATTERN = re.compile(r"\d{8}-\d{6}(?:-\d{1,3})?")
@@ -187,6 +187,7 @@ def build_entry(
         "started_at": status.get("started_at"),
         "finished_at": status.get("finished_at"),
         "duration_seconds": status.get("duration_seconds"),
+        "provider": status.get("provider"),
         "model": status.get("model"),
         "cost_usd": status.get("cost_usd"),
         "session": session if session in SESSIONS else None,
@@ -309,11 +310,8 @@ def has_run(data_dir: Path, started_at: str) -> bool:
 
 
 def model_label(model: str | None) -> str | None:
-    """"Opus 5.5" for a known model id, else the id as it is."""
-    for model_id, label in MODELS:
-        if model == model_id:
-            return label.split(" (")[0]
-    return model
+    """"Opus 5.5" for a suggested model id (any provider's), else the id as it is."""
+    return providers.model_label(model)
 
 
 def _leans(entry: dict) -> dict[str, str | None]:
@@ -362,6 +360,7 @@ def _summary(entry: dict, previous: dict | None) -> dict:
         "duration_seconds": entry.get("duration_seconds"),
         "model": entry.get("model"),
         "model_label": model_label(entry.get("model")),
+        "provider_label": providers.provider_label(entry.get("provider")),
         "cost_usd": entry.get("cost_usd"),
         "session": entry.get("session"),
         "message": entry.get("message"),
@@ -405,6 +404,7 @@ def entry_payload(data_dir: Path, ident: str) -> dict | None:
     rows = changes(entry, previous)
     return entry | {
         "model_label": model_label(entry.get("model")),
+        "provider_label": providers.provider_label(entry.get("provider")),
         "big_picture": big_picture(entry.get("analysis") or ""),
         "previous": None if previous is None else {"id": previous["id"], "started_at": previous["started_at"]},
         "older_id": entries[index + 1]["id"] if index + 1 < len(entries) else None,
@@ -426,6 +426,7 @@ def ticker_payload(data_dir: Path, symbol: str) -> dict:
             "id": entry["id"],
             "started_at": entry["started_at"],
             "model_label": model_label(entry.get("model")),
+            "provider_label": providers.provider_label(entry.get("provider")),
             "mood": entry.get("mood"),
             "lean": note.get("lean"),
             "verdict": note.get("verdict") or "",

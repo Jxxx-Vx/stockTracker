@@ -16,7 +16,7 @@ import {
   ago, api, bestPlan, changeTag, dayLabel, duration, esc, md, money, planLine, ptClock, safeLink, scoreBar, setupTag,
 } from './util.js';
 
-const NO_CLAUDE = "Claude's research needs Claude Code (claude.ai/code) installed and logged in. Everything else works without it.";
+const NO_RESEARCH = 'Research is not set up. Choose a provider in the Auto menu (Claude Code, OpenAI, Gemini, the Anthropic API or a local model); everything else works without it.';
 const STALE_TAKE = 'This analysis is from yesterday. The numbers have moved since.';
 const NO_BEST_PICKS = 'No ranked stock has enough data for a Best buys score yet.';
 const NO_DAY_PICKS = 'No clean setups right now';
@@ -242,15 +242,18 @@ function renderTake(data) {
   const analysis = data.analysis ?? {};
   const running = Boolean(research.is_running);
   const button = $('refresh-analysis');
-  const noClaude = data.settings?.claude === false;
+  const settings = data.settings ?? {};
+  const noClaude = settings.research_ready === false || (settings.research_ready == null && settings.claude === false);
+  const notReady = settings.research_note ? `${settings.research_note}. ${NO_RESEARCH}` : NO_RESEARCH;
   button.disabled = running || take.starting || noClaude;
-  button.title = noClaude ? NO_CLAUDE : '';
+  button.title = noClaude ? notReady : '';
   let sub = '';
   if (running) sub = `Research running since ${ptClock(research.started_at)}`;
   else if (take.starting) sub = 'Starting research…';
   else if (analysis.updated_at) {
     sub = `Updated ${ago(analysis.updated_at, data.now)}`;
     if (research.state === 'done' && research.duration_seconds != null) sub += ` · took ${duration(research.duration_seconds)}`;
+    if (research.state === 'done' && research.model) sub += ` · by ${writer(research, settings)}`;
   }
   $('o-take-sub').textContent = sub;
   const notes = [];
@@ -260,10 +263,17 @@ function renderTake(data) {
     notes.push(`The last research run failed: ${why}.${analysis.exists ? ' This is the analysis from before it.' : ''}`);
   }
   if (analysis.exists && analysis.stale) notes.push(STALE_TAKE);
-  const none = noClaude ? NO_CLAUDE : 'No analysis yet.';
+  const none = noClaude ? notReady : 'No analysis yet.';
   const body = analysis.exists && analysis.markdown ? `<div class="prose">${md(analysis.markdown)}</div>` : `<p class="muted">${esc(none)}</p>`;
   const warnings = notes.map(n => `<p class="take-note warn">${esc(n)}</p>`).join('');
   $('o-take').innerHTML = warnings + body;
+}
+
+/** "OpenAI · gpt-6.2-sol" for the run that wrote the analysis (the CLI's runs name only the model). */
+function writer(research, settings) {
+  const provider = (settings.providers ?? []).find(p => p.id === (research.provider ?? 'claude-cli'));
+  const model = provider?.models.find(m => m.id === research.model)?.label.split(' (')[0] ?? research.model;
+  return provider && provider.id !== 'claude-cli' ? `${provider.label.split(' (')[0]} · ${model}` : model;
 }
 
 /** Starts a research run. The server answers at once; the run then has a few seconds to take the lock

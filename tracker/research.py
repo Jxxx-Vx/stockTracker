@@ -1,4 +1,9 @@
-"""The research run: Claude Code headless rewrites the analysis and decides the Claude account's orders.
+"""The research run: an AI rewrites the analysis and decides the Claude account's orders.
+
+Who writes it is the chosen provider (tracker.providers): Claude Code headless, sandboxed, writes the three .next
+files itself; an API provider (OpenAI, Gemini, Anthropic, an OpenAI-compatible endpoint) replies once and this
+module writes the .next files from its reply. Everything after that (checks, promotion, orders, journal, status)
+is the same for both.
 
 A bad run changes nothing: the old analysis and events stay, and so do the Claude account's orders. The run never
 writes the accounts database; it hands validated orders to the server's loop in data/orders.pending.json.
@@ -17,7 +22,10 @@ from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from tracker import fetch, journal
+from tracker import fetch, journal, providers
+from tracker.providers import output as provider_output
+from tracker.providers.http import Post, ProviderError
+from tracker.providers.http import post as http_post
 from tracker import settings as user_settings  # the page's switches and model; `settings` is the watchlist's
 from tracker.accounts import DB_FILE, STYLES, account_view, connect_readonly
 from tracker.config import (
@@ -200,8 +208,10 @@ def _blank_status() -> dict:
         "started_at": None,
         "finished_at": None,
         "duration_seconds": None,
+        "provider": None,
         "model": None,
         "cost_usd": None,
+        "usage": None,
         "message": None,
         "log": None,
         "orders": _orders_status(None, ""),
@@ -493,9 +503,12 @@ def build_prompt(
     now: datetime,
     account_text: str,
     plans_text: str,
+    access: str = provider_output.CLI_ACCESS,
+    files: str = provider_output.CLI_FILES,
 ) -> str:
     """The research prompt: the template with the time, snapshot, events, previous outputs, the Claude account
-    and the trade plans filled in."""
+    and the trade plans filled in, plus what the run can do (`access`) and where the watchlist is (`files`): by
+    default the CLI's own words."""
     moment = now.astimezone(PT)
     clock = moment.strftime("%I:%M %p").lstrip("0")
     values = {
@@ -506,6 +519,8 @@ def build_prompt(
         "RESEARCH_EVENTS": research_events_text.strip() or "(none yet)",
         "ACCOUNT": account_text.strip(),
         "PLANS": plans_text.strip(),
+        "ACCESS": access,
+        "FILES": files,
     }
     # One pass, so a placeholder that appears inside an input is left as it is.
     return re.sub(r"\{\{([A-Z_]+)\}\}", lambda m: values.get(m.group(1), m.group(0)), template)
@@ -755,7 +770,8 @@ def _blocked_note(result: dict) -> str:
 
 def _research(
     p: Paths, settings: Settings, status: dict, started: datetime, now, runner: Runner, claude_path,
-    refresh: Callable[..., bool], log: Path, extra: dict | None = None,
+    refresh: Callable[..., bool], log: Path, extra: dict | None = None, post: Post = http_post,
+    keys: dict | None = None,
 ) -> dict:
     """Steps 3 to 9 of a run; returns its state and message. `extra` collects what the journal keeps beyond the
     status: the market mood and the orders handed over.
@@ -769,6 +785,14 @@ def _research(
     extra["mood"] = journal.mood_of(meta)
     prices = market_view(snapshot, started).prices if snapshot else {}
     account, account_readable = _claude_account(p, prices, log)
+    provider_id = status.get("provider") or providers.CLI
+    api = provider_id != providers.CLI
+    access = {}
+    if api:
+        access = {
+            "access": provider_output.api_access(providers.PROVIDERS[provider_id].web_search),
+            "files": provider_output.api_files(_read_text_or_empty(p.watchlist), _read_text_or_empty(p.events)),
+        }
     prompt = build_prompt(
         p.prompt.read_text(encoding="utf-8"),
         meta,
@@ -778,8 +802,15 @@ def _research(
         started,
         summarize_account(account) if account_readable else ACCOUNT_UNAVAILABLE,
         summarize_plans(meta),
-    )
+        **access,
+    ) + (provider_output.REPLY_FORMAT if api else "")
     _append_log(log, "prompt", prompt)
+
+    if api:
+        failed, note = _run_api(p, settings, status, provider_id, prompt, log, post, keys)
+        if failed is not None:
+            return failed
+        return _finish(p, settings, meta, account, account_readable, prices, started, status, extra, log, note, "")
 
     claude_path = claude_path or shutil.which("claude")
     if not claude_path:
@@ -813,7 +844,60 @@ def _research(
     if code != 0 or result.get("is_error"):
         detail = _last_line(str(result.get("result") or ""), stderr, stdout)
         return {"state": "failed", "message": f"claude failed (exit code {code}): {detail}{blocked_note}"}
+    return _finish(
+        p, settings, meta, account, account_readable, prices, started, status, extra, log, fallback_note, blocked_note,
+    )
 
+
+def _run_api(
+    p: Paths, settings: Settings, status: dict, provider_id: str, prompt: str, log: Path, post: Post,
+    keys: dict | None,
+) -> tuple[dict | None, str]:
+    """Ask an API provider and write the .next files from its reply. Returns (a failed state, or None when the run
+    finished; the notes for the message). The reply is untrusted text: it is only cut into sections and written to
+    the three fixed file names, which the shared checks then judge."""
+    label = providers.provider_label(provider_id)
+    keys = providers.load_keys() if keys is None else keys
+    ok, why = providers.usable(provider_id, keys)
+    if not ok:
+        return {"state": "failed", "message": f"{label}: {why}"}, ""
+    for name in NEXT_FILES:
+        (p.data / name).unlink(missing_ok=True)
+    timeout_s = settings.research_timeout_minutes * 60
+    try:
+        result = providers.run_api(provider_id, prompt, status["model"], keys, timeout_s, post=post)
+    except TimeoutError:
+        return {"state": "failed", "message": f"timed out after {settings.research_timeout_minutes} min"}, ""
+    except ProviderError as exc:
+        _append_log(log, f"{provider_id} error", str(exc))
+        return {"state": "failed", "message": f"{label} failed: {exc}"[:MESSAGE_MAX_CHARS]}, ""
+    reply = result.reply
+    status["cost_usd"] = result.cost_usd
+    status["usage"] = {
+        "input_tokens": reply.input_tokens, "output_tokens": reply.output_tokens,
+        "cached_input_tokens": reply.cached_input_tokens, "web_searches": reply.web_searches,
+    }
+    _append_log(
+        log, f"{provider_id} --model {status['model']}", f"usage: {json.dumps(status['usage'])}\n\nreply:\n{result.raw_text}",
+    )
+    for name, text in (
+        (ANALYSIS_NEXT_FILE, result.analysis), (EVENTS_NEXT_FILE, result.events), (ORDERS_NEXT_FILE, result.orders),
+    ):
+        if text is not None:
+            atomic_write_text(p.data / name, text)
+    if result.analysis is None:
+        why = reply.note or "the reply had no analysis section"
+        return {"state": "failed", "message": f"{label}: {why}; previous analysis kept"[:MESSAGE_MAX_CHARS]}, ""
+    return None, "".join(f"; {note}" for note in result.notes)
+
+
+def _finish(
+    p: Paths, settings: Settings, meta: dict | None, account: dict | None, account_readable: bool,
+    prices: dict[str, float], started: datetime, status: dict, extra: dict, log: Path, fallback_note: str,
+    blocked_note: str,
+) -> dict:
+    """The rest of a run that finished, whoever wrote its files: hand over the orders, then check and swap the
+    analysis and events."""
     # The run finished, so its orders count whatever the analysis checks say.
     try:
         if account_readable:
@@ -841,6 +925,9 @@ def run_research(
     claude_path: str | None = None,
     refresh: Callable[..., bool] = fetch.refresh,
     session: str | None = None,
+    provider: str | None = None,
+    post: Post = http_post,
+    keys: dict | None = None,
 ) -> dict:
     """Run one research pass and return its status. Never raises; a failed run leaves the old files alone, and
     the Claude account's previous orders too. Every finished or failed run is kept in the journal (tracker.journal)
@@ -863,9 +950,12 @@ def run_research(
         try:
             if unreadable is not None:
                 raise unreadable
+            status["provider"] = provider or user_settings.research_provider()
             status["model"] = model or user_settings.research_model(settings.research_model)
             _write_status(p.data, status)
-            status |= _research(p, settings, status, started, now, runner, claude_path, refresh, log, extra)
+            status |= _research(
+                p, settings, status, started, now, runner, claude_path, refresh, log, extra, post=post, keys=keys,
+            )
         except Exception as exc:
             _append_log(log, "error", traceback.format_exc())
             status |= {"state": "failed", "message": f"{type(exc).__name__}: {exc}"[:MESSAGE_MAX_CHARS]}
@@ -921,9 +1011,14 @@ def launch_background(model: str | None = None, session: str | None = None) -> N
 
 def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Research the news, rewrite analysis.md and hand over the Claude account's orders."
+        description="Research the news, rewrite analysis.md and hand over the Claude account's orders, with the "
+        "provider and model chosen in the page's Auto menu (data/settings.json)."
     )
     parser.add_argument("--model", help="run this once on another model, without changing the saved choice")
+    parser.add_argument(
+        "--provider", choices=providers.PROVIDER_IDS,
+        help="run this once with another provider, without changing the saved choice (give --model too)",
+    )
     parser.add_argument("--scheduled", action="store_true", help="the weekday morning task: skip market holidays")
     parser.add_argument(
         "--session", choices=journal.SESSIONS, help="what started the run, for the journal (default: manual)"
@@ -938,7 +1033,10 @@ def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
         _append_log(paths().logs / f"research-{stamp:%Y%m%d-%H%M}.log", "skipped", "auto research is off")
         return 0
     session = "morning" if args.scheduled else args.session or "manual"
-    status = run_research(model=args.model, session=session)
+    status = run_research(
+        model=args.model or (providers.default_model(args.provider) if args.provider else None),
+        session=session, **({"provider": args.provider} if args.provider else {}),
+    )
     print(f"{status['state']}: {status['message']}")
     return 0 if status["state"] == "done" else 1
 

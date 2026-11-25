@@ -9,7 +9,9 @@
 
    Auto (the header button) opens a popover with the server's switches, saved in data/settings.json through
    /api/settings: auto research (6:10 AM and the catch-up at login), auto price updates (the 5-minute loop, and
-   so the simulated trading) and the research model. Esc or a click outside closes it. It also holds "My
+   so the simulated trading) and who writes the research: the provider (Claude Code, OpenAI, Gemini, the Anthropic
+   API or an OpenAI-compatible endpoint), whether each is set up (never a key: the server sends only "key found" or
+   what to set), and the model, a suggestion or "Other…" for any name. Esc or a click outside closes it. It also holds "My
    position sizing" (the user's account size, max per stock, risk per trade and market scaling) for the plan
    cards' "Your position"; a change there reloads the data so the open pane shows the new shares.
 
@@ -48,6 +50,7 @@ const PLACEHOLDERS = {
 export const state = {
   data: null, tab: 'overview', selected: { trend: null, day: null, news: null, accounts: null, traders: null },
   search: { overview: '', trend: '', day: '', news: '', accounts: '', traders: '', journal: '' },
+  typingModel: false, // the Auto menu's "Other…" model field is open
 };
 
 const tabs = new Map();
@@ -290,28 +293,73 @@ function setCompact(on, save = true) {
 function renderAuto() {
   const settings = state.data?.settings;
   if (!settings) return;
-  const research = settings.claude !== false && settings.auto_research;
+  const ready = settings.research_ready ?? settings.claude !== false;
+  const research = ready && settings.auto_research;
   const on = [research, settings.auto_refresh].filter(Boolean).length;
   const button = $('auto');
   button.textContent = on === 2 ? 'Auto: On' : on === 0 ? 'Auto: Off' : 'Auto: Partly';
   button.classList.toggle('off', on < 2);
   $('auto-research').checked = research;
-  $('auto-research').disabled = settings.claude === false;
-  $('auto-model').disabled = settings.claude === false;
-  $('auto-noclaude').hidden = settings.claude !== false;
+  $('auto-research').disabled = !ready;
+  $('auto-noclaude').hidden = ready;
+  $('auto-noclaude').textContent = ready ? '' : `${settings.research_note ?? 'Research is not set up'}. Research is off; everything else works without it.`;
   $('auto-refresh').checked = settings.auto_refresh;
+  renderProviders(settings);
   const select = $('auto-model');
   const models = settings.models ?? [];
-  // watchlist.toml may name a model off the list; it shows as itself until another is chosen
+  // a model off the list (typed in, or watchlist.toml's) shows as itself until another is chosen
   const listed = models.some(m => m.id === settings.research_model);
-  const options = (listed ? '' : `<option value="${esc(settings.research_model)}">${esc(settings.research_model)}</option>`) + models.map(m => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join('');
+  const options = (listed ? '' : `<option value="${esc(settings.research_model)}">${esc(settings.research_model)}</option>`)
+    + models.map(m => `<option value="${esc(m.id)}">${esc(m.label)}</option>`).join('')
+    + `<option value="${OTHER}">Other…</option>`;
   if (select.dataset.options !== options) {
     select.innerHTML = options;
     select.dataset.options = options;
   }
-  select.value = settings.research_model;
-  $('auto-lastrun').innerHTML = lastRun(state.data.research, models);
+  if (!state.typingModel) select.value = settings.research_model;
+  $('auto-lastrun').innerHTML = lastRun(state.data.research, settings.providers ?? []);
   renderSizing(settings);
+}
+
+const OTHER = '__other__';
+const NO_WEB = ' · no web search';
+
+/** The Provider select and the one-line status of each provider ("key found", or what to set in .env). */
+function renderProviders(settings) {
+  const rows = settings.providers ?? [];
+  const select = $('auto-provider');
+  const options = rows.map(p => `<option value="${esc(p.id)}">${esc(p.label)}${p.usable ? '' : ' (not set up)'}</option>`).join('');
+  if (select.dataset.options !== options) {
+    select.innerHTML = options;
+    select.dataset.options = options;
+  }
+  select.value = settings.research_provider ?? 'claude-cli';
+  $('auto-providers').innerHTML = rows.map(p => `<li class="${p.usable ? 'ok' : 'no'}${p.chosen ? ' chosen' : ''}">`
+    + `<span>${esc(p.label.split(' (')[0])}</span> ${esc(p.note)}${p.usable && !p.web_search ? NO_WEB : ''}</li>`).join('');
+}
+
+/** The Model select: a suggestion saves at once; "Other…" shows a text field that saves on Enter or leaving it. */
+function chooseModel(value) {
+  const other = $('auto-model-other');
+  if (value !== OTHER) {
+    other.hidden = true;
+    state.typingModel = false;
+    saveSetting({ research_model: value });
+    return;
+  }
+  state.typingModel = true;
+  other.hidden = false;
+  other.value = '';
+  other.focus();
+}
+
+async function saveOtherModel() {
+  const other = $('auto-model-other');
+  const name = other.value.trim();
+  state.typingModel = false;
+  other.hidden = true;
+  if (name) await saveSetting({ research_model: name });
+  else renderHeader();
 }
 
 // My position sizing: each number field and its setting. A field being typed in is left alone.
@@ -344,12 +392,15 @@ async function saveSizing(id, key) {
   if (await saveSetting({ [key]: value })) refresh();
 }
 
-/** "Last run: Opus 5.5 · 11 min · $3.03" from the research status, or '' before any run has finished. */
-function lastRun(research, models) {
+/** "Last run: OpenAI · GPT-6.2 Sol · 11 min · $3.03" from the research status, or '' before any run has finished.
+    A cost the provider's prices don't cover shows as "cost unknown". */
+function lastRun(research, providers) {
   if (!research?.finished_at) return '';
-  const known = models.find(m => m.id === research.model);
+  const provider = providers.find(p => p.id === (research.provider ?? 'claude-cli'));
+  const known = provider?.models.find(m => m.id === research.model);
   const name = known ? known.label.split(' (')[0] : research.model;
-  const parts = [name, duration(research.duration_seconds), research.cost_usd == null ? '' : money(research.cost_usd)];
+  const cost = research.cost_usd == null ? (research.provider && research.provider !== 'claude-cli' ? 'cost unknown' : '') : money(research.cost_usd);
+  const parts = [provider ? provider.label.split(' (')[0] : '', name, duration(research.duration_seconds), cost];
   return `Last run: ${parts.filter(Boolean).map(esc).join(' · ')}`;
 }
 
@@ -397,7 +448,18 @@ function wire() {
   });
   $('auto-research').addEventListener('change', event => saveSetting({ auto_research: event.currentTarget.checked }));
   $('auto-refresh').addEventListener('change', event => saveSetting({ auto_refresh: event.currentTarget.checked }));
-  $('auto-model').addEventListener('change', event => saveSetting({ research_model: event.currentTarget.value }));
+  $('auto-provider').addEventListener('change', event => {
+    $('auto-model-other').hidden = true;
+    state.typingModel = false;
+    // the Overview's Refresh analysis follows the provider, so the whole page redraws
+    saveSetting({ research_provider: event.currentTarget.value }).then(ok => ok && refresh());
+  });
+  $('auto-model').addEventListener('change', event => chooseModel(event.currentTarget.value));
+  $('auto-model-other').addEventListener('keydown', event => {
+    if (event.key === 'Enter') { event.preventDefault(); saveOtherModel(); }
+    if (event.key === 'Escape') { event.stopPropagation(); event.currentTarget.value = ''; saveOtherModel(); }
+  });
+  $('auto-model-other').addEventListener('blur', () => { if (state.typingModel) saveOtherModel(); });
   for (const [id, key] of SIZING_FIELDS) $(id).addEventListener('change', () => saveSizing(id, key));
   $('ms-scale').addEventListener('change', async event => {
     if (await saveSetting({ scale_for_market: event.currentTarget.checked })) refresh();

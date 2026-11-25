@@ -363,9 +363,12 @@ def test_auto_styles_keep_to_the_palette():
 def test_auto_popover_chooses_the_research_model_and_shows_the_last_run():
     page = _read(WEB / "index.html")
     pop = page[page.index('id="auto-pop"') : page.index("</header>")]
-    assert "Research model" in pop and '<select id="auto-model">' in pop and 'id="auto-lastrun"' in pop
+    assert "Research by" in pop and '<select id="auto-provider"' in pop and 'id="auto-providers"' in pop
+    assert '<select id="auto-model">' in pop and 'id="auto-model-other"' in pop and 'id="auto-lastrun"' in pop
     app = _read(WEB / "app.js")
-    assert "saveSetting({ research_model:" in app
+    assert "saveSetting({ research_model:" in app and "saveSetting({ research_provider:" in app
+    assert "Other…" in app, "any model name can be typed"
+    assert "${esc(p.label)}" in app and "${esc(p.note)}" in app, "provider labels and notes are escaped"
     assert "`<option value=\"${esc(m.id)}\">${esc(m.label)}</option>`" in app, "model labels are escaped"
     assert "Last run: ${parts.filter(Boolean).map(esc).join(' · ')}" in app, "the last run's text is escaped"
 

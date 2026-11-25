@@ -38,3 +38,14 @@ def no_launches(request, monkeypatch):
 def no_fundamentals_lookups(monkeypatch):
     """No test asks Yahoo for fundamentals: a snapshot built without `fundamentals_for` gets empty values."""
     monkeypatch.setattr(fundamentals, "yf_fundamentals", lambda symbol: fundamentals.empty())
+
+
+@pytest.fixture(autouse=True)
+def no_real_keys(monkeypatch, tmp_path_factory):
+    """No test sees the machine's API keys or the repo's .env: the key variables are cleared and .env points at
+    a file that doesn't exist. A test that needs keys passes them in or sets them itself."""
+    from tracker.providers import env
+
+    for name in env.KEY_NAMES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(env, "ENV_FILE", tmp_path_factory.mktemp("noenv") / ".env")

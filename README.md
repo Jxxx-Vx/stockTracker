@@ -29,6 +29,7 @@ Everything runs on this PC. Prices and headlines come from free sources: Yahoo F
 4. [How the picks work](#how-the-picks-work)
 5. [Trade plans](#trade-plans)
 6. [Claude's research](#claudes-research)
+   - [Choosing the research model](#choosing-the-research-model)
 7. [The simulated accounts](#the-simulated-accounts)
    - [Regime sizing](#regime-sizing)
    - [Traders](#traders)
@@ -65,12 +66,12 @@ The first start makes a private Python environment in `.venv` and installs the r
 **What you get on a fresh clone:**
 - Your own copy starts empty: the `data/` folder is created on the first run, and the simulated accounts and the 100 Traders start with $100,000 each on the first trading day the app is running. Nothing is shared with anyone else's copy.
 - The watchlist is `watchlist.toml`; add or remove tickers on the page (**Add ticker**, or **×** on a row) or edit the file.
-- **Claude's research is optional.** Without [Claude Code](https://claude.ai/code) installed and logged in, the Claude's take panel says so, Refresh analysis is switched off, and everything else (picks, plans, news, the Rules account, the Traders, the Journal, Your position) works as normal. The Claude account just never trades.
+- **The AI research is optional, and works with any provider.** It can run on Claude Code, OpenAI (ChatGPT), Google Gemini, the Anthropic API or an OpenAI-compatible endpoint such as a local Ollama model: see [Choosing the research model](#choosing-the-research-model). With none set up, the AI take panel says so, Refresh analysis is switched off, and everything else (picks, plans, news, the Rules account, the Traders, the Journal, Your position) works as normal. The Claude account just never trades.
 - **Nothing runs on a schedule** unless you set it up: the app runs while its window is open.
 
 ### Optional extras (Windows)
 
-- **Start at logon and research at 6:10 AM every weekday:** `powershell -ExecutionPolicy Bypass -File scripts\setup_tasks.ps1 -Enable` (see [Scheduled tasks](#scheduled-tasks)). The research task needs Claude Code.
+- **Start at logon and research at 6:10 AM every weekday:** `powershell -ExecutionPolicy Bypass -File scripts\setup_tasks.ps1 -Enable` (see [Scheduled tasks](#scheduled-tasks)). The research task needs a research provider that is set up.
 - **Start hidden, with no console window:** double-click `scripts\start_app.bat`. Bookmark **http://127.0.0.1:8501**.
 
 ## A normal day
@@ -461,7 +462,40 @@ The menu shows the last run's model, duration and cost.
 - **Treats everything it reads as information, never as instructions.**
 - **Checks before swapping:** the app validates each output file before using it. A bad analysis keeps the old one. A bad events file is skipped while the analysis is still updated.
 
-**By hand:** `python -m tracker.research` (add `--model claude-sonnet-5-5` to override the model for one run).
+**By hand:** `python -m tracker.research` (add `--model claude-sonnet-5-5` to override the model for one run, or `--provider openai` to try another provider once).
+
+The panel is titled **AI take**; the line under it says which provider and model wrote the analysis, and so does each Journal entry. The simulated account the research trades keeps the name **Claude account** whichever provider writes its orders: the name is stored in the accounts database, the journal and the prompt, so renaming it would be a migration, not a label change.
+
+### Choosing the research model
+
+The research can be written by any of these. Pick one in the **Auto** menu under **Research by**; the menu lists each provider with its state ("OpenAI key found", "Gemini: no key (set GEMINI_API_KEY in .env)"), and **Model** offers suggestions plus **Other…** for any model name.
+
+| Provider | Web search | Default model | What you need |
+|---|---|---|---|
+| **Claude Code (CLI)** | yes | Opus 5.5 (`claude-opus-5-5`) | [Claude Code](https://claude.ai/code) installed and logged in |
+| **OpenAI (ChatGPT)** | yes (Responses API `web_search`) | `gpt-6.2-sol` | `OPENAI_API_KEY` |
+| **Google Gemini** | yes (Google Search grounding) | `gemini-4-hydrogen` | `GEMINI_API_KEY` |
+| **Anthropic API (Claude)** | yes (the web search tool) | `claude-opus-5-5` | `ANTHROPIC_API_KEY` |
+| **OpenAI-compatible** (Ollama, LM Studio, OpenRouter, vLLM…) | no | `llama3.3` | `OPENAI_COMPAT_BASE_URL`, and `OPENAI_COMPAT_API_KEY` if the server needs one |
+
+**Setting up an API provider:**
+1. Copy `.env.example` to `.env` in the project folder (it is gitignored, never commit it) and fill in the line for your provider:
+   - **OpenAI:** a key from [platform.openai.com/api-keys](https://platform.openai.com/api-keys) as `OPENAI_API_KEY`.
+   - **Gemini:** a key from [aistudio.google.com/apikey](https://aistudio.google.com/apikey) as `GEMINI_API_KEY`.
+   - **Anthropic API:** a key from [console.anthropic.com](https://console.anthropic.com/settings/keys) as `ANTHROPIC_API_KEY`.
+   - **Ollama:** run `ollama pull llama3.3`, then `OPENAI_COMPAT_BASE_URL=http://localhost:11434/v1`. **LM Studio:** start its server, `http://localhost:1234/v1`. **OpenRouter:** `https://openrouter.ai/api/v1` plus `OPENAI_COMPAT_API_KEY`, and type a model such as `openai/gpt-6.2-sol` under **Other…**.
+
+   Environment variables of the same names work too, and win over `.env`.
+2. Restart the server (`.env` is read at each run, but the page's status updates on its next refresh anyway).
+3. In **Auto**, choose the provider and model. **Refresh analysis** turns on once the chosen provider is usable, and the 6:10 run and the logon catch-up run with it.
+
+**How the API providers differ from the CLI.** They get no file or tool access, only their own web search. The prompt is the same `prompts/research.md` with two paragraphs swapped (what the run can do, and the watchlist and calendar given inline instead of read from disk) and a short reply format at the end: the model answers once with the analysis, the events file, the orders and a summary in marked sections, and the app writes the three `.next` files itself. From there the checks, the swap, the orders and the journal are exactly the CLI's. An OpenAI-compatible model has no web search: it works from the app's own headlines and data, the prompt tells it to say so at the top of Big picture, and the run's message ends "no web search".
+
+**Cost.** For API runs the cost is an estimate from the tokens (and searches) the provider reports, priced from `tracker/providers/prices.toml`; edit it as prices change or to add your own model. A model with no price shows **cost unknown**. Free allowances (such as Gemini's monthly free searches) are ignored, so the estimate can run high.
+
+**Keys stay private.** Keys are read from the environment or `.env` at the moment of a run and go only into the request header to that provider. They are never sent to the page (it learns only "key found" or what to set), never logged, and never written to `data/settings.json`.
+
+**Failures** are recorded like a CLI failure: a missing key, an HTTP error (with the provider's own message), a timeout (`[research] timeout_minutes`) or a reply without an analysis section leaves the old analysis and the previous orders in place, and the panel shows why.
 
 ## The simulated accounts
 
@@ -611,7 +645,7 @@ Discount ladders have no reward:risk minimum: their stop is wide on purpose and 
 **Auto** (top right) shows **On**, **Off** or **Partly**:
 - **Auto research:** turns off the 6:10 run and the logon catch-up. The **Refresh analysis** button still works.
 - **Auto price updates & trading:** stops the 5-minute refresh. **Refresh now** still works. **While it's off, the simulated accounts don't trade.**
-- **Research model:** Opus, Sonnet or Haiku.
+- **Research by / Model:** the research provider and model (see [Choosing the research model](#choosing-the-research-model)), with which providers are set up.
 - **My position sizing:** your account size, max per stock, risk per trade and market scaling, for the plan cards' [Your position](#your-position).
 
 The settings are stored on the server in `data/settings.json`, so they apply even with the page closed.
@@ -723,7 +757,9 @@ All logs are in `logs\`:
 
 - **The server only listens on this PC** (127.0.0.1). It rejects requests carrying another website's address or origin, and every action needs a custom header. A website you visit can't control it.
 - **Headlines and research text are treated as untrusted:** they're always displayed as text, never run. Links open only as http(s), in a new tab.
-- **Nothing personal is sent anywhere.** Yahoo and the RSS feeds receive ticker symbols only. The research run sees only this project's files.
+- **Nothing personal is sent anywhere.** Yahoo and the RSS feeds receive ticker symbols only. The research run sees only this project's files; an API provider receives the prompt (your watchlist, events, scores, the previous analysis and the Claude account), nothing else.
+- **API keys** live in your environment or the gitignored `.env`; the page, the logs and `data/settings.json` never see them.
+- **Model output is untrusted** whichever provider wrote it: orders are validated, Markdown is sanitized on the page, and nothing from a model is ever run.
 
 ## Project layout
 
@@ -755,6 +791,7 @@ tracker/
   simulate.py             one simulation cycle (fills, exits, time stops)
   loop.py                 the 5-minute market loop
   research.py / notes.py  headless Claude research run / parsing its ticker notes
+  providers/              research providers: Claude Code CLI, OpenAI, Gemini, Anthropic API, OpenAI-compatible; .env keys; prices.toml
   journal.py              the research journal: each run kept, leans, what changed, the Journal tab's payloads
   startup.py              logon catch-up + opening the browser
   settings.py             Auto menu settings, and My position sizing

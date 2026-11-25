@@ -537,7 +537,7 @@ def test_settings_carry_the_research_model(home):
     assert [m["id"] for m in models] == ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
 
 
-@pytest.mark.parametrize("model", ["claude-fable-5", "gpt-4", "", 5, None, "claude-opus-5-5 --x"])
+@pytest.mark.parametrize("model", ["two words", "-x", "", 5, None, "claude-opus-5-5 --x"])
 def test_settings_reject_unknown_models(home, model):
     served = Served()
     response = served.post("/api/settings", json={"research_model": model})

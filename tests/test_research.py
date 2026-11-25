@@ -255,7 +255,8 @@ def test_success_swaps_files(home):
 
     assert read_status(home / "data") == st
     assert set(st) == {
-        "state", "started_at", "finished_at", "duration_seconds", "model", "cost_usd", "message", "log", "orders",
+        "state", "started_at", "finished_at", "duration_seconds", "provider", "model", "cost_usd", "usage", "message",
+        "log", "orders",
     }  # fmt: skip
     assert st["message"] == "analysis updated" and st["orders"] == NO_ORDERS_FILE
     assert st["started_at"] == NOW.isoformat() and st["finished_at"] == NOW.isoformat()
@@ -1228,7 +1229,7 @@ def test_prompt_template_states_the_contract():
     template = paths().prompt.read_text(encoding="utf-8")
     placeholders = ("{{NOW}}", "{{SNAPSHOT}}", "{{EVENTS}}", "{{ANALYSIS}}", "{{RESEARCH_EVENTS}}", "{{ACCOUNT}}",
                     "{{PLANS}}")
-    for placeholder in placeholders:
+    for placeholder in (*placeholders, "{{ACCESS}}", "{{FILES}}"):
         assert template.count(placeholder) == 1
     assert "<trade_plans>\n{{PLANS}}\n</trade_plans>" in template
     assert "<claude_account>\n{{ACCOUNT}}\n</claude_account>" in template
@@ -1236,7 +1237,8 @@ def test_prompt_template_states_the_contract():
     assert headings_block in template
     assert "data/analysis.next.md" in template and "data/events_research.next.toml" in template
     assert "data/orders.next.json" in template and "update_stop" in template
-    assert "You can write exactly three files" in template
+    cli = build_prompt(template, None, [], "", "", NOW, "", "")
+    assert "You can write exactly three files" in cli and "`watchlist.toml` in this folder" in cli
     for label in ("**Case for**", "**Case against**", "**Verdict**", "**My entry**", "**Key headlines**"):
         assert label in template
     assert "This file replaces all your unfilled orders. Write `[]` to cancel them and place none." in template

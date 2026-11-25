@@ -8,7 +8,7 @@ import pytest
 from tracker import settings
 from tracker.settings import DEFAULTS, MODELS, SETTINGS_FILE, SIZING_DEFAULTS, load, research_model, save, sizing
 
-ON = {"auto_research": True, "auto_refresh": True, "research_model": None} | SIZING_DEFAULTS
+ON = {"auto_research": True, "auto_refresh": True, "research_provider": None, "research_model": None} | SIZING_DEFAULTS
 
 
 def _file(home):
@@ -30,7 +30,8 @@ def test_defaults_when_the_file_is_missing(home):
     "text",
     [
         "", "{", "not json", "[]", "null", '"on"', '{"auto_research": "no"}', '{"auto_refresh": 0}',
-        '{"research_model": "claude-fable-5"}', '{"research_model": 3}',
+        '{"research_model": "two words"}', '{"research_model": 3}', '{"research_provider": "skynet"}',
+        '{"research_provider": 1}', '{"research_model": "-flag"}',
     ],
 )
 def test_a_corrupt_file_counts_as_the_defaults(home, text):
@@ -65,8 +66,9 @@ def test_save_writes_through_the_atomic_helper(home, monkeypatch):
     "bad",
     [
         None, [], "x", {}, {"auto_research": 1}, {"auto_refresh": "true"}, {"auto_research": None}, {"other": True},
-        {"research_model": "claude-fable-5"}, {"research_model": None}, {"research_model": ""},
-        {"research_model": True}, {"auto_research": True, "research_model": "gpt-4"},
+        {"research_model": "two words"}, {"research_model": None}, {"research_model": ""},
+        {"research_model": True}, {"auto_research": True, "research_provider": "skynet"},
+        {"research_provider": None}, {"research_model": "x" * 101}, {"research_model": "--model"},
     ],
 )
 def test_save_refuses_anything_but_known_values(home, bad):
@@ -79,7 +81,9 @@ def test_validate_names_the_problem():
     assert settings.validate({"auto_research": True, "research_model": "claude-opus-5-5"}) is None
     assert "auto_research" in settings.validate({"auto_research": "yes"})
     assert "nope" in settings.validate({"nope": True})
-    assert "research_model" in settings.validate({"research_model": "claude-fable-5"})
+    assert "research_model" in settings.validate({"research_model": "two words"})
+    assert "research_provider" in settings.validate({"research_provider": "skynet"})
+    assert settings.validate({"research_provider": "openai", "research_model": "gpt-6.2-sol"}) is None
 
 
 def test_the_models_are_opus_sonnet_and_haiku_without_fable():
@@ -92,7 +96,7 @@ def test_the_models_are_opus_sonnet_and_haiku_without_fable():
 
 def test_research_model_falls_back_to_the_configured_one(home):
     assert research_model("claude-opus-5-5") == "claude-opus-5-5"
-    _write(home, '{"research_model": "nonsense"}')
+    _write(home, '{"research_model": "not a name"}')
     assert research_model("claude-opus-5-5") == "claude-opus-5-5"
     save({"research_model": "claude-haiku-5-5"})
     assert research_model("claude-opus-5-5") == "claude-haiku-5-5"
