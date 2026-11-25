@@ -88,7 +88,7 @@ def test_the_discount_card_shows_your_position_with_shares_and_cost_in_the_ladde
     for words in ("Average cost", "Break-even", "Reward : risk", "At the stop", "sell half", "old high",
                   "Past results for this plan type: wins", "survivorship", "Of the account"):
         assert words in card, words
-    assert '<p class="mine-hint">Set your account size in Auto to see shares</p>' in hinted
+    assert '<p class="mine-hint">Set your account size in Settings to see shares</p>' in hinted
     assert "Your position" not in hinted
 
 

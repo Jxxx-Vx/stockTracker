@@ -32,7 +32,7 @@ from tracker.config import DISCOUNT_PART_SOLD, SHORT_REGIME_FACTORS, SLIPPAGE, V
 from tracker.regime import UNKNOWN, mood_factor, mood_of
 
 STATS_FILE = Path(__file__).resolve().parent / "plan_stats.json"
-HINT = "Set your account size in Auto to see shares"
+HINT = "Set your account size in Settings to see shares"
 NO_HISTORY = "Past results for this plan type: no history yet"
 SIZED_STATUSES = ("ok", "wait")  # a skip says don't trade it, so it isn't sized
 ORDER_WORDS = {"market": "at about", "limit": "at", "trigger": "above", "close_above": "on a close above"}

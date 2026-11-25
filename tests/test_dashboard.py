@@ -573,7 +573,7 @@ def test_accounts_error_is_none_when_the_database_is_fine(snap):
 def test_detail_plans_carry_a_hint_until_the_account_size_is_set(snap):
     detail = ticker_detail("UPCO", FAKE_NOW)
     plan = detail["trend_plan"]
-    assert plan["status"] == "ok" and plan["mine"] == {"hint": "Set your account size in Auto to see shares"}
+    assert plan["status"] == "ok" and plan["mine"] == {"hint": "Set your account size in Settings to see shares"}
     assert set(detail) == DETAIL_KEYS
     strict(detail)
 

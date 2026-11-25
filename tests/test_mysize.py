@@ -169,7 +169,7 @@ def test_shares_never_break_the_limits_after_the_split():
 
 def test_without_an_account_size_a_hint():
     assert mysize.position(plan(), PREFS | {"account_size": None}) == {"hint": mysize.HINT}
-    assert mysize.HINT == "Set your account size in Auto to see shares"
+    assert mysize.HINT == "Set your account size in Settings to see shares"
 
 
 @pytest.mark.parametrize("bad", [

@@ -297,7 +297,8 @@ function renderAuto() {
   const research = ready && settings.auto_research;
   const on = [research, settings.auto_refresh].filter(Boolean).length;
   const button = $('auto');
-  button.textContent = on === 2 ? 'Auto: On' : on === 0 ? 'Auto: Off' : 'Auto: Partly';
+  button.textContent = 'Settings';
+  button.title = `Settings · automatic updates ${on === 2 ? 'on' : on === 0 ? 'off' : 'partly on'}`;
   button.classList.toggle('off', on < 2);
   $('auto-research').checked = research;
   $('auto-research').disabled = !ready;

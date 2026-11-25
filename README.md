@@ -33,7 +33,7 @@ Everything runs on this PC. Prices and headlines come from free sources: Yahoo F
 7. [The simulated accounts](#the-simulated-accounts)
    - [Regime sizing](#regime-sizing)
    - [Traders](#traders)
-8. [What runs automatically (and the Auto menu)](#what-runs-automatically-and-the-auto-menu)
+8. [What runs automatically (and the Settings menu)](#what-runs-automatically-and-the-settings-menu)
 9. [Running and stopping the server](#running-and-stopping-the-server)
 10. [Scheduled tasks](#scheduled-tasks)
 11. [Your files: watchlist, events, analysis](#your-files-watchlist-events-analysis)
@@ -96,7 +96,7 @@ Seven tabs. Everything fits on one screen; long panels scroll inside themselves.
 - **Status line:** "Data as of 10:07 AM PT · Regular session · Fri Nov 20". A yellow banner appears if the data is stale or Yahoo didn't respond.
 - **Market mood line:** Risk-on, Mixed or Risk-off, from the S&P 500 and Nasdaq against their averages, plus VIX, adjusted by market breadth. Click it for the breadth details.
 - **Search box:** filters the tab you're on, by ticker or company name, or by headline words on News. **Esc** clears it, and the tab shows "Filtered: N of M".
-- **Auto:** switches for automatic research and automatic price updates, plus the research model. See [the Auto menu](#what-runs-automatically-and-the-auto-menu).
+- **Settings:** switches for automatic research and automatic price updates, plus the research model. See [the Settings menu](#what-runs-automatically-and-the-settings-menu).
 - **Compact / Full view:** strips every tab down to the essentials, and remembers your choice.
 - **Refresh now:** runs a price refresh immediately.
 
@@ -349,7 +349,7 @@ Every pick gets a rule-based plan, recomputed on every refresh. Each plan always
 
 ### Your position
 
-Every plan card with levels (trend, on deck, dip, discount ladder and day plans) has a **Your position** block: how many shares to buy with your own money and what happens at each level. It stays a one-line hint ("Set your account size in Auto to see shares") until you enter your account size.
+Every plan card with levels (trend, on deck, dip, discount ladder and day plans) has a **Your position** block: how many shares to buy with your own money and what happens at each level. It stays a one-line hint ("Set your account size in Settings to see shares") until you enter your account size.
 
 Set it under **Auto → My position sizing**. These numbers are about your real money; the simulated accounts keep their own 15% risk.
 - **Account size:** in dollars. No default; clear it to hide the block.
@@ -446,7 +446,7 @@ It researches each ticker's news on the web, checking important claims against a
 - **When you press "Refresh analysis".**
 - A lock makes sure two runs never overlap. A run takes about 10–15 minutes on Opus.
 
-**Model.** Pick one in the **Auto** menu:
+**Model.** Pick one in the **Settings** menu:
 - **Opus 5.5** (default, deepest)
 - **Sonnet 5.5** (faster, lighter)
 - **Haiku 5.5** (fastest, lightest)
@@ -468,7 +468,7 @@ The panel is titled **AI take**; the line under it says which provider and model
 
 ### Choosing the research model
 
-The research can be written by any of these. Pick one in the **Auto** menu under **Research by**; the menu lists each provider with its state ("OpenAI key found", "Gemini: no key (set GEMINI_API_KEY in .env)"), and **Model** offers suggestions plus **Other…** for any model name.
+The research can be written by any of these. Pick one in the **Settings** menu under **Research by**; the menu lists each provider with its state ("OpenAI key found", "Gemini: no key (set GEMINI_API_KEY in .env)"), and **Model** offers suggestions plus **Other…** for any model name.
 
 | Provider | Web search | Default model | What you need |
 |---|---|---|---|
@@ -487,7 +487,7 @@ The research can be written by any of these. Pick one in the **Auto** menu under
 
    Environment variables of the same names work too, and win over `.env`.
 2. Restart the server (`.env` is read at each run, but the page's status updates on its next refresh anyway).
-3. In **Auto**, choose the provider and model. **Refresh analysis** turns on once the chosen provider is usable, and the 6:10 run and the logon catch-up run with it.
+3. In **Settings**, choose the provider and model. **Refresh analysis** turns on once the chosen provider is usable, and the 6:10 run and the logon catch-up run with it.
 
 **How the API providers differ from the CLI.** They get no file or tool access, only their own web search. The prompt is the same `prompts/research.md` with two paragraphs swapped (what the run can do, and the watchlist and calendar given inline instead of read from disk) and a short reply format at the end: the model answers once with the analysis, the events file, the orders and a summary in marked sections, and the app writes the three `.next` files itself. From there the checks, the swap, the orders and the journal are exactly the CLI's. An OpenAI-compatible model has no web search: it works from the app's own headlines and data, the prompt tells it to say so at the top of Big picture, and the run's message ends "no web search".
 
@@ -633,7 +633,7 @@ Discount ladders have no reward:risk minimum: their stop is wide on purpose and 
 - **Compact** keeps the highlights, the leaderboard's rank, name, return and today, and a short detail.
 - Every number is worked out on the server (`tracker/traders_view.py`); the page only shows it. Each session's ranks are kept in `accounts.db` (`trader_ranks`) for the rank movement.
 
-## What runs automatically (and the Auto menu)
+## What runs automatically (and the Settings menu)
 
 | What | When | Uses Claude? |
 |---|---|---|
@@ -642,7 +642,7 @@ Discount ladders have no reward:risk minimum: their stop is wide on purpose and 
 | Fundamentals (Best buys) | Once a day | No |
 | Research | 6:10 AM weekdays, catch-up at logon, and the button | **Yes** |
 
-**Auto** (top right) shows **On**, **Off** or **Partly**:
+**Settings** (top right; its tooltip says whether the automatic updates are on, off or partly on):
 - **Auto research:** turns off the 6:10 run and the logon catch-up. The **Refresh analysis** button still works.
 - **Auto price updates & trading:** stops the 5-minute refresh. **Refresh now** still works. **While it's off, the simulated accounts don't trade.**
 - **Research by / Model:** the research provider and model (see [Choosing the research model](#choosing-the-research-model)), with which providers are set up.
@@ -707,7 +707,7 @@ Running `setup_tasks.ps1` again replaces the tasks, so it's safe to repeat. Runn
 |---|---|
 | `snapshot.json`, `daily.parquet`, `intraday.parquet` | Latest prices, scores and plans |
 | `accounts.db` | The simulated accounts and their decision logs (SQLite) |
-| `settings.json` | Auto menu settings |
+| `settings.json` | Settings menu |
 | `research_status.json`, `events_research.toml` | Research results |
 | `orders.pending.json` | Claude's orders waiting to be applied |
 | `journal/` | The research journal: one file per run, never overwritten |
@@ -794,7 +794,7 @@ tracker/
   providers/              research providers: Claude Code CLI, OpenAI, Gemini, Anthropic API, OpenAI-compatible; .env keys; prices.toml
   journal.py              the research journal: each run kept, leans, what changed, the Journal tab's payloads
   startup.py              logon catch-up + opening the browser
-  settings.py             Auto menu settings, and My position sizing
+  settings.py             Settings menu, and My position sizing
   dashboard.py            the JSON the page reads
   watchlist_edit.py       add/remove tickers safely
 web/                      the page: index.html, app.js, js/*.js, styles.css, vendor/ (pinned libraries)

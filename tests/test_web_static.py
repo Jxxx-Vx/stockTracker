@@ -331,7 +331,7 @@ def test_noise_patterns_live_in_one_constant():
 def test_header_has_the_auto_button_next_to_compact():
     page = _read(WEB / "index.html")
     header = page[page.index("<header>") : page.index("</header>")]
-    button = re.search(r'<button[^>]*id="auto"[^>]*>Auto: On</button>', header)
+    button = re.search(r'<button[^>]*id="auto"[^>]*>Settings</button>', header)
     assert button and 'aria-haspopup="true"' in button.group() and 'aria-expanded="false"' in button.group()
     assert header.index('id="compact"') < header.index('id="auto"') < header.index('id="refresh-now"')
     pop = re.search(r'<div[^>]*id="auto-pop"[^>]*>', header)
@@ -347,8 +347,7 @@ def test_auto_button_talks_to_the_settings_api_and_closes_on_esc_or_outside_clic
     app = _read(WEB / "app.js")
     assert "api('/api/settings', { method: 'POST', body:" in app, "changes go through api(), which adds the header"
     assert "fetch(" not in app
-    for label in ("'Auto: On'", "'Auto: Off'", "'Auto: Partly'"):
-        assert label in app, label
+    assert "button.textContent = 'Settings';" in app and "automatic updates ${on === 2 ? 'on'" in app
     assert "Auto updates off" in app
     assert "closeAutoPop(" in app
     assert "!$('autobox').contains(event.target)" in app, "a click outside closes the popover"

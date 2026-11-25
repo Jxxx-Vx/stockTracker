@@ -16,7 +16,7 @@ import {
   ago, api, bestPlan, changeTag, dayLabel, duration, esc, md, money, planLine, ptClock, safeLink, scoreBar, setupTag,
 } from './util.js';
 
-const NO_RESEARCH = 'Research is not set up. Choose a provider in the Auto menu (Claude Code, OpenAI, Gemini, the Anthropic API or a local model); everything else works without it.';
+const NO_RESEARCH = 'Research is not set up. Choose a provider in Settings (Claude Code, OpenAI, Gemini, the Anthropic API or a local model); everything else works without it.';
 const STALE_TAKE = 'This analysis is from yesterday. The numbers have moved since.';
 const NO_BEST_PICKS = 'No ranked stock has enough data for a Best buys score yet.';
 const NO_DAY_PICKS = 'No clean setups right now';
