@@ -34,6 +34,7 @@
     <button class="btn" type="button" id="auto" aria-haspopup="true" aria-expanded="false" aria-controls="auto-pop" title="Automatic research and price updates">Auto: On</button>
     <div class="autopop" id="auto-pop" role="dialog" aria-label="Automatic updates" hidden>
       <label class="aswitch"><input type="checkbox" role="switch" id="auto-research"><span class="sw-track" aria-hidden="true"></span><span class="sw-text">Auto research (6:10 AM + catch-up at login)</span></label>
+      <p class="sw-note" id="auto-noclaude" hidden>Claude Code isn't installed, so research is off. Everything else works without it.</p>
       <label class="aswitch"><input type="checkbox" role="switch" id="auto-refresh"><span class="sw-track" aria-hidden="true"></span><span class="sw-text">Auto price updates &amp; trading (every 5 min)<small>Off = the simulated accounts don’t trade.</small></span></label>
       <label class="model"><span>Research model</span><select id="auto-model"></select></label>
       <div class="lastrun" id="auto-lastrun"></div>

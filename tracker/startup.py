@@ -11,6 +11,7 @@ Neither ever stops the server: every outcome, failures included, is logged to lo
 """
 
 import logging
+import shutil
 import threading
 import time
 import urllib.request
@@ -78,6 +79,11 @@ def catch_up(now: datetime | None = None) -> str:
     try:
         now = now or datetime.now(PT)
         data = paths().data
+        if shutil.which("claude") is None:
+            result = "skipped: the claude command isn't installed (research is optional)"
+            with loop.server_logging():
+                log.info("catch-up research: %s", result)
+            return result
         if not settings.load()["auto_research"]:
             result = "skipped: auto research is off"
             with loop.server_logging():

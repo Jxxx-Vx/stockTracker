@@ -1097,3 +1097,4 @@ body.compact .tag.side-short { padding: 0 .3rem; font-size: .7rem; }
 .tag.trshorts { color: var(--side-short); border-color: color-mix(in srgb, var(--side-short) 55%, transparent); }
 .trscore td.trside { white-space: nowrap; font-size: .78rem; }
 .trrow .c-name .tag.side-short { margin-left: .25rem; font-size: .68rem; padding: 0 .3rem; }
+.sw-note { margin: -.2rem 0 .4rem 2.9rem; font-size: .78rem; color: var(--ink-3); }

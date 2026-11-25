@@ -48,15 +48,30 @@ Everything runs on this PC. Prices and headlines come from free sources: Yahoo F
 
 ## Quick start
 
-You need Windows 11, Python 3.13, and Claude Code logged in. Claude Code is only needed for research.
+You need **Python 3.11 or newer** ([python.org](https://www.python.org/downloads/)) and git. Nothing else: no API keys, no accounts. Prices and news come from free public sources.
 
-```powershell
-cd C:\path\to\stockTracker
-python -m pip install -r requirements.txt
-powershell -ExecutionPolicy Bypass -File scripts\setup_tasks.ps1 -Enable
+```sh
+git clone <this repo's URL> stockTracker
+cd stockTracker
 ```
 
-From then on, **log in to Windows and the dashboard opens by itself.** To start it right now instead, double-click `scripts\start_app.bat`. Bookmark **http://127.0.0.1:8501**.
+Then start it:
+
+- **Windows:** double-click `start.bat`
+- **macOS / Linux:** `./start.sh`
+
+The first start makes a private Python environment in `.venv` and installs the requirements (a minute or two). Every start after that is instant. The page opens at **http://127.0.0.1:8501**; the first price and news download takes about a minute, then the dashboard fills in. Close the window (or press Ctrl+C) to stop it.
+
+**What you get on a fresh clone:**
+- Your own copy starts empty: the `data/` folder is created on the first run, and the simulated accounts and the 100 Traders start with $100,000 each on the first trading day the app is running. Nothing is shared with anyone else's copy.
+- The watchlist is `watchlist.toml`; add or remove tickers on the page (**Add ticker**, or **×** on a row) or edit the file.
+- **Claude's research is optional.** Without [Claude Code](https://claude.ai/code) installed and logged in, the Claude's take panel says so, Refresh analysis is switched off, and everything else (picks, plans, news, the Rules account, the Traders, the Journal, Your position) works as normal. The Claude account just never trades.
+- **Nothing runs on a schedule** unless you set it up: the app runs while its window is open.
+
+### Optional extras (Windows)
+
+- **Start at logon and research at 6:10 AM every weekday:** `powershell -ExecutionPolicy Bypass -File scripts\setup_tasks.ps1 -Enable` (see [Scheduled tasks](#scheduled-tasks)). The research task needs Claude Code.
+- **Start hidden, with no console window:** double-click `scripts\start_app.bat`. Bookmark **http://127.0.0.1:8501**.
 
 ## A normal day
 

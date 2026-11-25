@@ -290,11 +290,15 @@ function setCompact(on, save = true) {
 function renderAuto() {
   const settings = state.data?.settings;
   if (!settings) return;
-  const on = [settings.auto_research, settings.auto_refresh].filter(Boolean).length;
+  const research = settings.claude !== false && settings.auto_research;
+  const on = [research, settings.auto_refresh].filter(Boolean).length;
   const button = $('auto');
   button.textContent = on === 2 ? 'Auto: On' : on === 0 ? 'Auto: Off' : 'Auto: Partly';
   button.classList.toggle('off', on < 2);
-  $('auto-research').checked = settings.auto_research;
+  $('auto-research').checked = research;
+  $('auto-research').disabled = settings.claude === false;
+  $('auto-model').disabled = settings.claude === false;
+  $('auto-noclaude').hidden = settings.claude !== false;
   $('auto-refresh').checked = settings.auto_refresh;
   const select = $('auto-model');
   const models = settings.models ?? [];

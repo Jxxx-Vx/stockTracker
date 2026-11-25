@@ -16,6 +16,7 @@ import {
   ago, api, bestPlan, changeTag, dayLabel, duration, esc, md, money, planLine, ptClock, safeLink, scoreBar, setupTag,
 } from './util.js';
 
+const NO_CLAUDE = "Claude's research needs Claude Code (claude.ai/code) installed and logged in. Everything else works without it.";
 const STALE_TAKE = 'This analysis is from yesterday. The numbers have moved since.';
 const NO_BEST_PICKS = 'No ranked stock has enough data for a Best buys score yet.';
 const NO_DAY_PICKS = 'No clean setups right now';
@@ -241,7 +242,9 @@ function renderTake(data) {
   const analysis = data.analysis ?? {};
   const running = Boolean(research.is_running);
   const button = $('refresh-analysis');
-  button.disabled = running || take.starting;
+  const noClaude = data.settings?.claude === false;
+  button.disabled = running || take.starting || noClaude;
+  button.title = noClaude ? NO_CLAUDE : '';
   let sub = '';
   if (running) sub = `Research running since ${ptClock(research.started_at)}`;
   else if (take.starting) sub = 'Starting research…';
@@ -257,7 +260,8 @@ function renderTake(data) {
     notes.push(`The last research run failed: ${why}.${analysis.exists ? ' This is the analysis from before it.' : ''}`);
   }
   if (analysis.exists && analysis.stale) notes.push(STALE_TAKE);
-  const body = analysis.exists && analysis.markdown ? `<div class="prose">${md(analysis.markdown)}</div>` : '<p class="muted">No analysis yet.</p>';
+  const none = noClaude ? NO_CLAUDE : 'No analysis yet.';
+  const body = analysis.exists && analysis.markdown ? `<div class="prose">${md(analysis.markdown)}</div>` : `<p class="muted">${esc(none)}</p>`;
   const warnings = notes.map(n => `<p class="take-note warn">${esc(n)}</p>`).join('');
   $('o-take').innerHTML = warnings + body;
 }

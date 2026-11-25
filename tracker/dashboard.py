@@ -8,6 +8,7 @@ worked out again here. Times shown to the user are PT; chart times are the PT wa
 Headlines, analysis and ticker notes stay raw text: the page escapes them.
 """
 
+import shutil
 import math
 import sqlite3
 from collections.abc import Iterable, Iterator
@@ -178,6 +179,7 @@ def settings_payload(settings: Settings | None = None) -> dict:
     configured = settings.research_model if settings is not None else user_settings.MODEL_IDS[0]
     chosen = user_settings.load()
     return {
+        "claude": shutil.which("claude") is not None,  # no Claude Code: research is off and its controls say why
         "auto_research": chosen["auto_research"],
         "auto_refresh": chosen["auto_refresh"],
         "research_model": chosen["research_model"] or configured,
