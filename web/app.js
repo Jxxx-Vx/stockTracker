@@ -324,6 +324,7 @@ function renderAuto() {
 
 const OTHER = '__other__';
 const NO_WEB = ' · no web search';
+const providerState = p => (p.usable ? `Ready${p.web_search ? '' : NO_WEB}` : 'Not set up');
 
 /** The Provider select and the one-line status of each provider ("key found", or what to set in .env). */
 function renderProviders(settings) {
@@ -335,8 +336,9 @@ function renderProviders(settings) {
     select.dataset.options = options;
   }
   select.value = settings.research_provider ?? 'claude-cli';
-  $('auto-providers').innerHTML = rows.map(p => `<li class="${p.usable ? 'ok' : 'no'}${p.chosen ? ' chosen' : ''}">`
-    + `<span>${esc(p.label.split(' (')[0])}</span> ${esc(p.note)}${p.usable && !p.web_search ? NO_WEB : ''}</li>`).join('');
+  // One short line each (a dot, the name, Ready / Not set up); the full note, e.g. what to set in .env, is the tooltip.
+  $('auto-providers').innerHTML = rows.map(p => `<li class="${p.usable ? 'ok' : 'no'}${p.chosen ? ' chosen' : ''}" title="${esc(p.note)}">`
+    + `<i class="pdot"></i><span>${esc(p.label.split(' (')[0])}</span><em>${providerState(p)}</em></li>`).join('');
 }
 
 /** The Model select: a suggestion saves at once; "Other…" shows a text field that saves on Enter or leaving it. */
