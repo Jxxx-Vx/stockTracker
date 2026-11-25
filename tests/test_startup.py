@@ -12,6 +12,20 @@ from tracker.market import PT
 from tracker.startup import CATCH_UP_FILE, catch_up, last_scheduled_run, open_when_ready, research_due
 
 
+@pytest.fixture(autouse=True)
+def provider_ready(monkeypatch):
+    """The catch-up tests are about timing, not about what is installed: the research provider counts as usable
+    here, so they pass on a machine without Claude Code or any API key."""
+    from tracker import providers
+    monkeypatch.setattr(providers, "usable", lambda provider_id, keys=None, which=None: (True, ""))
+
+
+def test_catch_up_skips_when_the_provider_is_not_usable(home, monkeypatch):
+    from tracker import providers
+    monkeypatch.setattr(providers, "usable", lambda provider_id, keys=None, which=None: (False, "no key"))
+    assert catch_up(datetime(2026, 11, 23, 8, 0, tzinfo=PT)).startswith("skipped:")
+
+
 def at(d, h, m):
     return datetime(2026, 11, d, h, m, tzinfo=PT)
 
