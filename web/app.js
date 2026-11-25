@@ -33,6 +33,7 @@ import trend from './js/trend.js';
 import traders from './js/traders.js';
 import journal from './js/journal.js';
 import { singleTab } from './js/singletab.js';
+import './js/hovercard.js';
 
 const TABS = ['overview', 'trend', 'day', 'news', 'accounts', 'traders', 'journal'];
 const DEFAULT_POLL_SECONDS = 60;

@@ -1120,3 +1120,23 @@ body.compact .tag.side-short { padding: 0 .3rem; font-size: .7rem; }
 .trscore td.trside { white-space: nowrap; font-size: .78rem; }
 .trrow .c-name .tag.side-short { margin-left: .25rem; font-size: .68rem; padding: 0 .3rem; }
 .sw-note { margin: -.2rem 0 .4rem 2.9rem; font-size: .78rem; color: var(--ink-3); }
+
+/* ---------- Hover card: a ticker's quick look wherever it appears. Palette tokens only. */
+.hovercard { position: fixed; z-index: 50; width: 17.5rem; padding: .65rem .75rem .55rem; display: grid; gap: .35rem;
+  background: var(--bg); background-image: linear-gradient(var(--raised), var(--raised)); border: 1px solid var(--line);
+  border-radius: .7rem; box-shadow: 0 .6rem 1.8rem var(--bg); font-size: .84rem; color: var(--ink-2); pointer-events: auto; }
+.hovercard[hidden] { display: none; }
+.hc-head { display: flex; align-items: baseline; gap: .45rem; min-width: 0; }
+.hc-tk { font-family: var(--display); font-size: 1.05rem; color: var(--ink); }
+.hc-nm { color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hc-px { display: flex; align-items: baseline; gap: .55rem; }
+.hc-px .px { font-size: 1.05rem; font-weight: 700; color: var(--ink); font-variant-numeric: tabular-nums; }
+.hc-spark { width: 100%; height: 2.5rem; display: block; }
+.hc-spark.up polyline { stroke: var(--up); } .hc-spark.down polyline { stroke: var(--down); }
+.hc-range { display: flex; justify-content: space-between; font-size: .72rem; color: var(--ink-3); margin-top: -.2rem; }
+.hc-tags { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.hc-best b { color: var(--ink); }
+.hc-plan .planline { margin: 0; font-size: .8rem; line-height: 1.35; }
+.hc-mine { font-family: var(--mono); font-size: .76rem; color: var(--ink); padding-top: .3rem; border-top: 1px solid var(--line); }
+.hc-foot { font-size: .7rem; color: var(--ink-3); }
+/* ---------- end Hover card */

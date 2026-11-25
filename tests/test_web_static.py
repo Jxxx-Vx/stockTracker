@@ -631,3 +631,13 @@ def test_the_page_has_its_own_icon():
     assert svg.startswith('<svg xmlns="http://www.w3.org/2000/svg"') and "#c4a03c" in svg
     import xml.dom.minidom
     xml.dom.minidom.parseString(svg)  # well-formed: a "--" in a comment once broke it
+
+
+def test_ticker_hover_card_is_loaded_escapes_and_keeps_to_the_palette():
+    assert "import './js/hovercard.js';" in _read(WEB / "app.js")
+    js = _read(WEB / "js" / "hovercard.js")
+    assert "esc(symbol)" in js and "esc(name)" in js and "esc(yours)" in js
+    assert "/api/ticker/${encodeURIComponent(symbol)}" in js, "Your position comes from the ticker endpoint, escaped"
+    css = _read(WEB / "styles.css")
+    block = css[css.index("/* ---------- Hover card") : css.index("/* ---------- end Hover card")]
+    assert re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(\s*\d", block) is None, "tokens only"
