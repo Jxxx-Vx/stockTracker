@@ -486,11 +486,7 @@ form.addEventListener('submit', async event => {
     $('add-symbol').focus();
     return;
   }
-  if (kind === 'leveraged' && !tracks) {
-    addMessage(TRACKS_HELP);
-    $('add-tracks').focus();
-    return;
-  }
+  // Leveraged funds are recognised from Yahoo's name and their Tracks filled in, so it may be left empty.
   $('add-submit').disabled = true;
   addMessage('Checking Yahoo…', false);
   try {

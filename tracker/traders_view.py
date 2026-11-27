@@ -174,15 +174,15 @@ def _on(iso: str | None, day: date) -> bool:
     return iso is not None and datetime.fromisoformat(iso).astimezone(ET).date() == day
 
 
-def trader_row(p: Persona, data: dict, prices: dict, session: date) -> dict:
-    """One trader's leaderboard row, before ranks."""
+def trader_row(p: Persona, data: dict, prices: dict, session: date, now: datetime | None = None) -> dict:
+    """One trader's leaderboard row, before ranks; `now` dates a short's borrow fee (the real clock when None)."""
     account = p.account
     started = account in data["accounts"]
     points = data["equity"].get(account, [])
     held = data["open"].get(account, [])
     closed = data["closed"].get(account, [])
     cash = data["accounts"][account]["cash"] if started else ACCOUNT_START_CASH
-    equity = cash + sum(position_value(r, _number(prices.get(r["symbol"])) or r["entry_price"]) for r in held)
+    equity = cash + sum(position_value(r, _number(prices.get(r["symbol"])) or r["entry_price"], now) for r in held)
     row = {
         "id": p.id, "name": p.name, "bio": p.bio, "strategy": p.strategy, "strategies": list(p.strategies),
         "label": p.label, "risk_fraction": p.risk_fraction, "risk_band": risk_band(p.risk_fraction),
@@ -353,7 +353,7 @@ def leaderboard(conn: Connection | None, personas: list[Persona], prices: dict, 
     groups and scoreboard per period, highlights and the crowd."""
     data = _load(conn)
     session = session_of(now)
-    rows = [trader_row(p, data, prices, session) for p in personas]
+    rows = [trader_row(p, data, prices, session, now) for p in personas]
     for period in PERIODS:
         ranks = rank(rows, period)
         for r in rows:

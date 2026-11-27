@@ -154,7 +154,7 @@ def test_add_ticker_errors_are_400_with_the_message(home):
     served = Served(lookup=none)
     for body, message in (
         ({"symbol": "xyz", "kind": "stock"}, "Yahoo has no data for XYZ"),
-        ({"symbol": "LEV", "kind": "leveraged"}, "Say what the fund tracks, such as 2× silver"),
+        ({"symbol": "LEV", "kind": "leveraged"}, "Yahoo has no data for LEV"),  # tracks is asked only after Yahoo
         ({"symbol": "UPCO", "kind": "stock", "tracks": ""}, "UPCO is already on the watchlist"),
         ({"symbol": 7, "kind": "stock"}, "Enter a ticker symbol, such as MU"),
         ({"symbol": "XYZ"}, "Kind must be stock, etf or leveraged"),

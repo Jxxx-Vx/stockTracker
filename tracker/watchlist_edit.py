@@ -39,21 +39,59 @@ class WatchlistError(ValueError):
     """The ticker can't be added or removed; the message says why, in words for the page."""
 
 
-def yahoo_lookup(symbol: str) -> tuple[int, str]:
-    """(daily bars Yahoo returns for the last 3 months, short name or "")."""
+def yahoo_lookup(symbol: str) -> tuple[int, str, str, str]:
+    """(daily bars Yahoo returns for the last 3 months, short name, long name, instrument type such as "ETF" or
+    "EQUITY"); the strings are "" when Yahoo has none. The short name is often cut off ("…Semiconductor Bu"),
+    so the long name is the one used when there is one."""
     ticker = yf.Ticker(symbol)
     history = ticker.history(period=YAHOO_PERIOD, interval="1d", auto_adjust=False, timeout=YAHOO_TIMEOUT_SECONDS)
     bars = int(history["Close"].notna().sum()) if "Close" in history.columns else 0
-    return bars, (ticker.history_metadata or {}).get("shortName") or ""
+    meta = ticker.history_metadata or {}
+    return bars, meta.get("shortName") or "", meta.get("longName") or "", meta.get("instrumentType") or ""
+
+
+# Leveraged and inverse funds, read from the fund's name: "Direxion Daily Semiconductor Bull 3X Shares",
+# "ProShares UltraPro Short QQQ", "ProShares Ultra Silver", "GraniteShares 2x Long NVDA Daily ETF".
+_MULTIPLE = re.compile(r"(?<![\w.])(\d(?:\.\d+)?)\s*[xX×](?![\w])")
+_ULTRA_PRO = re.compile(r"\bUltraPro\b", re.I)
+_ULTRA = re.compile(r"\bUltra\b", re.I)
+_INVERSE = re.compile(r"\b(Bear|Short|Inverse)\b", re.I)
+_LEVERAGED_WORD = re.compile(r"\bLeveraged\b", re.I)
+_BOILERPLATE = re.compile(
+    r"\b(Direxion|ProShares|GraniteShares|Tradr|Defiance|Leverage\s+Shares|MicroSectors|T-Rex|Daily|UltraPro|Ultra|"
+    r"Bull|Bear|Long|Short|Inverse|Leveraged|Shares|ETF|ETN|Fund|Trust|Index)\b|\d(?:\.\d+)?\s*[xX×]",
+    re.I,
+)
+
+
+def leverage_of(name: str) -> tuple[float, bool] | None:
+    """(multiple, inverse) when the fund's name says it is leveraged or inverse, else None."""
+    if not name:
+        return None
+    found = _MULTIPLE.search(name)
+    multiple = float(found.group(1)) if found else 3.0 if _ULTRA_PRO.search(name) else 2.0 if _ULTRA.search(name) else 1.0
+    inverse = bool(_INVERSE.search(name))
+    if multiple > 1 or inverse or _LEVERAGED_WORD.search(name):
+        return multiple, inverse
+    return None
+
+
+def tracks_of(name: str, multiple: float, inverse: bool) -> str:
+    """What a leveraged fund tracks, in the watchlist's words: "3× Semiconductor", "3× inverse QQQ"."""
+    subject = " ".join(_BOILERPLATE.sub(" ", name).split()) or "its index"
+    return f"{multiple:g}× {'inverse ' if inverse else ''}{subject}"
 
 
 def add_ticker(
-    path: Path, symbol: str, kind: str, tracks: str = "", *, lookup: Callable[[str], tuple[int, str]] = yahoo_lookup
+    path: Path, symbol: str, kind: str, tracks: str = "", *, lookup: Callable[[str], tuple] = yahoo_lookup
 ) -> Ticker:
     """Append the ticker to the watchlist at `path` and return it as it now loads.
 
-    The symbol is trimmed and upper-cased. Its name, news query and only alias are Yahoo's short name (the
-    symbol when Yahoo has none), and Yahoo must have at least WATCHLIST_MIN_DAILY_BARS daily bars for it.
+    The symbol is trimmed and upper-cased. Its name, news query and only alias are Yahoo's name (the long one
+    when Yahoo has it, else the short one, else the symbol), and Yahoo must have at least WATCHLIST_MIN_DAILY_BARS
+    daily bars for it. A fund whose name says it is leveraged or inverse ("Bull 3X", "UltraPro Short") is added
+    as leveraged (day trades only) whatever kind was chosen, with what it tracks worked out from its name when
+    none was given; an ETF chosen as a stock is added as an etf.
     """
     symbol = symbol.strip().upper()
     tracks = tracks.strip()
@@ -61,13 +99,20 @@ def add_ticker(
         raise WatchlistError(SYMBOL_HELP)
     if kind not in KINDS:
         raise WatchlistError(KIND_HELP)
-    if kind == "leveraged" and not tracks:
-        raise WatchlistError(TRACKS_HELP)
     with _edit_lock:
         text, settings = _read(path)
         if symbol in {t.symbol for t in settings.tickers}:
             raise WatchlistError(f"{symbol} is already on the watchlist")
-        name = _yahoo_name(lookup, symbol) or symbol
+        name, instrument = _yahoo_name(lookup, symbol)
+        name = name or symbol
+        leverage = leverage_of(name) if instrument != "EQUITY" else None
+        if leverage:
+            kind = "leveraged"
+            tracks = tracks or tracks_of(name, *leverage)
+        elif kind == "stock" and instrument == "ETF":
+            kind = "etf"
+        if kind == "leveraged" and not tracks:
+            raise WatchlistError(TRACKS_HELP)
         ticker = Ticker(symbol=symbol, name=name, kind=kind, news_query=name, aliases=(name,), tracks=tracks)
         _write_checked(path, _with_block(text, ticker), replace(settings, tickers=(*settings.tickers, ticker)))
     return ticker
@@ -95,16 +140,19 @@ def _read(path: Path) -> tuple[str, Settings]:
         raise WatchlistError(f"Fix watchlist.toml first: {exc}") from exc
 
 
-def _yahoo_name(lookup: Callable[[str], tuple[int, str]], symbol: str) -> str:
-    """Yahoo's short name for the symbol, trimmed; WatchlistError when Yahoo has too few daily bars or the
-    lookup fails."""
+def _yahoo_name(lookup: Callable[[str], tuple], symbol: str) -> tuple[str, str]:
+    """Yahoo's name for the symbol (the long one when there is one), trimmed, and its instrument type ("" when
+    unknown); WatchlistError when Yahoo has too few daily bars or the lookup fails. A lookup may answer
+    (bars, short name) or (bars, short name, long name, instrument type)."""
     try:
-        bars, name = lookup(symbol)
+        bars, short, *rest = lookup(symbol)
     except Exception as exc:  # whatever the network or yfinance raised, it means no usable data
         raise WatchlistError(f"Yahoo has no data for {symbol}") from exc
     if bars < WATCHLIST_MIN_DAILY_BARS:
         raise WatchlistError(f"Yahoo has no data for {symbol}")
-    return name.strip() if isinstance(name, str) else ""
+    long_name, instrument = (list(rest) + ["", ""])[:2]
+    clean = lambda v: v.strip() if isinstance(v, str) else ""  # noqa: E731
+    return clean(long_name) or clean(short), clean(instrument).upper()
 
 
 def _write_checked(path: Path, text: str, expected: Settings) -> None:

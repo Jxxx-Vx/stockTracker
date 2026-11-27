@@ -187,9 +187,32 @@ def test_yahoo_lookup_counts_bars_and_reads_the_short_name(monkeypatch):
 
         def history(self, **kwargs):
             asked.append((self.symbol, kwargs["period"], kwargs["interval"]))
-            self.history_metadata = {"shortName": "Micron Technology, Inc."}
+            self.history_metadata = {"shortName": "Micron Technology, Inc.", "instrumentType": "EQUITY"}
             return pd.DataFrame({"Close": [1.0, math.nan, 3.0]})
 
     monkeypatch.setattr(watchlist_edit.yf, "Ticker", FakeTicker)
-    assert yahoo_lookup("MU") == (2, "Micron Technology, Inc.")
+    assert yahoo_lookup("MU") == (2, "Micron Technology, Inc.", "", "EQUITY")
     assert asked == [("MU", "3mo", "1d")]
+
+
+
+@pytest.mark.parametrize(("long_name", "tracks"), [
+    ("Direxion Daily Semiconductor Bull 3X Shares", "3× Semiconductor"),
+    ("Direxion Daily Semiconductor Bear 3X Shares", "3× inverse Semiconductor"),
+    ("ProShares UltraPro Short QQQ", "3× inverse QQQ"),
+    ("ProShares Ultra Silver", "2× Silver"),
+    ("GraniteShares 2x Long NVDA Daily ETF", "2× NVDA"),
+])
+def test_a_leveraged_fund_is_added_as_leveraged_with_its_tracks_and_full_name(path, long_name, tracks):
+    ticker = add_ticker(path, "LEVZ", "stock", lookup=lambda s: (60, long_name[:31], long_name, "ETF"))
+    assert (ticker.kind, ticker.tracks, ticker.name) == ("leveraged", tracks, long_name)
+
+
+def test_plain_funds_and_stocks_are_not_taken_for_leveraged():
+    from tracker.watchlist_edit import leverage_of
+    for name in ("SPDR Gold Shares", "Invesco QQQ Trust", "iShares Silver Trust", "Apple Inc."):
+        assert leverage_of(name) is None, name
+
+
+def test_an_etf_chosen_as_a_stock_is_added_as_an_etf(path):
+    assert add_ticker(path, "ETFZ", "stock", lookup=lambda s: (60, "SPDR Gold Shares", "SPDR Gold Shares", "ETF")).kind == "etf"

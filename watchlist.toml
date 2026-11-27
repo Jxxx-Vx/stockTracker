@@ -158,3 +158,19 @@ name = "Costco Wholesale Corporation"
 kind = "stock"
 news_query = "Costco Wholesale Corporation"
 aliases = ["Costco Wholesale Corporation"]
+
+[[ticker]]
+symbol = "SOXL"
+name = "Direxion Daily Semiconductor Bull 3X Shares"
+kind = "leveraged"
+news_query = "Direxion Daily Semiconductor Bull 3X Shares"
+aliases = ["Direxion Daily Semiconductor Bull 3X Shares"]
+tracks = "3× Semiconductor"
+
+[[ticker]]
+symbol = "SOXS"
+name = "Direxion Daily Semiconductor Bear 3X Shares"
+kind = "leveraged"
+news_query = "Direxion Daily Semiconductor Bear 3X Shares"
+aliases = ["Direxion Daily Semiconductor Bear 3X Shares"]
+tracks = "3× inverse Semiconductor"
