@@ -19,7 +19,7 @@ def test_loads_project_watchlist():
     assert len(s.tickers) >= 21  # the watchlist is user-editable from the page
     assert s.research_model == "claude-opus-5-5"
     assert s.research_timeout_minutes == 30
-    assert {t.symbol for t in s.tickers if t.kind == "leveraged"} == {"SQQQ", "AGQ", "UGL"}
+    assert {"SQQQ", "AGQ", "UGL"} <= {t.symbol for t in s.tickers if t.kind == "leveraged"}  # plus any added from the page
     assert s.by_symbol("SQQQ").tracks == "3× inverse Nasdaq-100"
     assert not any(t.symbol in {"BTC", "ETH", "BTC-USD", "ETH-USD"} for t in s.tickers)
 

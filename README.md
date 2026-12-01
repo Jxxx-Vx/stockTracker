@@ -552,7 +552,7 @@ The Rules account scales that budget for the market first and adds a fourth limi
 - **Orders are checked before use:** invalid entries are dropped with a reason. If the account can't be read, the previous orders are kept.
 
 **General rules:**
-- **No trading while the PC is off or asleep, and none is filled in afterwards.** Missed time shows as a gap.
+- **No trading while the PC is off or asleep, and none is filled in afterwards.** Missed time shows as a gap. To avoid gaps from sleep, turn on **Wake the PC for the market** in Settings.
 - **Every trade keeps a decision log** written at the moment it happens (see [Accounts](#accounts)).
 
 ### Short selling
@@ -645,6 +645,7 @@ Discount ladders have no reward:risk minimum: their stop is wide on purpose and 
 **Settings** (top right; its tooltip says whether the automatic updates are on, off or partly on):
 - **Auto research:** turns off the 6:10 run and the logon catch-up. The **Refresh analysis** button still works.
 - **Auto price updates & trading:** stops the 5-minute refresh. **Refresh now** still works. **While it's off, the simulated accounts don't trade.**
+- **Wake the PC for the market** (off by default, Windows only): registers a "StockTracker - Wake" task that wakes the PC from sleep at 6:00 AM PT on weekdays and starts the tracker if it isn't running, gives the 6:10 research task "wake the computer to run", and keeps the PC from sleeping until 15 minutes after the close on trading days and while research runs. Switching it off removes the task and lets the PC sleep. It can't wake a PC that is shut down, and Windows ignores it if wake timers are off in the power plan (Power Options → Sleep → Allow wake timers); the note under the switch says so.
 - **Research by / Model:** the research provider and model (see [Choosing the research model](#choosing-the-research-model)), with which providers are set up.
 - **My position sizing:** your account size, max per stock, risk per trade and market scaling, for the plan cards' [Your position](#your-position).
 
@@ -850,7 +851,7 @@ Approved mockups are in `docs/superpowers/specs/mockup-v5/` and `mockup-accounts
 - Sizing is aggressive (15% risk, 7.5% for dips) in both accounts.
 - The accounts start at Nov 19's close.
 - Opus is used for everything, and Fable isn't used.
-- The PC is never woken.
+- The PC is never woken unless you turn on **Wake the PC for the market** (Settings, off by default).
 - The page gained compact mode, today's change, the redesigned News tab and the finance word list for news tone.
 - Best buys was added as one combined ranking.
 - Regime sizing came after market breadth: the risk per trade scales with the mood and each ticker's volatility, under a 30% portfolio heat cap, for the Rules account and half the Traders.

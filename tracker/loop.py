@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime, timezone
 
-from tracker import accounts, fetch, settings
+from tracker import accounts, fetch, research, settings, wake
 from tracker import simulate as simulation  # `simulate` is cycle's parameter, so the module goes by another name
 from tracker.config import PRICE_REFRESH_SECONDS, paths
 from tracker.market import session_at
@@ -194,13 +194,27 @@ def run_forever(
     while not stop.is_set():
         try:
             now = clock()
-            if settings.load()["auto_refresh"] and is_due(now, last_started):
+            chosen = settings.load()
+            _hold_awake(chosen, now)
+            if chosen["auto_refresh"] and is_due(now, last_started):
                 last_started = now
                 run(wait=False)
         except Exception:
             with server_logging():
                 log.exception("the market loop's cycle raised; the next one tries again")
         stop.wait(tick_seconds)
+
+
+def _hold_awake(chosen: dict, now: datetime) -> None:
+    """With "Wake the PC for the market" on, keep Windows awake through the market hours and any research run;
+    otherwise let it sleep. Called on the loop's own thread, which lives as long as the server, as Windows needs."""
+    try:
+        on = chosen.get("wake_for_market", False) and wake.should_stay_awake(
+            now, research.is_running(paths().data, now))
+        wake.keep_awake(bool(on))
+    except Exception:
+        with server_logging():
+            log.exception("wake: couldn't change the keep-awake state")
 
 
 def start() -> threading.Thread:

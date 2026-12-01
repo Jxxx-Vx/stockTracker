@@ -30,7 +30,7 @@ from flask import Flask, Response, request
 from werkzeug.exceptions import HTTPException
 
 import tracker.dashboard as payloads
-from tracker import accounts, journal, loop, personas, research, settings, startup, traders_view, watchlist_edit
+from tracker import accounts, journal, loop, personas, research, settings, startup, traders_view, wake, watchlist_edit
 from tracker.config import REQUEST_HEADER, SERVER_HOST, SERVER_PORT, Paths, paths
 from tracker.snapshot import FETCH_STATUS_FILE, SNAPSHOT_FILE
 
@@ -292,6 +292,14 @@ def create_app(
         settings.save(body)
         with loop.server_logging():
             log.info("settings changed: %s", _dumps(body))
+        if "wake_for_market" in body:
+            ok, message = wake.sync_task(body["wake_for_market"])
+            with loop.server_logging():
+                log.info("wake: %s", message)
+            if not ok:
+                if body["wake_for_market"]:
+                    settings.save({"wake_for_market": False})
+                return _error(message, 500)
         return _json(payloads.settings_payload())
 
     @app.post("/api/watchlist")

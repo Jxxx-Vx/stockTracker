@@ -306,6 +306,9 @@ function renderAuto() {
   $('auto-noclaude').hidden = ready;
   $('auto-noclaude').textContent = ready ? '' : `${settings.research_note ?? 'Research is not set up'}. Research is off; everything else works without it.`;
   $('auto-refresh').checked = settings.auto_refresh;
+  $('auto-wake').checked = Boolean(settings.wake_for_market);
+  $('auto-wake').disabled = settings.wake?.supported === false;
+  $('auto-wake-note').textContent = settings.wake?.note ?? '';
   renderProviders(settings);
   const select = $('auto-model');
   const models = settings.models ?? [];
@@ -452,6 +455,7 @@ function wire() {
   });
   $('auto-research').addEventListener('change', event => saveSetting({ auto_research: event.currentTarget.checked }));
   $('auto-refresh').addEventListener('change', event => saveSetting({ auto_refresh: event.currentTarget.checked }));
+  $('auto-wake').addEventListener('change', event => saveSetting({ wake_for_market: event.currentTarget.checked }));
   $('auto-provider').addEventListener('change', event => {
     $('auto-model-other').hidden = true;
     state.typingModel = false;

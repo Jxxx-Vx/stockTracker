@@ -482,7 +482,7 @@ def test_settings_default_to_on_and_save_partially(home):
     response = served.post("/api/settings", json={"auto_research": False, "auto_refresh": True})
     assert _flags(strict(response)) == {"auto_research": False, "auto_refresh": True}
     saved = json.loads((home / "data" / "settings.json").read_text(encoding="utf-8"))
-    assert saved == {"auto_research": False, "auto_refresh": True}
+    assert saved == {"auto_research": False, "auto_refresh": True, "wake_for_market": False}
     assert served.cycles == [] and served.launches == []
 
 

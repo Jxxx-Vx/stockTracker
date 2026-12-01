@@ -31,7 +31,7 @@ from tracker.config import paths
 from tracker.snapshot import atomic_write_text
 
 SETTINGS_FILE = "settings.json"
-FLAGS = ("auto_research", "auto_refresh")
+FLAGS = ("auto_research", "auto_refresh", "wake_for_market")
 MODEL_KEY = "research_model"
 PROVIDER_KEY = "research_provider"
 # The Claude models the page suggests for the Claude Code CLI, with their labels; the first is the default.
@@ -48,7 +48,7 @@ SIZING_RANGES = {
     "risk_per_trade_pct": (0.1, 10.0),
 }
 SIZING_DEFAULTS = {ACCOUNT_KEY: None, "max_per_stock_pct": 10.0, "risk_per_trade_pct": 2.0, SCALE_KEY: True}
-DEFAULTS = {"auto_research": True, "auto_refresh": True, PROVIDER_KEY: None, MODEL_KEY: None} | SIZING_DEFAULTS
+DEFAULTS = {"auto_research": True, "auto_refresh": True, "wake_for_market": False, PROVIDER_KEY: None, MODEL_KEY: None} | SIZING_DEFAULTS
 
 
 def _path() -> Path:

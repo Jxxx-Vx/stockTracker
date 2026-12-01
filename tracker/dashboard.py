@@ -20,7 +20,7 @@ from sqlite3 import Connection
 
 import numpy as np
 
-from tracker import mysize, providers, research
+from tracker import mysize, providers, research, wake
 from tracker import settings as user_settings  # the Auto switches; `settings` here is the watchlist
 from tracker.accounts import (
     ACCOUNTS,
@@ -191,6 +191,8 @@ def settings_payload(settings: Settings | None = None) -> dict:
         "providers": rows,
         "auto_research": chosen["auto_research"],
         "auto_refresh": chosen["auto_refresh"],
+        "wake_for_market": chosen["wake_for_market"],
+        "wake": wake.status(chosen["wake_for_market"]),
         "research_model": chosen["research_model"] or default,
         "models": ready["models"],
         **user_settings.sizing(),  # My position sizing: account_size (None until set), max per stock, risk, scaling

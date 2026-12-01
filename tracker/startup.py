@@ -146,6 +146,15 @@ def open_when_ready(
 
 
 def _run(browser: bool, catch_up_research: bool) -> None:
+    try:
+        if settings.load()["wake_for_market"]:
+            from tracker import wake
+            ok, message = wake.sync_task(True)
+            with loop.server_logging():
+                log.info("wake at start: %s", message)
+    except Exception:
+        with loop.server_logging():
+            log.exception("wake at start failed")
     if catch_up_research:
         catch_up()  # first: it takes a moment, and the page then shows the run as running
     if browser:

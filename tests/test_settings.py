@@ -8,7 +8,7 @@ import pytest
 from tracker import settings
 from tracker.settings import DEFAULTS, MODELS, SETTINGS_FILE, SIZING_DEFAULTS, load, research_model, save, sizing
 
-ON = {"auto_research": True, "auto_refresh": True, "research_provider": None, "research_model": None} | SIZING_DEFAULTS
+ON = {"auto_research": True, "auto_refresh": True, "wake_for_market": False, "research_provider": None, "research_model": None} | SIZING_DEFAULTS
 
 
 def _file(home):
@@ -46,7 +46,7 @@ def test_a_partly_valid_file_keeps_its_good_values(home):
 
 def test_save_merges_and_round_trips(home):
     assert save({"auto_research": False}) == ON | {"auto_research": False}
-    assert json.loads(_file(home).read_text(encoding="utf-8")) == {"auto_research": False, "auto_refresh": True}
+    assert json.loads(_file(home).read_text(encoding="utf-8")) == {"auto_research": False, "auto_refresh": True, "wake_for_market": False}
     assert save({"auto_refresh": False}) == ON | {"auto_research": False, "auto_refresh": False}
     assert save({"research_model": "claude-sonnet-5-5"})["research_model"] == "claude-sonnet-5-5"
     assert load() == ON | {"auto_research": False, "auto_refresh": False, "research_model": "claude-sonnet-5-5"}
