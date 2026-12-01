@@ -910,7 +910,20 @@ table.trscore { width: 100%; border-collapse: collapse; font-size: .8rem; font-v
 .trstats b { font-size: .9rem; }
 .trrules { margin: 0; padding-left: 1.1rem; font-size: .86rem; color: var(--prose); display: grid; gap: .15rem; }
 .trspark { display: flex; gap: .6rem; align-items: center; font-size: .8rem; color: var(--sec-traders); }
-.trchart .chart-wrap { height: 11rem; flex: none; margin: .3rem 0 0; }
+.trchart .chart-wrap { height: 19rem; flex: none; margin: .3rem 0 0; }
+.trchart-head { display: flex; align-items: center; justify-content: space-between; gap: .6rem; margin-bottom: .2rem; }
+.trchart-key { margin: .3rem 0 0; font-size: .74rem; }
+/* the trader chart's note on a trade marker */
+.chart-tip { position: absolute; z-index: 5; max-width: 22rem; padding: .5rem .6rem; display: grid; gap: .45rem; pointer-events: none;
+  background: var(--bg); background-image: linear-gradient(var(--raised), var(--raised)); border: 1px solid var(--line);
+  border-radius: .55rem; box-shadow: 0 .4rem 1.2rem var(--bg); font-size: .8rem; color: var(--ink-2); }
+.chart-tip[hidden] { display: none; }
+.tip-ev { display: grid; gap: .1rem; }
+.tip-ev b { color: var(--ink); }
+.tip-ev b.up { color: var(--up); } .tip-ev b.down { color: var(--down); }
+.tip-when { font-size: .72rem; color: var(--ink-3); font-family: var(--mono); }
+.tip-why { font-size: .76rem; color: var(--ink-3); line-height: 1.35; }
+.tip-foot { font-size: .7rem; color: var(--ink-3); border-top: 1px solid var(--line); padding-top: .3rem; }
 .chart-wrap.tall { height: 24rem; flex: none; }
 #tr-chart { position: absolute; inset: 0; }
 #tr-gapbands { position: absolute; inset: 0; pointer-events: none; }

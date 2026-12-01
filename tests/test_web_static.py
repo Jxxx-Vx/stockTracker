@@ -641,3 +641,13 @@ def test_ticker_hover_card_is_loaded_escapes_and_keeps_to_the_palette():
     css = _read(WEB / "styles.css")
     block = css[css.index("/* ---------- Hover card") : css.index("/* ---------- end Hover card")]
     assert re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(\s*\d", block) is None, "tokens only"
+
+
+def test_trader_chart_marks_every_fill_and_explains_it():
+    js = _read(WEB / "js" / "traders.js")
+    assert "function tradeEvents(d)" in js and "chart.events('trader', tradeEvents(d), $('tr-tip')" in js
+    assert "RANGES = [['1D', 1], ['1W', 7], ['1M', 31], ['All', 'all']]" in js and "writeList('traders.range'" in js
+    charts = _read(WEB / "js" / "charts.js")
+    assert "events(key, list, tipEl, onPick)" in charts and "range(days)" in charts
+    assert "esc(e.symbol)" in charts and "esc(why" in charts, "the marker note escapes the trade's words"
+    assert "NEAR_MARKER_SECONDS" in charts, "a hover snaps to the nearest marker"

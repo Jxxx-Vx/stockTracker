@@ -40,9 +40,18 @@ const NAMES = { pos: 'positions', ord: 'orders', trade: 'trades', not: 'rejected
 
 // The latest payloads, the fetch counters and what the user has chosen on this tab.
 const local = { board: null, error: null, detail: null, detailError: null, compare: null, seq: 0, dseq: 0, cseq: 0, open: new Set() };
+// The trader chart's ranges: [label, days, or 'all'].
+const RANGES = [['1D', 1], ['1W', 7], ['1M', 31], ['All', 'all']];
+
+/** The trader chart's range saved in this browser: a number of days, or 'all'. */
+function savedRange() {
+  const saved = readList('traders.range')[0];
+  return RANGES.some(([, days]) => String(days) === saved) ? saved : 'all';
+}
+
 const ui = {
   period: 'all', groupBy: 'none', strategies: new Set(), bands: new Set(), regimes: new Set(), holding: false, today: false, shorts: false, ticker: null,
-  checked: new Set(), comparing: false, collapsed: new Set(), item: null,
+  checked: new Set(), comparing: false, collapsed: new Set(), item: null, range: savedRange(),
   pins: new Set(readList('traders.pins')), panels: !readFlag('traders.panels-hidden'),
 };
 const sort = sorter('traders', Object.fromEntries(COLUMNS.map(([k, , first]) => [k, first])), () => drawBoard());
@@ -228,6 +237,26 @@ function drawBoard() {
 // --- the selected trader ----------------------------------------------------------------------------
 
 /** Every selectable row of the trader's account, as the Accounts components want them. */
+/** Every fill as a chart event: entries (buy or short) of open positions and closed trades, and the exits
+    (sell or cover) of closed trades, each pointing at its row for the decision log. */
+function tradeEvents(d) {
+  const a = d?.account;
+  if (!a) return [];
+  const out = [];
+  const add = (kind, r) => {
+    const short = r.side === 'short';
+    out.push({ at: r.entry_at, kind: short ? 'short' : 'buy', symbol: r.symbol, shares: r.shares, price: r.entry_price,
+      why: r.entry_reason, item: `t:${kind}:${r.id}` });
+    if (kind === 'trade' && r.exit_at) {
+      out.push({ at: r.exit_at, kind: short ? 'cover' : 'sell', symbol: r.symbol, shares: r.shares, price: r.exit_price,
+        pnl: r.pnl, why: r.exit_reason, item: `t:${kind}:${r.id}` });
+    }
+  };
+  for (const r of a.positions ?? []) add('pos', r);
+  for (const r of a.trades ?? []) add('trade', r);
+  return out;
+}
+
 function items(detail) {
   const a = detail?.account;
   const all = {};
@@ -278,9 +307,15 @@ function detailHtml(d) {
     <div class="pbody scroll" id="tr-body">
       <p class="trbio">${esc(d.bio)}</p>
       <div class="facts trstats">${stats}</div>
-      <ul class="trrules c-hide">${(d.rules ?? []).map(line => `<li>${esc(line)}</li>`).join('')}</ul>
+      <div class="trchart c-hide">
+        <div class="trchart-head"><span class="k">Portfolio value</span><div class="seg" id="tr-range" role="group" aria-label="Chart range">${
+          RANGES.map(([label, days]) => `<button type="button" data-range="${days}" aria-pressed="${String(days) === String(ui.range)}">${label}</button>`).join('')}</div></div>
+        <div class="legend" id="tr-leg"></div>
+        <div class="chart-wrap"><div id="tr-chart"></div><div id="tr-gapbands"></div><div class="chart-tip" id="tr-tip" hidden></div></div>
+        <p class="muted small trchart-key">▲ buy · ▼ short · ● sell or cover, green for a gain and red for a loss. Hover a marker for what happened and why; click it to open the decision log.</p>
+      </div>
       <div class="trspark c-hide"><span class="k">Rank at each close</span>${rankSpark(d.rank_history, d.of)}</div>
-      <div class="trchart c-hide"><div class="legend" id="tr-leg"></div><div class="chart-wrap"><div id="tr-chart"></div><div id="tr-gapbands"></div></div></div>
+      <ul class="trrules c-hide">${(d.rules ?? []).map(line => `<li>${esc(line)}</li>`).join('')}</ul>
       <div class="alist trlists c-hide" id="tr-rows">${listsHtml(d, items(d))}</div>
     </div>`;
 }
@@ -317,10 +352,20 @@ function drawDetail() {
     }
     pane.innerHTML = detailHtml(d);
     if (d.equity?.length) {
-      equityChart($('tr-chart'), $('tr-leg'), $('tr-gapbands'), d.equity, [
+      const chart = equityChart($('tr-chart'), $('tr-leg'), $('tr-gapbands'), d.equity, [
         { key: 'trader', name: d.name, color: css('--acct-trader') },
         { key: 'qqq', name: 'QQQ', color: css('--acct-qqq'), dashed: true },
       ]);
+      if (chart) {
+        chart.events('trader', tradeEvents(d), $('tr-tip'), item => {
+          ui.item = item;
+          drawLog();
+          for (const row of document.querySelectorAll('#tr-rows .arow[data-item]')) row.classList.toggle('sel', row.dataset.item === item);
+          document.querySelector(`#tr-rows .arow[data-item="${CSS.escape(item)}"]`)?.scrollIntoView({ block: 'nearest' });
+        });
+        chart.range(ui.range === 'all' ? null : Number(ui.range));
+        local.chart = chart;
+      }
     } else {
       $('tr-chart').hidden = true;
       $('tr-leg').innerHTML = '<span class="muted">The chart appears once this trader has started.</span>';
@@ -515,6 +560,11 @@ $('v-traders').addEventListener('click', event => {
     ui.panels = !ui.panels;
     writeFlag('traders.panels-hidden', !ui.panels);
     draw();
+  } else if ((el = hit('[data-range]'))) {
+    ui.range = el.dataset.range;
+    writeList('traders.range', [ui.range]);
+    for (const b of el.parentElement.children) b.setAttribute('aria-pressed', String(b === el));
+    local.chart?.range(ui.range === 'all' ? null : Number(ui.range));
   } else if ((el = hit('[data-item]'))) {
     ui.item = el.dataset.item;
     drawLog();

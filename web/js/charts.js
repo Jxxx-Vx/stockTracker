@@ -290,6 +290,21 @@ function equityRuns(rows) {
     ({t, rules, claude, qqq, gap_before}). lines: [{key, name, color, dashed}]. Where the PC was off or asleep
     each line breaks and a hatched band in `bandsEl` says so. Returns {mark(key, entryIso, exitIso)}, which puts
     Buy and Sell markers on one account's line, or null when there is too little to draw. */
+const EVENT_VERBS = { buy: 'Bought', sell: 'Sold', short: 'Shorted', cover: 'Covered' };
+const NEAR_MARKER_SECONDS = 360;  // a hover counts as on a marker within this many seconds of it
+
+/** One line of the trade-marker note: time, what and how many at what price, the P&L of an exit, and why. */
+function eventLine(e) {
+  const when = stamp(ptChartTime(e.at));
+  const money = v => `$${Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const pnl = e.pnl != null && (e.kind === 'sell' || e.kind === 'cover')
+    ? ` <b class="${e.pnl >= 0 ? 'up' : 'down'}">${e.pnl >= 0 ? '+' : '−'}${money(Math.abs(e.pnl))}</b>` : '';
+  const why = String(e.why ?? '').replace(/^[^:·]*·\s*/, '');
+  return `<div class="tip-ev ${esc(e.kind)}"><span class="tip-when">${esc(when)}</span>`
+    + `<span><b>${esc(EVENT_VERBS[e.kind] ?? e.kind)} ${esc(e.shares)} ${esc(e.symbol)}</b> @ ${esc(money(e.price))}${pnl}</span>`
+    + (why ? `<span class="tip-why">${esc(why.length > 180 ? `${why.slice(0, 177)}…` : why)}</span>` : '') + '</div>';
+}
+
 export function equityChart(el, legendEl, bandsEl, rows, lines) {
   bandsEl.innerHTML = '';
   if (!rows || rows.length < 2) {
@@ -337,8 +352,9 @@ export function equityChart(el, legendEl, bandsEl, rows, lines) {
       const b = scale.timeToCoordinate(g.to);
       if (a == null || b == null) return '';
       const step = g.slots > 1 ? (b - a) / (g.slots - 1) : 6;
-      return `<div class="gapband" style="left:${a - step / 2}px;width:${b - a + step}px;height:${height}px">`
-        + `<span>${g.slots >= FULL_DAY_SLOTS ? 'PC off all day' : 'PC asleep'}</span></div>`;
+      const width = b - a + step;
+      const label = width >= 70 ? `<span>${g.slots >= FULL_DAY_SLOTS ? 'PC off all day' : 'PC asleep'}</span>` : '';
+      return `<div class="gapband" style="left:${a - step / 2}px;width:${width}px;height:${height}px" title="${g.slots >= FULL_DAY_SLOTS ? 'PC off all day' : 'PC asleep'}">${label}</div>`;
     }).join('');
   };
   const fit = () => {
@@ -349,7 +365,90 @@ export function equityChart(el, legendEl, bandsEl, rows, lines) {
   chart.timeScale().subscribeSizeChange(fit);
   fit();
 
+  const placeAt = iso => {  // the latest recorded point at or before the moment, with its run
+    const x = ptChartTime(iso);
+    let best = null;
+    runs.forEach((run, i) => run.forEach(p => {
+      if (p.row && p.time <= x && (!best || p.time > best.time)) best = { time: p.time, i };
+    }));
+    return best;
+  };
+  const allTimes = runs.flat().map(p => p.time);
+
   return {
+    /** Shows only the last `days` of the curve (null: all of it). */
+    range(days) {
+      const scale = chart.timeScale();
+      if (!days || !allTimes.length) {
+        scale.fitContent();
+      } else {
+        const to = allTimes[allTimes.length - 1];
+        const from = allTimes.find(t => t >= to - days * 86400) ?? allTimes[0];
+        scale.setVisibleRange({ from, to });
+      }
+      requestAnimationFrame(placeBands);
+    },
+    /** Trade markers on `key`'s line: each event { at, kind: buy|sell|short|cover, symbol, shares, price, pnl,
+        why, item }. Events at the same chart point share one marker. Hovering a marker shows what happened there;
+        clicking it calls onPick(item) for the first event. */
+    events(key, list, tipEl, onPick) {
+      if (!series[key]) return;
+      const groups = new Map();
+      for (const e of list) {
+        const spot = placeAt(e.at);
+        if (!spot) continue;
+        const id = `${spot.i}:${spot.time}`;
+        if (!groups.has(id)) groups.set(id, { ...spot, events: [] });
+        groups.get(id).events.push(e);
+      }
+      const marks = runs.map(() => []);
+      const many = groups.size > 12;  // dense: markers only, the note on hover says what each is
+      const up = c.up;
+      const down = c.down;
+      for (const g of groups.values()) {
+        const exits = g.events.filter(e => e.kind === 'sell' || e.kind === 'cover');
+        const entries = g.events.filter(e => e.kind === 'buy' || e.kind === 'short');
+        const label = evs => (many ? '' : evs.length > 1 ? `${evs.length}` : evs[0].symbol);
+        if (entries.length) {
+          const short = entries.every(e => e.kind === 'short');
+          marks[g.i].push({ time: g.time, position: short ? 'aboveBar' : 'belowBar', color: short ? css('--style-dip') : c.ink,
+            shape: short ? 'arrowDown' : 'arrowUp', text: label(entries) });
+        }
+        if (exits.length) {
+          const pnl = exits.reduce((s, e) => s + (e.pnl ?? 0), 0);
+          marks[g.i].push({ time: g.time, position: 'aboveBar', color: pnl >= 0 ? up : down, shape: 'circle',
+            text: many ? '' : `${pnl >= 0 ? '+' : '−'}$${Math.abs(Math.round(pnl)).toLocaleString('en-US')}` });
+        }
+      }
+      marks.forEach((m, i) => series[key][i].setMarkers(m.sort((x, y) => x.time - y.time)));
+      // The marker nearest the hovered point, within about one 5-minute point either side, so the note doesn't
+      // need pixel-perfect aim.
+      const at = time => {
+        let best = null;
+        for (const g of groups.values()) {
+          const gap = Math.abs(g.time - time);
+          if (gap <= NEAR_MARKER_SECONDS && (!best || gap < best.gap)) best = { g, gap };
+        }
+        return best?.g ?? null;
+      };
+      chart.subscribeCrosshairMove(p => {
+        const g = p.time != null && p.point ? at(p.time) : null;
+        if (!g || !tipEl) {
+          if (tipEl) tipEl.hidden = true;
+          return;
+        }
+        tipEl.innerHTML = g.events.map(e => eventLine(e)).join('') + '<div class="tip-foot">Click to open its decision log</div>';
+        tipEl.hidden = false;
+        const box = el.getBoundingClientRect();
+        const w = tipEl.offsetWidth;
+        tipEl.style.left = `${Math.min(Math.max(4, p.point.x + 14), box.width - w - 4)}px`;
+        tipEl.style.top = `${Math.max(4, p.point.y - tipEl.offsetHeight - 12)}px`;
+      });
+      chart.subscribeClick(p => {
+        const g = p.time != null ? at(p.time) : null;
+        if (g && onPick) onPick(g.events[0].item);
+      });
+    },
     mark(key, entryIso, exitIso) {
       for (const list of Object.values(series)) for (const s of list) s.setMarkers([]);
       if (!series[key] || !entryIso) return;
