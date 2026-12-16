@@ -3,6 +3,6 @@ logs/
 analysis.md
 __pycache__/
 .pytest_cache/
-.superpowers/
 .venv/
 .env
+.superpowers/

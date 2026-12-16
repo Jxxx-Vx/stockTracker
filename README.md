@@ -43,7 +43,7 @@ Everything runs on this PC. Prices and headlines come from free sources: Yahoo F
 15. [Project layout](#project-layout)
 16. [Tests](#tests)
 17. [Removing](#removing)
-18. [History and design docs](#history-and-design-docs)
+18. [History](#history)
 
 ---
 
@@ -804,7 +804,7 @@ personas.toml             the 100 Traders personas (scripts/make_personas.py wri
 scripts/                  hidden launcher, start_app.bat, setup/remove scheduled tasks, make_personas.py,
                           backfill_journal.py
 tests/                    pytest suite (fake data; never hits the network)
-docs/superpowers/         design specs, mockups and build plans
+docs/screenshots/         the screenshots in this README
 ```
 
 **Libraries:** pandas, yfinance, feedparser, vaderSentiment, Flask. In the page: TradingView Lightweight Charts, marked and DOMPurify, all bundled locally.
@@ -827,22 +827,9 @@ powershell -ExecutionPolicy Bypass -File scripts\remove_tasks.ps1
 
 This removes both scheduled tasks. The `data` and `logs` folders are left as they are.
 
-## History and design docs
+## History
 
 **Built Nov 19–20, 2026.**
-
-Original design: [`docs/superpowers/specs/2026-11-19-stock-tracker-design.md`](docs/superpowers/specs/2026-11-19-stock-tracker-design.md).
-
-The addendum [`2026-11-19-dashboard-and-accounts-addendum.md`](docs/superpowers/specs/2026-11-19-dashboard-and-accounts-addendum.md) covers everything added after the first version, section by section:
-
-| Sections | Covers |
-|---|---|
-| A1–A19 | The HTML dashboard, trade plans and simulated accounts |
-| A20 | The colour palette and logon catch-up |
-| A21 | Dip buys |
-| A22 | Sorting, search and the visible Remove button |
-
-Approved mockups are in `docs/superpowers/specs/mockup-v5/` and `mockup-accounts/`. Build plans are in `docs/superpowers/plans/`.
 
 **Main decisions along the way:**
 - Streamlit was replaced by this one-screen HTML dashboard.
